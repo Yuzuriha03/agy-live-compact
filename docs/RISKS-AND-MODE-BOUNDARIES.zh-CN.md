@@ -137,3 +137,5 @@ node --no-warnings ./dist/agy-live-compact.mjs launch ide --
 ```
 
 启动器等待临时回环端口就绪，再把地址传给新进程。子进程继承原代理设置，将本地地址加入排除列表。命令行对照使用 `--no-server`。`CLOUD_CODE_URL` 和 `GOOGLE_GEMINI_BASE_URL` 分别处理。自定义上游与继承地址冲突时拒绝启动。
+
+v1.2.4 的三端对照在上述临时路由下均观察到请求缩短。启动器异常退出时，仍处于连接状态的 MCP 进程可接管原端口。停用或卸载后，退出实验客户端即可释放临时端点。[验收记录](BEHAVIOR-ACCEPTANCE.zh-CN.md) 分别列出了临时路由与普通启动的结果。

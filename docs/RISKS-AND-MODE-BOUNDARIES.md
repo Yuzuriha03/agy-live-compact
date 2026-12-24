@@ -137,3 +137,5 @@ node --no-warnings ./dist/agy-live-compact.mjs launch ide --
 ```
 
 The launcher waits for a temporary loopback listener, then passes the endpoint to the new process. Inherited proxies stay active with the local endpoint added to the bypass list. The CLI comparison uses `--no-server`. `CLOUD_CODE_URL` and `GOOGLE_GEMINI_BASE_URL` are handled separately. A conflicting custom upstream blocks startup.
+
+In the v1.2.4 comparison, requests from all three clients were shorter under this temporary routing. A connected MCP process can take over the port if the launcher dies. After disabling or removing the plugin, exit the experimental client to discard its temporary endpoint. The [test record](BEHAVIOR-ACCEPTANCE.md) separates these results from ordinary launches.
