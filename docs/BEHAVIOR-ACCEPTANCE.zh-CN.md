@@ -8,13 +8,13 @@
 
 ## 验收环境与构建
 
-本次社区发行版固定到 [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)，提交 `4800a97b1953385061340ee2454c27614f13f5e6`。实测环境为 Windows、Node.js 24.22.1、Antigravity 命令行 1.6.3。使用独立目录从 Git 暂存内容执行 `npm ci` 和重新构建，两份单文件程序的 SHA-256 相同。
+内核固定到提交 `4800a97b1953385061340ee2454c27614f13f5e6`。实测环境为 Windows、Node.js 24.22.1、Antigravity 命令行 1.6.3、桌面应用 2.43.1 和开发环境 2.10.0。[dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
 
-**v1.2.4 验收结果。** 适配器 162 项回归全部通过。两个版本的 DSH 官方计量器分别通过 32 项对照。Helium Medium 订阅命令行已实测原生自动压缩、雷霆路径（`attach`，附上全文）、两次阶段折叠与跨进程重放。桌面应用和开发环境的 512K 记录来自宿主直连，验证了宿主原生压缩。桌面端 Bridge、供应商内部 KV 计费、DSH V4 跨会话归档继承仍需相应的宿主证据。
+适配器通过 224 项回归，三端通过 72 项分叉会话的归档继承与隔离实机检查。两个版本的 DSH 官方计量器分别通过 32 项对照。命令行已实测订阅模式下的原生自动压缩、雷霆路径（`attach`，附上全文）、两次阶段折叠与跨进程重放。桌面应用和开发环境的 512K 盲测验证了宿主直连时的原生压缩。桌面端 Bridge、供应商内部 KV 计费仍需相应的宿主证据。
 
-### 本次发行版订阅实测
+## 命令行订阅模式下的压缩与恢复
 
-使用全新隔离会话，模型为 `gemini-helium-medium`。全局插件禁用，项目测试副本与本次发行单文件程序的 SHA-256 一致。Bridge 监听临时回环端口，路由只作用于验收进程。
+使用独立测试项目和全新会话，模型为 `gemini-helium-medium`。全局插件禁用，Bridge 监听临时回环端口，路由只作用于验收进程。
 
 | 环节 | 实测结果 |
 | --- | --- |
@@ -25,17 +25,23 @@
 
 本次新增回归覆盖结构化签名推理保护与解除、代理缓存观察、本地及云端轮末批次净减下限、重写统计、按序号读取重复调用、可见检查点目录、同轮拒绝后的暂停与恢复、默认官方摘要路径的 82% 阈值、备份失败透传及明确超窗后最多一次缩短重试。[订阅用例](../tests/subscription-acceptance.test.mjs) · [Bridge 用例](../tests/summary-bridge.test.mjs) · [集成用例](../tests/integration.test.mjs)
 
-### 分叉会话的归档继承（工作区版本）
+## 分叉会话的归档继承与隔离
 
-工作区构建通过完整回归 223 项（含 60 项 `fork-*.test.mjs` 用例），失败和跳过均为 0。类型检查、插件严格校验通过。
+2026-12-24 在 Windows 上使用 `gemini-helium-medium` 和订阅直连。三端使用同一份 `dist/agy-live-compact.mjs`（SHA-256 `e949f5f8f97c65e2d4b2239e40e7f2aa45b4c9388513da134c232fc603fb6f66`），各有独立测试项目与归档库。测试副本使用插件名 `live-compact`，同步调整 `PreToolUse` 的工具名匹配规则，以隔离全局插件。记录器原样转发宿主钩子与 MCP 请求和回执，实机计数仅包含宿主实际交付的工具结果。
 
-在 Windows 上用 AGY 命令行 1.6.3 的 ACP `session/fork` 创建子会话。父会话先归档 Alpha（第 2 步，从 0 计数），分叉后再归档 Beta（第 6 步）。父子会话前 4 步逐字节一致，子会话从第 4 步开始写入自己的记录。子钩子只提供当前会话身份和日志路径，插件据此核对父子库里的分叉记录、步骤归属和归档预览。[边界验证](../src/host/fork-lineage.ts)
+父会话先归档 Alpha，分叉后再归档 Beta。三个客户端的子会话都通过原生 MCP `find` 找到了 Alpha、排除了 Beta，`read` 准确还原 Alpha 的标记，直接指定 Beta 归档编号时返回错误。每个子会话都只有一条继承授权。步骤从 0 计数，边界是首个子会话本地步骤。
 
-| 范围 | 验收结果 |
-| --- | --- |
-| 实机样本隔离回放 | 构建后的钩子和 MCP 通过 25 项检查。子会话只继承 Alpha，重开 MCP 后仍能读取。另用记录的钩子结构和新查询回放，省略 `_meta` 时，一次性绑定允许读取和搜索 Alpha，拒绝重复调用和读取 Beta，搜索结果也排除 Beta。 |
-| 本地回归 | 合成父子库覆盖多代继承、同名调用、无效边界、子代理排除和 Bridge 下标。两个会话的调用缺少可区分的身份时，MCP 拒绝猜测归属。尚未生成会话视图时，`fold:index` 报目录暂不可用。[钩子与 MCP](../tests/fork-lineage.test.mjs) · [并发绑定](../tests/fork-mcp-binding.test.mjs) · [目录和回读](../tests/fork-vault.test.mjs) |
-| 待实机验收 | 本轮 ACP 在权限提示处结束了 MCP 调用。宿主放行后的完整调用、桌面应用与开发环境分叉和真实 `cut`、`fold` 继承仍需实测。缺少预览摘要的旧归档保留原会话回读能力，跨会话继承需要可验证的预览。 |
+| 宿主 | 分叉入口 | Alpha 步号 | 边界 | Beta 步号 | 通过项 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 命令行 1.6.3 | ACP `session/fork` | 10 | 20 | 26 | 24/24 |
+| 桌面应用 2.43.1 | 在当前文件夹中分叉 | 4 | 6 | 8 | 22/22 |
+| 开发环境 2.10.0 | 在当前文件夹中分叉 | 2 | 4 | 6 | 22/22 |
+
+命令行的 40 KB 样本经 `read_file` 交付时低于 12,000 个词元门槛。实际归档来自只读命令的回执，钩子每次收到 10,240 字节。另有 4 项新进程恢复检查全部通过。通过 `agy --conversation` 恢复子会话后，原生 MCP 再次取回 Alpha，回读次数从 1 增至 2，一次性绑定全部消费。ACP `session/load` 在首次恢复时出现过项目 MCP 尚未就绪的情况。
+
+桌面应用和开发环境各用只读样本 MCP 返回两份独立的 9,300 字节文本。磁盘文件、钩子输入和归档原文的 SHA-256 逐一吻合，预览均隐藏随机值。每端的父、子会话分别调用一次 `find` 和两次 `read`。子会话仅调用归档工具。两端的 `trajectory_meta.source` 均为 1，ACP 为 17。插件要求父子来源一致、会话类型为 4、继承前缀逐字节一致，并核对分叉记录、边界行归属和预览摘要。[边界验证](../src/host/fork-lineage.ts)
+
+实机范围为 `ingress` 归档。`cut`、`fold` 的跨会话回读由本地用例覆盖。缺少预览摘要的旧归档仍可在原会话中回读。[钩子与 MCP](../tests/fork-lineage.test.mjs) · [并发绑定](../tests/fork-mcp-binding.test.mjs) · [目录和回读](../tests/fork-vault.test.mjs)
 
 ---
 
@@ -69,7 +75,7 @@ node ./dist/agy-live-compact.mjs --version
 
 每个勾选项后面的文件或编号可以定位测试。下文“集成”对应 [integration.test.mjs](../tests/integration.test.mjs) 的输出编号。其他测试按文件中的测试名定位。一次运行可能验证多条条件。
 
-本轮设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，Node 报告 162 项通过、0 项失败、0 项跳过。包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。计量差分由独立命令运行，结果见下文。本轮工作区产物 `dist/agy-live-compact.mjs` 的 SHA-256 为 `7bb6c6f8daccb959b5d6eadc39770a16cbbcc60949fbe4ed4df0d65bd9bde13f`。
+设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，224 项通过，失败和跳过均为 0。类型检查和插件严格校验通过。计数包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。计量差分由独立命令运行，结果见下文。
 
 首次运行的 10 个 Penro 审计用例均复现了偏差。修复后原用例及新增的 4 个边界用例全部通过。可单独运行 `node --test tests/penro-audit.test.mjs` 核对。
 
