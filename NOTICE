@@ -1,0 +1,14 @@
+DSH Live Compact 1.2.4 (commit 4800a97) incorporates portions of Penro Loop 1.1.0
+by Xiangjin Xie (muzhi-xie), https://github.com/muzhi-xie/penro-loop
+Penro Loop: The Endless Ascent Inside a Finite Context Window, arXiv:2612.27532.
+
+Penro Loop is distributed under the Apache License, Version 2.0 (LICENSE-PENRO).
+Live Compact (Copyright (c) 2026 Merkyor, Tranquillitatis-Lab/dsh-live-compact)
+is distributed under the MIT License (LICENSE).
+
+agy-live-compact directly embeds upstream's unmodified core ESM modules
+(src/upstream/*.js) and adapts their host boundary to Google Antigravity's
+PostToolUse hooks, MCP stdio protocol, and Code Assist v1internal / Gemini API bridge.
+
+The fixed-density estimator is from @deepseek-ai/dsh-token-meter 0.3.0-rc.5,
+Copyright (c) 2026 DeepSeek. MIT license in src/upstream/token-meter/LICENSE.

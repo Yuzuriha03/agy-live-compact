@@ -1,0 +1,263 @@
+# Verification results · agy-live-compact v1.2.4
+
+[Chinese edition](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
+
+## Reading these results
+
+Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## Test environment and build
+
+This community release uses DSH Live Compact v1.2.4 at `4800a97b1953385061340ee2454c27614f13f5e6`. Windows ran Node.js 24.22.1 and Antigravity CLI 1.6.3. A separate directory populated from the Git index ran `npm ci` and rebuilt the entry point. The two bundles had matching SHA-256 digests. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
+
+**v1.2.4 results.** All 162 adapter regressions passed. Two DSH meters passed 32 comparisons each. The CLI with a Helium Medium subscription exercised native automatic compaction, Thunder `attach`, two folds and cross-process replay. The App and IDE 512K tests used native direct routing. Desktop Bridge behavior, provider KV billing and DSH V4 cross-session archive inheritance still require host evidence.
+
+### Subscription run for this release
+
+A fresh isolated `gemini-helium-medium` conversation ran with the global plugin disabled. The project copy and release entry point had identical SHA-256 digests. Bridge listened on a temporary loopback port and only the test process used it.
+
+| Step | Result |
+| --- | --- |
+| Host pressure | With `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K` and `SPINE_THUNDER=1`, the host requested a checkpoint after the first long read. The Thunder path selected `attach`, followed by one `official-compaction-skip-once`. All 6 generations returned HTTP 200. |
+| Stage folding | Local cuts were off in a 36,000-token policy window. Two standalone MCP receipts bound successfully and saved an estimated 7,612 and 1,098 tokens. No pending records remained. |
+| Process restart | Restoring the 64,000-token window and resuming the same CLI conversation replayed both folds. Estimated input fell from 34,869 to 26,159. The reply preserved the original constraint and all three file markers. |
+| Originals | The 48,992-byte summary backup and the 31,523- and 6,037-byte stage archives passed individual length and SHA-256 checks. |
+
+Additional regression cases covered activating and releasing signed reasoning protection, detecting cache use through proxies, local and cloud turn-end gain floors, rewrite counts, sequence-qualified duplicate IDs, visible checkpoints and recovery from repeated rejection. The default summary path also passed the 82% threshold, pass-through on backup failure and at most one shorter retry after explicit overflow. [Subscription checks](../tests/subscription-acceptance.test.mjs) · [Bridge tests](../tests/summary-bridge.test.mjs) · [Integration tests](../tests/integration.test.mjs)
+
+---
+
+## Reproduce the checks
+
+Run from the repository root. The tests create temporary conversations and archives. HTTP fixtures listen on random loopback ports.
+
+```powershell
+npm run typecheck
+npm run build
+npm test
+agy plugin validate --strict .
+node ./dist/agy-live-compact.mjs --version
+```
+
+The build checks the Git blob IDs of 18 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
+
+### Upstream reference tests
+
+Each isolated reference host ran the same upstream tag's v1.2.4 regressions, Penro policy, economics, three-layer fusion and nested tool lifecycle tests. Counts are reported per host. [Upstream tests](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/package.json)
+
+| Reference host | Additional coverage | Passed | Failed | Skipped |
+| --- | --- | ---: | ---: | ---: |
+| DSH 0.2.0-rc.2 | Cooldown, diagnostics, mid-turn cuts, excerpts, post-compaction skips, settings UI and integration | 323 | 0 | 3 |
+| DSH 0.3.0-rc.5 | First-step prefix optimization, #98, #104 | 288 | 0 | 0 |
+| DSH 0.4.0-alpha.1 | First-step prefix optimization, #98, #104 | 289 | 0 | 0 |
+
+The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all three. AGY uses its own session and archive mechanisms.
+
+### Adapter regression coverage
+
+Integration numbers refer to the ordered output of `integration.test.mjs`. For other suites, locate the named test in the linked file. A single run may establish several conditions. [integration.test.mjs](../tests/integration.test.mjs)
+
+With `SPINE_UPSTREAM_REF_DIR` set, Node reported 162 passes, 0 failures and 0 skips for `npm test`. Counts include subtests and script totals, with 13,440 `midTurnSkipReason` combinations in one test. Metering ran separately. The workspace `dist/agy-live-compact.mjs` had SHA-256 `7bb6c6f8daccb959b5d6eadc39770a16cbbcc60949fbe4ed4df0d65bd9bde13f`.
+
+All 10 initial Penro audit cases reproduced discrepancies. The fixes passed those cases and 4 new boundary cases. Run `node --test tests/penro-audit.test.mjs` to repeat them.
+
+---
+
+## Configuration, first-step prefix optimization and metering
+
+The reference functions are `readSettings`, `hybridSettings`, `engineConfig`, `orderFirstStep`, `configure`, `observe` and `onNativeCompacted`. Each check below covers its stated condition. The six-area summary records end-to-end results for metering, identity and native event delivery. [settings.js](../src/upstream/settings.js) · [index.js](../src/upstream/index.js) · [penro-fold.js](../src/upstream/penro-fold.js) · [Settings adapter](../src/config/settings.ts) · [Session metering](../src/economics/penro-estimators.ts) · [Bridge](../src/surfaces/spine-bridge.ts)
+
+- [x] Zero values, numeric strings and empty environment variables follow upstream behavior. Tests covered retention, headroom, minimum chunk size, tool rounds and the archive floor. [Settings](../tests/penro-audit.test.mjs)
+- [x] With `SPINE_STAND_DOWN=1`, cuts and fold notices stopped and MCP rejected execution. Integration 8. [Recall tests](../tests/penro-audit.test.mjs)
+- [x] First-step prefix optimization defaults to off. An identical replay preserved instruction order, left temporary time data after the task and rejected the saved order when the snapshot changed. Integration 11 and 18. [First-step prefix tests](../tests/penro-audit.test.mjs)
+- [x] Replaying a request counted once. Identical assistant text at different positions counted as separate steps. Replaying 275 model messages did not duplicate learning. [Long histories](../tests/penro-audit.test.mjs)
+- [x] When the provider reported only total and output usage, input was total minus candidate and reasoning output. Switching to measured usage reset the baseline. Integration 17. [Metering](../tests/penro-audit.test.mjs)
+- [x] After reserving 4,096 in an 80,000-token window, MCP read back 75,904 available tokens. [Cross-process state](../tests/penro-audit.test.mjs)
+- [x] A restored summary established a baseline. A new native summary skipped one cut and cleared stale measurements and grants. Quoted markers in ordinary text did not trigger it. Integration 9. [Native compaction](../tests/penro-audit.test.mjs)
+
+## Ingress archival
+
+Compared `offload`, `touchesVault`, `structured`, `excerpt`, `shellExitMarker` and `shouldOffloadMeasuredIngress` against the hook, transcript and request adapters. [penro-ingress.js](../src/upstream/penro-ingress.js) · [penro-policy.js](../src/upstream/penro-policy.js) · [Hook](../src/surfaces/hook-handler.ts) · [Transcript matching](../src/host/hook-fold.ts) · [Request adapter](../src/host/bridge-ingress.ts)
+
+- [x] Without `result`, the adapter matched the step, tool, arguments and call ID. Missing, out-of-order or ambiguous results preserved the original output. [Hook tests](../tests/hook-fold.test.mjs) · [Ingress audit](../tests/ingress-audit.test.mjs)
+- [x] A transcript marked as truncated required a matching complete line. Duplicate full records could not authorize substitution. Failure events retained their error status. [Ingress audit](../tests/ingress-audit.test.mjs)
+- [x] Dynamic thresholds and savings after preview applied. File reads and errors used distinct floors. Writes, edits, recall tools and archive directory reads bypassed automatic archival. Integration 2, 5 and 12.
+- [x] JSON, NDJSON, first-error location and CRLF stayed intact. A file containing an archive marker remained eligible. Integration 5 and 12. [Upstream byte comparison](../tests/ingress.test.mjs)
+- [x] Foreground commands retained nonzero exit codes even with `isError=false`. Both stdout and stderr could be recovered from distinct streams. [Exit codes and parallel replies](../tests/ingress-audit.test.mjs)
+- [x] Only consecutive tool results at the tail qualified for new archival. Replay required the original text and call details to match. Changed arguments or content kept the new result. [Preview replay](../tests/ingress-audit.test.mjs)
+- [x] Identical call IDs in separate conversations retained distinct originals. A retry in one conversation preserved the original evidence. Integration 15. [Immutable writes](../tests/storage.test.mjs)
+
+## Local cuts and replay
+
+Compared `selectNewestChunk`, `midTurnSkipReason`, `tryMidTurnCut`, `finishTurn`, `commitSelectedSpan`, `buildCard` and `checkpointPointers` with event mapping and request planning. [index.js](../src/upstream/index.js) · [plan.js](../src/upstream/plan.js) · [Event mapping](../src/cutter/gemini-surface-session.ts) · [Request planner](../src/cutter/gemini-planner.ts)
+
+- [x] Parallel calls paired by ID even with out-of-order results. No cut could split a result batch. [Parallel tools](../tests/cut-audit.test.mjs)
+- [x] Antigravity file reads, commands and PascalCase arguments mapped to upstream names. System envelopes, plugin notices and user messages became distinct events. [Projection](../tests/cut-audit.test.mjs)
+- [x] All 13,440 combinations matched upstream mid-turn decisions on savings, prefix, rewrite budget, repeat savings and unfinished tasks. This count covers only `midTurnSkipReason`. [Decision comparison](../tests/replay.test.mjs)
+- [x] Growth below 8,000 after a mid-turn cut skipped the current attempt and retained step eligibility for the next one. Integration 18.
+- [x] Cards preserved root errors, exit codes and explicit constraints. Uncovered decisions could veto a cut. Reasoning stayed separate from content. Integration 3 and 11.
+- [x] Each cut emitted one user-role checkpoint and one new pointer even with snapshot statistics enabled. Integration 11. [Cut cards](../tests/cut-audit.test.mjs)
+- [x] Replaying identical history produced the same card. An edited tool result in the middle or an inserted user instruction invalidated the full-range digest. Both engines passed local HTTP forwarding checks. [Replay](../tests/replay.test.mjs)
+- [x] If capacity covered the cut backup alone but not the original tool ID record, the request passed through intact. Neither the archive nor the cut ledger gained a record. [Capacity](../tests/replay.test.mjs)
+
+## Stage folding, search and recall
+
+Compared `groupsOf`, `notice`, `soloCall`, `execute`, `directory`, `commit`, `lookup` and `readArchive` with the session, MCP and pagination adapters. [penro-fold.js](../src/upstream/penro-fold.js) · [penro-vault.js](../src/upstream/penro-vault.js) · [Session adapter](../src/host/penro-session.ts) · [MCP server](../src/surfaces/mcp-server.ts) · [Pagination](../src/host/read.ts)
+
+- [x] Invalid `find` or fold arguments allowed one immediate matching retry within the original scope. A second failure revoked the grant. Upstream issues #106, #113 and #121. [Retries](../tests/penro-audit.test.mjs)
+- [x] An empty session without a grant could not produce a checkpoint via `fold` or `replace`. Unrelated results could not complete a partial group. [Grants](../tests/penro-audit.test.mjs)
+- [x] Protected boundaries, discontiguous spans, insufficient savings and parallel folds were rejected. A multi-span write failure rolled back all changes. A successful commit consumed its grant immediately. Integration 10 and 14.
+- [x] Read targets covered summary directories, line anchors, bare and compound tool IDs and columns on long lines. Invalid paging added no feedback. A missing session header prevented reading a cut backup. Integration 5, 6 and 16. [Paging comparison](../tests/ingress.test.mjs) · [Validation](../tests/penro-audit.test.mjs)
+- [x] Usage from gzip-compressed SSE informed fold cost. Applying a fold adjusted the context estimate by the actual reduction and prevented repeat emergency notices. Integration 17.
+- [x] With only hooks and MCP, a completed fold returned a directory and `appliedToHost: false`. Reusing the grant failed. [Hook and MCP tests](../tests/hook-fold.test.mjs)
+
+## Storage, recovery and builds
+
+Shadow backup and rotation tests compared local storage to the upstream modules linked here. [shadow.js](../src/upstream/shadow.js) · [raw.js](../src/upstream/raw.js) · [penro-vault.js](../src/upstream/penro-vault.js) · [Shadow backups and rotation](../src/storage/shadow-db.ts)
+
+- [x] Archive checks covered text, byte length, digest and session ownership. Bare IDs resolved ingress and raw tool records only. Restored aliases retained access to cut backups. [Storage audit](../tests/storage-audit.test.mjs) · [Aliases](../tests/penro-audit.test.mjs)
+- [x] A truncated retry had to match both ends of the existing full text. Conflicting or missing originals prevented storage. [Retries with original text](../tests/storage-audit.test.mjs)
+- [x] Capacity checks included metadata. Active leases, committed cut backups and transitive directory references were protected. Failed writes rolled back earlier evictions. Integration 15. [Protected references](../tests/storage-audit.test.mjs) · [Transactions](../tests/storage.test.mjs)
+- [x] Concurrent writes of different contents under one ID allowed one winner. Upgrading SQLite schema 321 to 322 preserved originals. Both FTS5 indexes worked. Integration 20. [Concurrent writers](../tests/storage-race.test.mjs) · [Upgrades](../tests/storage.test.mjs)
+- [x] TypeScript, single-file builds, strict plugin validation and runtime version checks passed. The release manifest matched the upstream version. Integration 4 and 19.
+
+---
+
+## Historical client baselines
+
+The early client runs used several v1.2.2 builds. The desktop 512K measurements used AGY's own direct route. The v1.2.4 results appear earlier in this record.
+
+### First installation on the Google subscription route
+
+Windows used separate projects, the `lc-probe` plugin directory, automatic Bridge startup off and separate Shadow stores. The global plugin was disabled. Each project entry and the installed bundle had SHA-256 `075e184ea1ffef3a679197684edcc826f9a5fea7f56b6fca8268135a61dd0258`. This digest identifies the tested build. Later builds under the same version require separate comparisons.
+
+| Client | Model availability | Live hook and archive | MCP recall against source |
+| --- | --- | --- | --- |
+| CLI 1.6.1 | `agy models` listed 23 models after retry | Passed | Matched `CLI-81e78190d8bae6` |
+| IDE 2.9.0 | Gemini model menu opened | Passed | Matched `IDE-99557d19e8c3d8` |
+| App 2.43.0 | Gemini menu opened after exiting the tray process and clearing an inherited endpoint | Passed | Matched `App-bb7aa778b4042c` |
+
+All three `PostToolUse` hooks received `result`. The file contained 59,233 bytes. `read_file` returned 46,317 bytes including one `Partial read` line and content through source line 234. That placed `MIDDLE_CODE` from line 137 at archive line 138. None of the roughly 3.7 KB previews included it. All three archive digests passed SHA-256 verification. Reading the rest of the file still required another tool call.
+
+The CLI permitted project MCP for one test session. The user authorized it once in each desktop client. CLI and IDE called `mcp_lc-probe_spine_context` directly. The App routed `lc-probe_spine/context` through `call_mcp_tool`. Each session recorded 1 archival and 1 read, skipped re-archiving the reply and ended with `Stop`. Both desktop clients reported the `antigravity` log directory.
+
+The restarted App no longer requested `127.0.0.1:18765`. Intermittent TLS handshake timeouts cleared on retry and both model and tool requests completed. The following sections cover session restoration and temporary Bridge routing.
+
+### Six areas of historical verification
+
+| Area | Result | Evidence and limits |
+| --- | --- | --- |
+| 1. CLI subscription and Bridge | Listed live cases passed | 1.6.1 exercised three-layer fusion. 1.6.3 exercised native compaction with a process-local threshold and recall after restart. |
+| 2. App and IDE | Native automatic and manual paths passed | Each Helium Medium client recorded 1 compaction, recalled 4/4 markers with 0 tool calls and recovered progress. Manual compaction recovered 6/6 markers in total. Desktop Bridge routing still needs live verification. |
+| 3. First-step prefix and official compaction | Identification and deduplication passed | CLI agent and checkpoint requests shared a hook UUID. Automatic and manual summaries, retry and skipping one cut passed. The first live CLI request contained only a user message. Fixtures covered movable stable blocks. |
+| 4. Thunder path | Live and local cases passed | Both `attach` and `send-less` returned HTTP 200 through Bridge. Cases covered backup failure, instruction preservation and separate summary accounting. |
+| 5. Native tool lifecycle | Adapter cases passed | Covered ordering, parallel calls, cancellation, late results, sealing and visible background receipts. DSH-style job events and the `run_code` sandbox remain unobserved on live AGY. |
+| 6. Metering and persistence | DSH comparisons passed | 20/20 fixed samples, 32/32 with reference packages, 21/21 metering regressions and 6 reopen, interruption and rotation cases passed. |
+
+### Native compaction and the Thunder path on CLI 1.6.3
+
+One isolated project used a Google subscription, Hydrogen Medium, a temporary loopback port and `agy --no-server`. Setting `SPINE_THUNDER=1` before launch enabled DSH Live Compact's experimental summary mode, which defaults to off. The first pressure run set `AGY_CLI_AUTO_COMPACT_OVERRIDE=40K` and disabled all three layers so the host controlled compaction. At 29K the client had reported `maxMessageTokens must be positive`. The 40K run succeeded. Build IDs below are the first eight SHA-256 digits.
+
+| Build | Action | Result |
+| --- | --- | --- |
+| `47a8e24f` | Read one large file followed by three short files | The first result triggered `requestType=checkpoint` with a 6,301-character instruction at the tail. The Thunder path chose `attach`. Both estimates were 37,889. The next request began with `<CONTEXT_SUMMARY>` and the reply retained the constraint and three markers. |
+| `3eaa394c` | Manual `/compact` from a new process in the same session | The user instruction with metadata, prefixed system message and 6,421-character summary instruction survived. The Thunder path chose `send-less`. The estimate fell from 35,767 to 29,024. |
+| `3eaa394c` | Reopen and recall from context alone | `official-compaction-skip-once` applied. The model reproduced `SKY-7106` but missed all three file markers. |
+| `3eaa394c` | Read pages from a separate MCP process | The automatic and manual backups contained 49,314 and 41,137 bytes across 6 and 5 pages respectively. Reassembly reproduced both SHA-256 digests. The second archive retained all three markers. |
+| `c477cfe2` | Reopen the same subscription session after the long-line search fix | One `mcp_lc-probe_spine_context` call used `find` to recover all three markers and the reply repeated the constraint. Independent `read` calls verified line 1 at column offsets 12,174, 23,510 and 34,898. |
+
+#### Repeating the run with local cuts enabled
+
+Build `2d59806a` enabled ingress archival and local cuts, disabled stage folding and started a fresh CLI session with `40K` and `SPINE_THUNDER=1`. The first long result triggered a summary. All 6 generations returned HTTP 200. The second request used `attach`. The third began with `<CONTEXT_SUMMARY>` and skipped one cut. The next three followed normal policy. The reply preserved the constraint and all three file values.
+
+Changing the session's policy window to 36,000 reduced the next input from 34,263 to 26,927 through a local cut. Each of the next two requests replayed it once. Folding a short reply of only 29 estimated tokens returned `Insufficient net saving`. A repeated call returned `No current fold notice`. The database showed zero new folds and zero pending bindings for that turn.
+
+A system reminder appended after user input included a lead-in and time data, previously counting as an extra user turn. Build `9eb5962a` classified it as host context and recognized a complete `<CONTEXT_SUMMARY>` as a summary. Regressions covered varying timestamps, retaining the prior tool group and preserving the user-turn budget. [Subscription requests](../tests/subscription-acceptance.test.mjs)
+
+#### Stage folding across process restarts
+
+In a separate session, build `9eb5962a` read three samples and tested stage folding at 36,000 with `SPINE_LOCAL_CUT=0`. One request produced a notice. The next carried the standalone MCP receipt. Both returned HTTP 200. The second bound 1 fold and reduced estimated input from 33,073 to 25,379, saving 7,694 tokens. The original constraint and three markers were correct. The 31,523-byte archive passed SHA-256 verification. No binding remained pending. The project window returned to 64,000.
+
+A new CLI process resumed the session with tools disabled and requested the constraint and three markers. HTTP 429 on the first generation led to a retry and HTTP 200. Each request replayed the same fold once and went from an estimated 33,608 to 25,914. There was no new cut backup or duplicate binding. All four values were correct.
+
+Normal and summary `requestId` values followed `agent/<hook UUID>/<number>/<request UUID>/<number>` and `checkpoint/<hook UUID>/<number>/<request UUID>/<number>`. Automatic and manual summaries, resume and search shared one conversation key. The nested `request.sessionId` differed from the hook ID. Each summary was forwarded once with isolated backups. Distinct successful checkpoints each skipped one cut, even at the same position with identical text. Duplicate checkpoint IDs triggered no repeat. With only a text wrapper, the adapter used position and content fingerprints. [Request identity](../tests/conversation-identity.test.mjs) · [Bridge tests](../tests/summary-bridge.test.mjs)
+
+### Three-layer fusion on CLI 1.6.1
+
+The test used `agy --no-server`, Gemini Hydrogen Medium and project plugin `lc-probe`. Bridge bound a random loopback port and passed `CLOUD_CODE_URL` only to the CLI child. The global plugin stayed disabled. The test added no startup entry. A separate command fixture delivered 10,239 bytes from `run_command`. 1 archival and 1 MCP read restored the marker. The transcript already existed at hook entry but lacked the current trailing step, so the supplied `result` took precedence.
+
+**Tool pairing.** Real Code Assist traffic used role `model` for both a call and its `functionResponse`. The earlier build classified the completed group as pending and produced 0 cuts. The fix matched part kind and call ID. A separate project repeated the subscription test. Both workspace and CLI copies had SHA-256 `ac3b6e3063bfa7925060f99725a1a848c9d4905b382a14eb1bf74cd65f38cf20`. The global installation retained `075e184e…`.
+
+The isolated store used `fusion`, `minTokens=3000`, `keepRounds=1`, `keepRoundTokens=3000`, `chunkMin=600`, `midTurnCut=false` and `firstStepPrefix=true`. One large file and three medium files were read at 64,000. The plugin policy window moved to 30,000 for the next stage and back to 64,000 before reopening the session. The client retained control of its own window.
+
+| Selected request | HTTP | Before | After | New cuts | Replays | Newly bound folds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First request in a new user turn | 200 | 10,409 | 1,865 | 1 | 0 | 0 |
+| Standalone fold receipt | 200 | 11,157 | 2,321 | 0 | 1 | 1 |
+| Another process resumed the session | 200 | 11,411 | 2,575 | 0 | 2 | 0 |
+
+After reopening, the model recalled `SKY-7106`. Another MCP process read 1 ingress archive, 1 cut backup, 3 raw tool results and 1 stage archive. All 6 digests and pages matched and 0 folds awaited binding. Table estimates come from `x-spine-tokens-before/after`. Provider totals, billing and KV cache hits require separate measurements.
+
+### Native 512K desktop compaction and blind recall
+
+On 2026-12-24, App 2.43.0 and IDE 2.10.0 each used a fresh project and conversation over a direct Google subscription. Every `model` field reported `gemini-helium-medium`. The global plugin was disabled. Sample directories contained only text files. Neither a CLI threshold override nor a manual compaction command was used.
+
+Each client had 96 independently generated files and an answer key outside the project. Three random `KEEP` values were on lines 16, 80 and 144 of `001.txt`. Line 161 of every file had a unique `END` value. Each batch used only `read_file` to read 4 files in parallel until compaction. Both clients completed 15 batches covering 60 files. All results were `DONE`, covered lines 1–161 and matched the final markers.
+
+| Client | Sample before compaction | First full reply after compaction | Native `CHECKPOINT` in UTC | Blind recall without tools |
+| --- | --- | --- | --- | --- |
+| App | 449.6K / 512K (88%, through 056) | 30.2K (6%) | 01:01:46, step 78, DONE | 4/4, progress 060.txt |
+| IDE | 479.6K / 512K (94%, through 060) | 27.9K (5%) | 01:14:42, step 77, DONE | 4/4, progress 060.txt |
+
+Each client recorded its only `CHECKPOINT` after file 60. The App reported `Compacted since the last response`, first showing 27.6K and then 30.2K after completion. The pre-compaction values came from UI samples. The host selected the trigger.
+
+A separate question in the same session stopped further reading and required an answer from existing context. Neither the question nor prior visible replies contained the three random values. Each client returned the three `KEEP` values, the last filename and `END_060`. The transcript showed one model response and 0 tool calls after that input. The test compared each answer against the external key and files.
+
+The first App request was interrupted and succeeded on retry in the original session. The IDE initially tried old port 18765. Reopening the sample directory without the inherited override loaded subscription models. These results cover native desktop compaction and recovery.
+
+### Manual desktop compaction and older archives
+
+Both clients opened a blank conversation, resumed the earlier session, switched temporarily from Carbon High to Hydrogen Medium and read two new files in one turn. The App made `read_file` calls at steps 10 and 11. The IDE used 15 and 16. Neither pair had an intervening `PreInvocation`. Both showed `compacted since the last response`. The follow-up omitted the answers and prohibited tools. Hook logs confirmed no new tool calls.
+
+| Client | Earlier marker | Left file | Right file | Correct after compaction |
+| --- | --- | --- | --- | --- |
+| App | `App-bb7aa778b4042c` | `App-left-319839449d` | `App-right-82692884ba` | 3/3 |
+| IDE | `IDE-99557d19e8c3d8` | `IDE-left-07511fe95f` | `IDE-right-8124c29518` | 3/3 |
+
+Before the first manual compaction both clients showed about 6% usage. The IDE showed about 30.7K / 512K.
+
+Later, both project hooks used `3eaa394c`. Each `read_file` result included the correct marker at line 69. Neither produced a new ingress pointer. The hard read threshold was 12,000 estimated tokens. The earlier 46,317 ASCII characters now measured about 11,588. Neither client offered `grep_search` in its tool list. Each then used a real `mcp_lc-probe_spine_context` call in the original session and recovered line 138 from the prior store. The hook recorded 155 and 154 bytes respectively. The IDE restarted project MCP while the App retained its original MCP build. This exercised the new hook with historical archives.
+
+### Lifecycle, Thunder path and persistence
+
+- **Tool lifecycle.** Cases covered out-of-order and split results, pending groups, late cross-turn receipts, cancellation and background tasks. `collectJobs` identified visible receipts. Bridge detected multiple tools in complete SSE and JSON responses. MCP rejected observed parallel folds and otherwise checked exclusivity on subsequent requests. Explicit host identity or MCP `_meta` covered cross-process sealing of an outer call, overlapping folds, zero writes on cancellation and history retention on errors. Live AGY evidence remains unavailable for `job/registered`, `job/settled` and nested `run_code`. [Lifecycle](../tests/lifecycle-acceptance.test.mjs) · [Nested and concurrent tools](../tests/nested-lifecycle.test.mjs)
+- **Thunder path.** Cases covered the 90% prefix boundary, 27B at 80,000 and 80,001 tokens and character splitting. The DSH fixture with mock transport selected reduced input on the first request and full history for a stable prefix, rejected empty summaries and confirmed local cuts required no model summary. Host tests covered default and custom templates, attachments, quoted instructions and task choice. Native pressure cases covered automatic registration, below-threshold skips, pressure triggers, restored snapshots, empty summaries, cancellation and overflow retries. [Thunder path tests](../tests/thunder-acceptance.test.mjs) · [Host adapter](../tests/thunder-host.test.mjs) · [Upstream pressure tests](../tests/native-pressure-acceptance.test.mjs)
+- **Persistence.** Test children were killed while waiting for a write lock before commit and after commit before close. Reopening preserved committed text, cuts, folds and session state with no partial batch. Across 80 rounds, 160 archives and 8 reopens, logical usage peaked at 599,933 bytes against a 600,000-byte budget. All 24 unprotected old archives were evicted and all 10 protected records remained readable. Power loss and physical disk usage are outside this test. [Persistence](../tests/persistence-acceptance.test.mjs)
+
+### Metering comparisons
+
+The standalone script uses fixed samples by default. With a reference directory, it also compares `estimateMessage`, `TokenMeter.measure` and ingress decisions with `@deepseek-ai/dsh-token-meter` 0.3.0-rc.5 and 0.4.0-alpha.1. These values use DSH accounting. Gemini tokenization and cache billing require provider measurements. [Metering script](../scripts/verify-meter.mjs)
+
+| Case | DSH | Adapter | Check |
+| --- | ---: | ---: | --- |
+| 700 Chinese characters in one message | 183 | 183 | Block estimate |
+| 411,072 characters with Chinese text concentrated at both ends | 102,776 | 102,776 | Full input measured |
+| Mixed tool session | 2,425 | 2,425 | Nodes of 75, 334, 1,008 and 1,008 |
+| 12 turns of 6,000 ASCII characters each | 18,463 | 18,463 | Below 20,000 |
+| 12 turns of 1,100 Chinese characters each | 3,763 | 3,763 | Below 20,000 |
+| 150 messages with 40 short text blocks each | 30,600 | 30,600 | Above 20,000 |
+| Unchanged replay after reported input of 90,000 | 90,000 | 90,000 | Only input counted before another answer |
+
+All 14 earlier discrepancies passed their original criteria. Command receipts with 6,700 and 7,000 Chinese characters or 7,200 ASCII characters matched upstream decisions. System text, tool schemas, reasoning and the first appended reply shared one accounting method. Header, model or measured-prefix changes and history rollback invalidated the baseline. Small samples fell back to full estimation. Integration cases 14 and 17 increased outputs from 34,000 and 36,000 characters to 38,000 and 41,000 to cross the same pressure threshold. Window, budget and rollback assertions stayed in place. [Metering regression](../tests/token-meter-acceptance.test.mjs)
+
+### Repeat specific tests
+
+```powershell
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.2.4 checkout with dependencies and test/helpers/runtime.mjs.
+npm test
+node scripts/verify-meter.mjs
+# DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.
+node scripts/verify-meter.mjs --reference-meter "$env:DSH_TOKEN_METER_REF"
+```
+
+Without `SPINE_UPSTREAM_REF_DIR`, the upstream Thunder path and native compaction under pressure tests report a skip. A nonzero meter exit code indicates a discrepancy even if other tests pass.

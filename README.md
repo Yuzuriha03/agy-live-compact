@@ -1,0 +1,76 @@
+# agy-live-compact v1.2.4
+
+[Chinese edition](./README.zh-CN.md) · [Configuration and recovery](docs/RISKS-AND-MODE-BOUNDARIES.md) · [Verification results](docs/BEHAVIOR-ACCEPTANCE.md)
+
+This community port brings [DSH Live Compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
+
+## Install
+
+Use the Antigravity CLI with Node.js 22.16+ or 24 LTS. Run this command to install the default branch.
+
+```sh
+agy plugin install https://github.com/Yuzuriha03/agy-live-compact
+```
+
+Open a new conversation in AGY. The `PostToolUse` hook can archive eligible tool results immediately. AGY starts the MCP server for search and recall. Both work independently of Bridge.
+
+To install a specific version, check out its tag and run `agy plugin install .` from the repository root. The repository includes the built entry point in `dist/`.
+
+## Compress outgoing requests
+
+Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
+
+On Windows, run `cli setup` from the installed plugin directory to configure the local endpoint, IDE setting and startup entry. Use `cli teardown` with the same archive directory to restore direct routing. Restart the affected clients after either change.
+
+```powershell
+node --no-warnings ./dist/agy-live-compact.mjs cli setup
+node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+```
+
+## How compression works
+
+DSH Live Compact supplies the three layers. The adapter maps Gemini messages to DSH events, stores Shadow backups and checks each affected range before replaying it. If a backup fails, the original content stays in the request.
+
+| Layer | When it runs | What the model receives |
+| --- | --- | --- |
+| L1 · Ingress archival | A completed tool result meets the threshold and its preview saves enough space. | A preview and a reference to the original text. |
+| L2 · Local cuts | A complete older range qualifies during or at the end of a turn. | A local card or pointer. The prefix before the cut stays intact. This step makes no model call. |
+| L3 · Stage folding | The policy recommends a fold and the model submits a valid summary in a separate tool call. | A summary and a directory of sources after Bridge verifies the matching receipt. |
+
+| Mode | Ingress archival | Local cuts | Stage folding |
+| --- | --- | --- | --- |
+| Three-layer fusion (`fusion`, default) | On | On | On |
+| Pure Penro Loop (`penro`) | On | Off | On |
+| Classic (`classic`) | Off | On | Off |
+
+Use `/live-compact-mode` to inspect or change the mode. Explicit layer settings take precedence. The [configuration guide](docs/RISKS-AND-MODE-BOUNDARIES.md) covers thresholds, cache protection, proxies and recovery.
+
+## Native compaction
+
+On the default summary path, the adapter backs up the history first. When the estimated input exceeds 82% of the configured summary window, it shortens the summary input locally. An explicit context overflow can trigger one shorter retry for an unshortened input above 64,000 estimated tokens.
+
+The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
+
+## Archives and reference
+
+Archives and `settings.json` live under `~/.gemini/compaction-spine` by default. Set `SPINE_SHADOW_DIR` to choose another location. Use `find` to locate a passage, then `read` with the returned reference and line number to verify it.
+
+- [Request diagnostics](skills/live-compact-doctor/SKILL.md) · [Statistics](skills/live-compact-stats/SKILL.md) · [Compression modes](skills/live-compact-mode/SKILL.md)
+- [MCP recall and stage folding](rules/live-compact-protocol.md)
+## Build and verify
+
+```sh
+npm ci
+npm run typecheck
+npm run build
+npm test
+agy plugin validate --strict .
+```
+
+The [source manifest](src/upstream/source.json) pins 18 JavaScript modules to [4800a97](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) extracts the upstream cut logic. [The build script](scripts/build.mjs) connects it to AGY.
+
+Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.2.4 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
+
+## License
+
+Merkyor's DSH Live Compact and the Antigravity adapter use the [MIT license](LICENSE). Penro Loop by Xiangjin Xie uses [Apache 2.0](LICENSE-PENRO). The DeepSeek token estimator carries its own [MIT license](src/upstream/token-meter/LICENSE). See [NOTICE](NOTICE) for attribution.

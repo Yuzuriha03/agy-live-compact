@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "spine": {
+      "command": "node",
+      "args": [
+        "--no-warnings",
+        "${PLUGIN_ROOT}/dist/agy-live-compact.mjs",
+        "mcp"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "tools": {
+        "context": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

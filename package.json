@@ -1,0 +1,52 @@
+{
+  "name": "agy-live-compact",
+  "version": "1.2.4",
+  "description": "Antigravity host adapter for DSH Live Compact",
+  "type": "module",
+  "license": "MIT AND Apache-2.0",
+  "engines": {
+    "node": ">=22.16.0"
+  },
+  "bin": {
+    "agy-live-compact": "./dist/agy-live-compact.mjs"
+  },
+  "files": [
+    "plugin.json",
+    "assets/",
+    "bin/",
+    "dist/",
+    "docs/",
+    "src/upstream/",
+    "hooks.json",
+    "mcp_config.json",
+    "rules/",
+    "skills/",
+    "LICENSE",
+    "LICENSE-PENRO",
+    "NOTICE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node ./scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "setup": "node --no-warnings ./dist/agy-live-compact.mjs cli setup",
+    "teardown": "node --no-warnings ./dist/agy-live-compact.mjs cli teardown",
+    "doctor": "node --no-warnings ./dist/agy-live-compact.mjs cli doctor",
+    "stats": "node --no-warnings ./dist/agy-live-compact.mjs cli stats",
+    "gateway": "node --no-warnings ./dist/agy-live-compact.mjs gateway"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Yuzuriha03/agy-live-compact.git"
+  },
+  "homepage": "https://github.com/Yuzuriha03/agy-live-compact#readme",
+  "bugs": {
+    "url": "https://github.com/Yuzuriha03/agy-live-compact/issues"
+  }
+}

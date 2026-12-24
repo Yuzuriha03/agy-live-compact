@@ -1,0 +1,2318 @@
+import fs from "node:fs";
+import path from "node:path";
+import { ensureSecureSpineDir, isShadowSecurityTripped } from "../config/settings.js";
+import { sha256Hex } from "../cutter/encoding.js";
+import { estimateTokens } from "../cutter/token-estimator.js";
+import type {
+  ArchiveKind,
+  CompactMode,
+  LiveCompactSettings,
+  PendingStageFoldRecord,
+  ReadSliceOptions,
+  ReadSliceResult,
+  SearchMatchItem,
+  SessionRuntimeState,
+  ShadowBlobRecord,
+  SpineCutRecord,
+  SpineStatsSummary,
+} from "../types.js";
+import { writeSpineStatsSnapshot } from "./jsonl-logs.js";
+import {
+  PRUNE_MARKER as PRUNE_MARKER_TEXT,
+  prunedTextContradictsOriginal,
+  verifyRawText,
+} from "../upstream/raw.js";
+import upstream from "../upstream/source.json" with { type: "json" };
+import {
+  type SqliteDatabaseLike,
+  toFts5PhraseQuery,
+  tryOpenNodeSqlite,
+} from "./sqlite-compat.js";
+
+const RRF_K = 60;
+const SCHEMA_VERSION = 322;
+export const ENGINE_VERSION = upstream.version;
+
+export interface SaveBlobsAtomicResultItem {
+  refId: string;
+  sha256: string;
+  byteLen: number;
+  tokenEst: number;
+}
+
+export interface AtomicStoreWriteResult {
+  ok: boolean;
+  results?: SaveBlobsAtomicResultItem[];
+  saved?: string[];
+  reason?: string;
+}
+
+interface PreparedBlobWrite {
+  input: SaveBlobInput;
+  canonicalConv: string;
+  clean: string;
+  byteLen: number;
+  sha256: string;
+  tokenEst: number;
+  metaJson: string;
+  totalBytes: number;
+  status: "insert" | "same";
+}
+
+// Match the line numbers and UTF-16 column offsets accepted by readArchive.
+// A native checkpoint can contain several tool results on one long JSON line.
+function searchableText(blob: ShadowBlobRecord): string {
+  return blob.refId.startsWith("cut:") ? blob.rawText.replace(/^# spine-session [^\n]*\n/, "") : blob.rawText;
+}
+
+function literalHits(blob: ShadowBlobRecord, query: string, limit: number): SearchMatchItem[] {
+  const hits: SearchMatchItem[] = [];
+  const needle = query.toLowerCase();
+  const lines = searchableText(blob).split("\n");
+  for (let i = 0; i < lines.length && hits.length < limit; i++) {
+    const text = lines[i]!;
+    const at = text.toLowerCase().indexOf(needle);
+    if (at < 0) continue;
+    let column = at + query.length > 240 ? Math.max(0, at - 72) : 0;
+    if (column && /[\uDC00-\uDFFF]/.test(text[column]!)) column--;
+    const end = Math.min(text.length, Math.max(column + 240, at + query.length));
+    const excerpt = text.slice(column, end);
+    hits.push({
+      refId: blob.refId, kind: blob.kind, toolName: blob.toolName, filePath: blob.filePath,
+      query, line: i + 1, ...(column ? { column } : {}), rrfScore: 0,
+      snippet: (column ? "…" : "") + (excerpt.isWellFormed() ? excerpt : excerpt.slice(0, -1)) +
+        (end < text.length ? "…" : ""),
+      byteLen: blob.byteLen, tokenEst: blob.tokenEst,
+    });
+  }
+  return hits;
+}
+
+function hitKey(hit: SearchMatchItem): string {
+  return hit.refId + ":" + hit.line + (hit.column ? ":" + hit.column : "");
+}
+
+function verifyUpstreamRawToolText(
+  dbPath: string,
+  refId: string,
+  text: string,
+  sha256: string,
+  byteLen: number
+): boolean {
+  const toolCallId = refId.startsWith("raw:") ? refId.slice(4) : refId;
+  return verifyRawText({ ok: true, path: dbPath, sha256, bytes: byteLen, toolCallId }, text).ok;
+}
+
+function isRawToolArchive(refId: string, meta?: Record<string, unknown>): boolean {
+  return refId.startsWith("raw:") || meta?.rawToolResult === true;
+}
+
+// penro-vault.js loadArchive() checks the metadata identity binding in addition
+// to body byte length and digest. Accept an archived alias owner after a
+// non-destructive session-alias merge.
+function matchesArchiveRecord(
+  blob: ShadowBlobRecord,
+  refId: string,
+  conversationId: string,
+  store: Pick<ISpineStore, "resolveCanonicalSessionId">
+): boolean {
+  if (blob.conversationId !== conversationId || blob.refId !== refId) return false;
+  if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return false;
+  if (sha256Hex(blob.rawText) !== blob.sha256) return false;
+  try {
+    const meta = JSON.parse(blob.metaJson || "{}");
+    if (meta.target !== undefined && meta.target !== refId) return false;
+    if (meta.sha256 !== undefined && meta.sha256 !== blob.sha256) return false;
+    if (meta.bytes !== undefined && meta.bytes !== blob.byteLen) return false;
+    if (meta.sid !== undefined && meta.sid !== conversationId &&
+        (typeof meta.sid !== "string" || !meta.sid || store.resolveCanonicalSessionId(meta.sid) !== conversationId)) return false;
+  } catch {
+    return false;
+  }
+  if (isRawToolArchive(refId)) {
+    return verifyRawText(
+      { ok: true, path: refId, sha256: blob.sha256, bytes: blob.byteLen, toolCallId: refId.replace(/^raw:/, "") },
+      blob.rawText
+    ).ok;
+  }
+  return true;
+}
+
+function candidateRefs(refId: string): string[] {
+  const trimmed = refId.trim();
+  // penro-vault.js lookup(): bare <toolCallId> resolves ingress first, then raw.
+  return trimmed.includes(":")
+    ? [trimmed]
+    : [`ingress:${trimmed}`, `raw:${trimmed}`];
+}
+
+function protectedArchiveRefs(
+  cuts: Array<{ cutId: string; conversationKey: string; cardText: string }>,
+  blobs: Array<{ conversationId: string; refId: string; metaJson: string }>
+): Set<string> {
+  const pairs = new Set<string>();
+  for (const cut of cuts) {
+    const ck = cut.conversationKey;
+    if (cut.cutId.startsWith("fold_") && !cut.cutId.startsWith("fold_ack_")) {
+      // Stage-fold ledger IDs are fold_<uuid>_<spanhash8>; match the exact
+      // fold:<uuid> blob whose target appears in the card or ledger prefix.
+      for (const b of blobs) {
+        const foldUuid = b.refId.startsWith("fold:") ? b.refId.slice(5) : "";
+        if (foldUuid && b.conversationId === ck && cut.cutId.startsWith("fold_" + foldUuid + "_")) {
+          pairs.add(ck + "\0" + b.refId);
+        }
+      }
+    } else if (!cut.cutId.startsWith("fold_ack_")) {
+      pairs.add(ck + "\0cut:" + cut.cutId);
+    }
+    for (const m of cut.cardText.matchAll(/\[shadow:(ingress|cut|fold):([^\]\s]+)\]/g)) {
+      pairs.add(ck + "\0" + m[1] + ":" + m[2]);
+    }
+    for (const m of cut.cardText.matchAll(/\[shadow:raw:([^\]\s]+)\]/g)) {
+      pairs.add(ck + "\0raw:" + m[1]);
+    }
+  }
+  for (const b of blobs) {
+    if (!b.refId.startsWith("raw:")) continue;
+    try {
+      const cutId = JSON.parse(b.metaJson).cutId;
+      if (typeof cutId === "string" && pairs.has(b.conversationId + "\0cut:" + cutId)) {
+        pairs.add(b.conversationId + "\0" + b.refId);
+      }
+    } catch {}
+  }
+  for (let pass = 0; pass < blobs.length + 1; pass++) {
+    const before = pairs.size;
+    for (const b of [...blobs].reverse()) {
+      if (!pairs.has(b.conversationId + "\0" + b.refId)) continue;
+      // Protect cited originals from surviving archives (cards and catalogs).
+      for (const m of b.metaJson.matchAll(/fold:([a-f0-9-]{36})/g)) {
+        pairs.add(b.conversationId + "\0fold:" + m[1]);
+      }
+      for (const m of b.metaJson.matchAll(/\[shadow:(ingress|cut|fold):([^\]\s"\\]+)\]/g)) {
+        pairs.add(b.conversationId + "\0" + m[1] + ":" + m[2]);
+      }
+      for (const m of b.metaJson.matchAll(/\[shadow:raw:([^\]\s"\\]+)\]/g)) {
+        pairs.add(b.conversationId + "\0raw:" + m[1]);
+      }
+    }
+    if (pairs.size === before) break;
+  }
+  return pairs;
+}
+
+export interface SaveBlobInput {
+  refId: string;
+  conversationId: string;
+  kind: ArchiveKind;
+  toolName: string;
+  filePath?: string;
+  rawText: string;
+  isError?: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export interface ISpineStore {
+  readonly backend: SpineStatsSummary["backend"];
+  readonly dbPath: string;
+  bindSessionAlias(aliasKey: string, canonicalId: string): void;
+  resolveCanonicalSessionId(rawId?: string): string;
+  findConversationByRef(refId: string): string | undefined;
+  getScopedBlob(refId: string, conversationId: string, countRecall?: boolean): ShadowBlobRecord | undefined;
+  saveBlob(input: SaveBlobInput): { ok: boolean; sha256: string; byteLen: number; tokenEst: number; reason?: string };
+  saveBlobsAtomic(inputs: SaveBlobInput[]): AtomicStoreWriteResult;
+  commitFold(session: SessionRuntimeState, expected: string, blobs: SaveBlobInput[], fold?: PendingStageFoldRecord): void;
+  saveCutWithBlobs(cut: SpineCutRecord, blobs: SaveBlobInput[]): AtomicStoreWriteResult;
+  deleteBlob(refId: string, conversationId: string): boolean;
+  readSlice(opts: ReadSliceOptions): ReadSliceResult;
+  findMatches(
+    queries: string[],
+    conversationId?: string,
+    maxMatches?: number,
+    priorityToolCallId?: string
+  ): SearchMatchItem[];
+  recordCut(cut: SpineCutRecord): void;
+  listCuts(conversationKey: string): SpineCutRecord[];
+  savePendingStageFold(fold: PendingStageFoldRecord): void;
+  getPendingStageFold(foldId: string): PendingStageFoldRecord | undefined;
+  listUnboundStageFolds(conversationId: string): PendingStageFoldRecord[];
+  markStageFoldBound(foldId: string): void;
+  bindStageFold(foldId: string, cuts: SpineCutRecord[]): void;
+  getSessionState(conversationId: string, defaultMode?: CompactMode): SessionRuntimeState;
+  upsertSessionState(state: SessionRuntimeState): void;
+  touchGatewayLease(conversationId: string, ttlMs: number, defaultMode?: CompactMode): SessionRuntimeState;
+  evictToBudget(
+    maxBytes: number,
+    protectedConversationId?: string
+  ): { ok: boolean; evictedCount: number; remainingBytes: number };
+  getStats(settings: LiveCompactSettings): SpineStatsSummary;
+  close(): void;
+}
+
+export function defaultSessionState(
+  conversationId: string,
+  mode: CompactMode = "fusion"
+): SessionRuntimeState {
+  return {
+    conversationId,
+    mode,
+    gatewayActiveUntil: 0,
+    totalTokensEst: 0,
+    prevMeasuredTokens: 0,
+    transcriptByteCursor: 0,
+    stepCountEst: 0,
+    recallCount: 0,
+    archiveCount: 0,
+    lastFoldNoticeStep: -100,
+    lastFoldTokensEst: 0,
+    consecutiveFoldFailures: 0,
+    foldRetryNotBeforeMs: 0,
+    lastMidTurnAttemptStep: -100,
+    lastCutStep: -100,
+    lastCutTokensEst: 0,
+    lastTurnAnchorFp: "",
+    rollingWindowStartStep: 0,
+    rollingCutCount: 0,
+    rollingRewriteTokens: 0,
+    lastSeenOfficialCompactionFp: "",
+    skipNextCutForOfficialCompaction: false,
+    lastOfficialCompactionMs: 0,
+    shadowWarnedOnce: false,
+    penroStateJson: "",
+    surfaceGroupsJson: "",
+    updatedAt: Date.now(),
+  };
+}
+
+export function parseRecallRef(rawRef: string): {
+  lookupCandidates: string[];
+  lineRange?: { start: number; end: number };
+  catalogOnly: boolean;
+} {
+  let cleaned = rawRef.trim();
+  if (cleaned.startsWith("[shadow:") && cleaned.endsWith("]")) {
+    cleaned = cleaned.slice(8, -1);
+  }
+  const atConvIdx = cleaned.indexOf("@conv:");
+  if (atConvIdx !== -1) {
+    cleaned = cleaned.slice(0, atConvIdx);
+  }
+  const atRootIdx = cleaned.indexOf("@root:");
+  if (atRootIdx !== -1) {
+    cleaned = cleaned.slice(0, atRootIdx);
+  }
+
+  let catalogOnly = false;
+  if (cleaned.endsWith(":catalog")) {
+    catalogOnly = true;
+    cleaned = cleaned.slice(0, -8);
+  }
+
+  let lineRange: { start: number; end: number } | undefined;
+  const hashMatch = cleaned.match(/^(.*)#L(\d+)(?:-L?(\d+))?$/i);
+  if (hashMatch) {
+    cleaned = hashMatch[1] ?? cleaned;
+    const s = Math.max(1, Number.parseInt(hashMatch[2] ?? "1", 10));
+    const e = hashMatch[3] ? Math.max(s, Number.parseInt(hashMatch[3], 10)) : s;
+    lineRange = { start: s, end: e };
+  }
+
+  return { lookupCandidates: candidateRefs(cleaned), lineRange, catalogOnly };
+}
+
+function extractSavedTokensFromMeta(metaJson: string): number {
+  try {
+    const m = JSON.parse(metaJson || "{}") as { savedTokens?: unknown };
+    return typeof m.savedTokens === "number" && Number.isFinite(m.savedTokens) && m.savedTokens > 0
+      ? Math.round(m.savedTokens)
+      : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function sliceBlobText(
+  blob: ShadowBlobRecord,
+  opts: ReadSliceOptions,
+  catalogOnly: boolean,
+  range?: { start: number; end: number }
+): ReadSliceResult {
+  let meta: Record<string, unknown> = {};
+  try {
+    meta = JSON.parse(blob.metaJson || "{}") as Record<string, unknown>;
+  } catch {
+    meta = {};
+  }
+
+  if (catalogOnly) {
+    const catalog = typeof meta.catalog === "string" ? meta.catalog : JSON.stringify(meta, null, 2);
+    const catLines = catalog.split("\n").length;
+    return {
+      found: true,
+      refId: blob.refId,
+      kind: blob.kind,
+      totalLines: catLines,
+      startLine: 1,
+      endLine: catLines,
+      content: catalog,
+      meta,
+    };
+  }
+
+  const lines = blob.rawText.split("\n");
+  const totalLines = lines.length;
+
+  let startLine = range ? range.start : Math.max(1, Math.floor(opts.offset ?? 1));
+  if (opts.query && opts.query.trim() && opts.offset === undefined && !range) {
+    const needle = opts.query.trim();
+    const hitIdx = lines.findIndex((l) => l.includes(needle));
+    if (hitIdx !== -1) {
+      startLine = hitIdx + 1;
+    }
+  }
+
+  const limit = range ? range.end - range.start + 1 : Math.max(1, Math.min(500, Math.floor(opts.limit ?? 160)));
+  const maxCols = Math.max(256, Math.floor(opts.maxColumns ?? 4_000));
+  const colOffset = Math.max(0, Math.floor(opts.column ?? 0));
+
+  if (startLine > totalLines) {
+    return {
+      found: false,
+      refId: blob.refId,
+      kind: blob.kind,
+      totalLines,
+      startLine,
+      endLine: totalLines,
+      content: `[EOF: requested offset ${startLine} exceeds totalLines ${totalLines}]`,
+      meta,
+    };
+  }
+
+  const firstLine = lines[startLine - 1] ?? "";
+  if (colOffset > 0 || firstLine.length > maxCols) {
+    const chunk = firstLine.slice(colOffset, colOffset + maxCols);
+    const hasMoreCols = colOffset + maxCols < firstLine.length;
+    return {
+      found: true,
+      refId: blob.refId,
+      kind: blob.kind,
+      totalLines,
+      startLine,
+      endLine: startLine,
+      content: `L${startLine}[col ${colOffset}..${colOffset + chunk.length}/${firstLine.length}]: ${chunk}`,
+      nextOffset: hasMoreCols ? startLine : startLine < totalLines ? startLine + 1 : undefined,
+      nextColumn: hasMoreCols ? colOffset + maxCols : startLine < totalLines ? 0 : undefined,
+      meta,
+    };
+  }
+
+  const endLine = Math.min(totalLines, startLine + limit - 1);
+  const numbered: string[] = [];
+  let hitLongLineNextOffset: number | undefined;
+  let hitLongLineNextColumn: number | undefined;
+
+  for (let i = startLine - 1; i < endLine; i++) {
+    const lineText = lines[i] ?? "";
+    if (opts.query && !lineText.includes(opts.query)) continue;
+    if (lineText.length > maxCols) {
+      numbered.push(
+        `L${i + 1}: ${lineText.slice(0, maxCols)} …[long line ${lineText.length} chars; continue with offset=${i + 1}, column=${maxCols}]`
+      );
+      if (hitLongLineNextOffset === undefined) {
+        hitLongLineNextOffset = i + 1;
+        hitLongLineNextColumn = maxCols;
+      }
+    } else {
+      numbered.push(`L${i + 1}: ${lineText}`);
+    }
+  }
+
+  return {
+    found: true,
+    refId: blob.refId,
+    kind: blob.kind,
+    totalLines,
+    startLine,
+    endLine,
+    content: numbered.join("\n"),
+    nextOffset: hitLongLineNextOffset ?? (endLine < totalLines ? endLine + 1 : undefined),
+    nextColumn: hitLongLineNextColumn ?? 0,
+    meta,
+  };
+}
+
+class SqliteSpineStore implements ISpineStore {
+  public readonly backend: SpineStatsSummary["backend"];
+  public readonly dbPath: string;
+  private readonly shadowDir: string;
+  private readonly db: SqliteDatabaseLike;
+  private readonly hasDualFts5: boolean;
+  private readonly maxBytes: number;
+  private transactionDepth = 0;
+
+  private inTransaction<T>(fn: () => T): T {
+    if (this.transactionDepth > 0) {
+      const sp = `sp_${this.transactionDepth}`;
+      this.db.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = fn();
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        return result;
+      } catch (err) {
+        this.db.exec(`ROLLBACK TO SAVEPOINT ${sp}`);
+        this.db.exec(`RELEASE SAVEPOINT ${sp}`);
+        throw err;
+      }
+    }
+
+    this.db.exec("BEGIN IMMEDIATE");
+    this.transactionDepth = 1;
+    try {
+      const result = fn();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // SQLite may already have rolled back the transaction after a fatal error.
+      }
+      throw err;
+    } finally {
+      this.transactionDepth = 0;
+    }
+  }
+
+  constructor(shadowDir: string, dbPath: string, db: SqliteDatabaseLike, hasFts5: boolean, maxBytes: number) {
+    this.shadowDir = shadowDir;
+    this.dbPath = dbPath;
+    this.db = db;
+    this.maxBytes = maxBytes;
+    this.hasDualFts5 = this.inTransaction(() => this.initSchema(hasFts5));
+    this.backend = this.hasDualFts5 ? "node:sqlite+dual-fts5" : "node:sqlite+instr";
+  }
+
+  private initSchema(ftsCompiled: boolean): boolean {
+    const userVer = Number(this.db.prepare("PRAGMA user_version").get()?.user_version ?? 0);
+    if (userVer > SCHEMA_VERSION) throw Error("Shadow database was created by a newer version");
+
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS shadow_blobs (
+        rowid INTEGER PRIMARY KEY AUTOINCREMENT,
+        ref_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        tool_name TEXT NOT NULL,
+        file_path TEXT NOT NULL DEFAULT '',
+        sha256 TEXT NOT NULL,
+        byte_len INTEGER NOT NULL,
+        total_bytes INTEGER NOT NULL,
+        token_est INTEGER NOT NULL,
+        is_error INTEGER NOT NULL DEFAULT 0,
+        meta_json TEXT NOT NULL DEFAULT '{}',
+        raw_text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(conversation_id, ref_id)
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_blobs_conv ON shadow_blobs(conversation_id, created_at);
+      CREATE INDEX IF NOT EXISTS idx_blobs_lru  ON shadow_blobs(created_at, total_bytes);
+
+      CREATE TABLE IF NOT EXISTS spine_cuts (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        cut_id TEXT NOT NULL UNIQUE,
+        conversation_key TEXT NOT NULL,
+        start_msg_fp TEXT NOT NULL,
+        end_msg_fp TEXT NOT NULL,
+        card_text TEXT NOT NULL,
+        pointer_only INTEGER NOT NULL DEFAULT 0,
+        saved_tokens INTEGER NOT NULL,
+        rewrite_tokens INTEGER NOT NULL,
+        trigger_type TEXT NOT NULL,
+        step_end_seq INTEGER NOT NULL DEFAULT 0,
+        cut_span_hash TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS idx_cuts_conv ON spine_cuts(conversation_key, seq);
+
+      CREATE TABLE IF NOT EXISTS pending_stage_folds (
+        fold_id TEXT PRIMARY KEY,
+        conversation_id TEXT NOT NULL,
+        stage_title TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        directory_xml TEXT NOT NULL,
+        user_sections_json TEXT NOT NULL DEFAULT '[]',
+        plans_json TEXT NOT NULL DEFAULT '[]',
+        bound INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS session_aliases (
+        alias_key TEXT PRIMARY KEY,
+        canonical_id TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS session_state (
+        conversation_id TEXT PRIMARY KEY,
+        mode TEXT NOT NULL DEFAULT 'fusion',
+        gateway_active_until INTEGER NOT NULL DEFAULT 0,
+        total_tokens_est INTEGER NOT NULL DEFAULT 0,
+        prev_measured_tokens INTEGER NOT NULL DEFAULT 0,
+        transcript_byte_cursor INTEGER NOT NULL DEFAULT 0,
+        step_count_est INTEGER NOT NULL DEFAULT 0,
+        recall_count INTEGER NOT NULL DEFAULT 0,
+        archive_count INTEGER NOT NULL DEFAULT 0,
+        last_fold_notice_step INTEGER NOT NULL DEFAULT -100,
+        last_fold_tokens_est INTEGER NOT NULL DEFAULT 0,
+        consecutive_fold_failures INTEGER NOT NULL DEFAULT 0,
+        fold_retry_not_before_ms INTEGER NOT NULL DEFAULT 0,
+        last_mid_turn_attempt_step INTEGER NOT NULL DEFAULT -100,
+        last_cut_step INTEGER NOT NULL DEFAULT -100,
+        last_cut_tokens_est INTEGER NOT NULL DEFAULT 0,
+        last_turn_anchor_fp TEXT NOT NULL DEFAULT '',
+        rolling_window_start_step INTEGER NOT NULL DEFAULT 0,
+        rolling_cut_count INTEGER NOT NULL DEFAULT 0,
+        rolling_rewrite_tokens INTEGER NOT NULL DEFAULT 0,
+        last_seen_official_fp TEXT NOT NULL DEFAULT '',
+        skip_next_cut_official INTEGER NOT NULL DEFAULT 0,
+        last_official_compaction_ms INTEGER NOT NULL DEFAULT 0,
+        shadow_warned_once INTEGER NOT NULL DEFAULT 0,
+        penro_state_json TEXT NOT NULL DEFAULT '',
+        surface_groups_json TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+
+    `);
+
+    // Preserve all data from v321 schemas; only append missing columns/triggers.
+    const cutCols = this.db.prepare("PRAGMA table_info(spine_cuts)").all();
+    if (!cutCols.some((col) => col.name === "cut_span_hash")) {
+      this.db.exec("ALTER TABLE spine_cuts ADD COLUMN cut_span_hash TEXT NOT NULL DEFAULT ''");
+    }
+    if (userVer < SCHEMA_VERSION) {
+      this.db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    }
+
+    this.db.exec(`
+      CREATE TRIGGER IF NOT EXISTS shadow_blobs_no_update_immortal BEFORE UPDATE OF ref_id, kind, sha256, byte_len, total_bytes, raw_text ON shadow_blobs BEGIN
+        SELECT RAISE(ABORT, 'shadow archive is immutable');
+      END;
+    `);
+    if (!ftsCompiled) return false;
+
+    try {
+      this.db.exec(`
+        CREATE VIRTUAL TABLE IF NOT EXISTS shadow_fts_stem USING fts5(
+          raw_text,
+          content='shadow_blobs',
+          content_rowid='rowid',
+          tokenize='porter unicode61 remove_diacritics 0'
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS shadow_fts_trigram USING fts5(
+          raw_text,
+          content='shadow_blobs',
+          content_rowid='rowid',
+          tokenize='trigram'
+        );
+
+        CREATE TRIGGER IF NOT EXISTS shadow_blobs_ai AFTER INSERT ON shadow_blobs BEGIN
+          INSERT INTO shadow_fts_stem(rowid, raw_text) VALUES (new.rowid, new.raw_text);
+          INSERT INTO shadow_fts_trigram(rowid, raw_text) VALUES (new.rowid, new.raw_text);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS shadow_blobs_ad AFTER DELETE ON shadow_blobs BEGIN
+          INSERT INTO shadow_fts_stem(shadow_fts_stem, rowid, raw_text) VALUES ('delete', old.rowid, old.raw_text);
+          INSERT INTO shadow_fts_trigram(shadow_fts_trigram, rowid, raw_text) VALUES ('delete', old.rowid, old.raw_text);
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS shadow_blobs_au AFTER UPDATE ON shadow_blobs BEGIN
+          INSERT INTO shadow_fts_stem(shadow_fts_stem, rowid, raw_text) VALUES ('delete', old.rowid, old.raw_text);
+          INSERT INTO shadow_fts_trigram(shadow_fts_trigram, rowid, raw_text) VALUES ('delete', old.rowid, old.raw_text);
+          INSERT INTO shadow_fts_stem(rowid, raw_text) VALUES (new.rowid, new.raw_text);
+          INSERT INTO shadow_fts_trigram(rowid, raw_text) VALUES (new.rowid, new.raw_text);
+        END;
+      `);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public bindSessionAlias(aliasKey: string, canonicalId: string): void {
+    const a = aliasKey.trim();
+    const c = canonicalId.trim();
+    if (!a || !c || a === c) return;
+    const now = Date.now();
+    try {
+      this.inTransaction(() => {
+        // Verify there are no conflicting archive bodies before touching any rows.
+        const collisions = this.db
+          .prepare(
+            `SELECT sa.ref_id, sa.sha256 AS a_sha, sc.sha256 AS c_sha
+             FROM shadow_blobs sa
+             JOIN shadow_blobs sc ON sc.conversation_id = ? AND sc.ref_id = sa.ref_id
+             WHERE sa.conversation_id = ?`
+          )
+          .all(c, a);
+        if (collisions.some((row) => row.a_sha !== row.c_sha)) {
+          // Both conversation IDs must keep resolving to their own originals.
+          return;
+        }
+
+        this.db
+          .prepare(
+            `INSERT INTO session_aliases (alias_key, canonical_id, updated_at)
+             VALUES (?, ?, ?)
+             ON CONFLICT(alias_key) DO UPDATE SET
+               canonical_id = excluded.canonical_id,
+               updated_at = excluded.updated_at`
+          )
+          .run(a, c, BigInt(Math.trunc(now)));
+
+        // For identical duplicates, delete only the alias-side duplicate (not the canonical archive).
+        this.db
+          .prepare(
+            `DELETE FROM shadow_blobs
+             WHERE conversation_id = ?
+               AND ref_id IN (SELECT ref_id FROM shadow_blobs WHERE conversation_id = ?)`
+          )
+          .run(a, c);
+        this.db.prepare("UPDATE shadow_blobs SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
+        this.db.prepare("UPDATE spine_cuts SET conversation_key = ? WHERE conversation_key = ?").run(c, a);
+        this.db.prepare("UPDATE pending_stage_folds SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
+      });
+    } catch {
+      // Fail closed on concurrent UNIQUE races without losing either side's archives.
+    }
+  }
+
+  public resolveCanonicalSessionId(rawId?: string): string {
+    const trimmed = (rawId || "").trim();
+    if (trimmed) {
+      const aliasRow = this.db
+        .prepare("SELECT canonical_id FROM session_aliases WHERE alias_key = ?")
+        .get(trimmed);
+      if (aliasRow && typeof aliasRow.canonical_id === "string") {
+        return aliasRow.canonical_id;
+      }
+      return trimmed;
+    }
+    const latest = this.db
+      .prepare(
+        "SELECT conversation_id FROM session_state WHERE conversation_id != '__doctor__' ORDER BY updated_at DESC LIMIT 1"
+      )
+      .get();
+    if (latest && typeof latest.conversation_id === "string" && latest.conversation_id) {
+      return this.resolveCanonicalSessionId(latest.conversation_id);
+    }
+    return "default-session";
+  }
+
+  public findConversationByRef(refId: string): string | undefined {
+    const r = this.db
+      .prepare("SELECT MIN(conversation_id) AS conversation_id FROM shadow_blobs WHERE ref_id = ? HAVING COUNT(*) = 1")
+      .get(refId.trim());
+    if (r && typeof r.conversation_id === "string" && r.conversation_id) {
+      return this.resolveCanonicalSessionId(r.conversation_id);
+    }
+    return undefined;
+  }
+
+  public getScopedBlob(refId: string, conversationId: string, countRecall = true): ShadowBlobRecord | undefined {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    for (const cand of candidateRefs(refId)) {
+      const row = this.db
+        .prepare("SELECT * FROM shadow_blobs WHERE ref_id = ? AND conversation_id = ?")
+        .get(cand, canonical);
+      if (row) {
+        const blob = this.mapRowToBlob(row);
+        if (!matchesArchiveRecord(blob, cand, canonical, this)) return undefined;
+        if (countRecall) this.incrementRecallCount(canonical);
+        return blob;
+      }
+    }
+    return undefined;
+  }
+
+  public deleteBlob(refId: string, conversationId: string): boolean {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    try {
+      return this.inTransaction(() => {
+        const res = this.db
+          .prepare("DELETE FROM shadow_blobs WHERE conversation_id = ? AND ref_id = ?")
+          .run(canonical, refId.trim());
+        return Number(res.changes ?? 0) > 0;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  public saveBlob(input: SaveBlobInput): { ok: boolean; sha256: string; byteLen: number; tokenEst: number; reason?: string } {
+    const result = this.saveBlobsAtomic([input]);
+    const item = result.results?.[0];
+    const clean = input.rawText;
+    const byteLen = Buffer.byteLength(clean, "utf8");
+    const sha256 = sha256Hex(clean);
+    const tokenEst = estimateTokens(clean);
+    if (result.ok && item) {
+      return { ok: true, sha256: item.sha256, byteLen: item.byteLen, tokenEst: item.tokenEst };
+    }
+    return { ok: false, sha256, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
+  }
+
+  public saveBlobsAtomic(inputs: SaveBlobInput[]): AtomicStoreWriteResult {
+    if (!Array.isArray(inputs) || inputs.length === 0) {
+      return { ok: true, results: [] };
+    }
+    try {
+      return this.inTransaction(() => {
+        const result = this.writeBlobsInternal(inputs);
+        if (!result.ok) throw new Error(result.reason || "archive-write-failed");
+        return result;
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        reason: err instanceof Error ? err.message : "sqlite-transaction-failed",
+      };
+    }
+  }
+
+  public saveCutWithBlobs(cut: SpineCutRecord, blobs: SaveBlobInput[]): AtomicStoreWriteResult {
+    try {
+      return this.inTransaction(() => {
+        // Protect this cut's conversation from LRU eviction during its own atomic write.
+        const sess = this.getSessionState(cut.conversationKey);
+        const prevLease = sess.gatewayActiveUntil;
+        const now = Date.now();
+        sess.gatewayActiveUntil = Math.max(now + 60_000, prevLease);
+        this.upsertSessionState(sess);
+        const write = this.writeBlobsInternal(blobs);
+        if (!write.ok) throw new Error(write.reason || "cut-backup-write-failed");
+        this.recordCutInternal(cut);
+        sess.gatewayActiveUntil = prevLease;
+        this.upsertSessionState(sess);
+        return { ok: true, results: write.results, saved: (write.results || []).map((r) => r.refId) };
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        saved: [],
+        reason: err instanceof Error ? err.message : "sqlite-transaction-failed",
+      };
+    }
+  }
+
+  private writeBlobsInternal(inputs: SaveBlobInput[]): AtomicStoreWriteResult {
+    const prepared: PreparedBlobWrite[] = [];
+    const incomingByKey = new Map<string, PreparedBlobWrite>();
+
+    for (const input of inputs) {
+      if (!input.refId || !input.refId.trim()) {
+        return { ok: false, reason: "empty-archive-ref" };
+      }
+      if (input.rawText.includes("\u0000")) {
+        return { ok: false, reason: "archive-contains-nul" };
+      }
+      if (typeof input.rawText.isWellFormed === "function" && !input.rawText.isWellFormed()) {
+        return { ok: false, reason: "archive-invalid-utf16" };
+      }
+      const canonicalConv = this.resolveCanonicalSessionId(input.conversationId);
+      const existingRawRow = this.db
+        .prepare("SELECT raw_text, sha256, byte_len, meta_json FROM shadow_blobs WHERE conversation_id = ? AND ref_id = ?")
+        .get(canonicalConv, input.refId);
+      let clean = input.rawText;
+      if (isRawToolArchive(input.refId, input.meta)) {
+        if (clean.includes(PRUNE_MARKER_TEXT)) {
+          // raw.js verifyExistingAgainstBody(): an unproven pruned body can
+          // only be a retry of an existing original whose head/tail agree.
+          if (!existingRawRow) return { ok: false, reason: "archive-already-pruned" };
+          const prior = String(existingRawRow.raw_text);
+          if (prunedTextContradictsOriginal(clean, prior)) {
+            return { ok: false, reason: "duplicate-tool-call-id" };
+          }
+          clean = prior;
+        } else if (!verifyUpstreamRawToolText(this.dbPath, input.refId, clean, sha256Hex(clean), Buffer.byteLength(clean, "utf8"))) {
+          return { ok: false, reason: "raw-original-verification-failed" };
+        }
+      }
+      const byteLen = Buffer.byteLength(clean, "utf8");
+      const sha256 = sha256Hex(clean);
+      const tokenEst = estimateTokens(clean);
+      const metaJson = JSON.stringify({
+        ...(input.meta ?? {}),
+        sid: canonicalConv,
+        target: input.refId,
+        sha256,
+        bytes: byteLen,
+      });
+      const totalBytes = byteLen + Buffer.byteLength(metaJson, "utf8");
+      const key = `${canonicalConv}\0${input.refId}`;
+
+      const prevInBatch = incomingByKey.get(key);
+      if (prevInBatch) {
+        if (prevInBatch.sha256 !== sha256) {
+          return { ok: false, reason: "archive-ref-conflict" };
+        }
+        continue;
+      }
+
+      const existingRow = existingRawRow;
+      const status: "insert" | "same" = existingRow ? "same" : "insert";
+      if (existingRow && String(existingRow.sha256) !== sha256) {
+        return { ok: false, reason: "archive-ref-conflict" };
+      }
+      if (totalBytes > this.maxBytes) {
+        return { ok: false, reason: "blob-exceeds-shadow-max-bytes" };
+      }
+
+      const item: PreparedBlobWrite = {
+        input,
+        canonicalConv,
+        clean,
+        byteLen,
+        sha256,
+        tokenEst,
+        metaJson,
+        totalBytes,
+        status,
+      };
+      incomingByKey.set(key, item);
+      prepared.push(item);
+    }
+
+    if (isShadowSecurityTripped()) {
+      return { ok: false, reason: "shadow-security-circuit-tripped" };
+    }
+
+    // Deduplicate inserts against already persisted rows in this transaction before sizing eviction.
+    const insertItems = prepared.filter((p) => p.status === "insert");
+
+    const incomingBytes = insertItems.reduce((sum, p) => sum + p.totalBytes, 0);
+    if (incomingBytes > 0) {
+      // Protect every conversation participating in this batch during capacity eviction.
+      const protectedUntil = Date.now() + 5_000;
+      const touchedConvs = [...new Set(insertItems.map((p) => p.canonicalConv))];
+      const previousLeases = new Map<string, number>();
+      for (const conv of touchedConvs) {
+        const sess = this.getSessionState(conv);
+        previousLeases.set(conv, sess.gatewayActiveUntil);
+        sess.gatewayActiveUntil = Math.max(sess.gatewayActiveUntil, protectedUntil);
+        this.upsertSessionState(sess);
+      }
+
+      // Evict only enough non-protected entries to make room; evictToBudget operates in the same transaction.
+      const currentSum = this.db
+        .prepare("SELECT COALESCE(SUM(total_bytes), 0) AS total_bytes FROM shadow_blobs")
+        .get();
+      const currentBytes = Number(currentSum?.total_bytes ?? 0);
+      const evict = this.evictToBudget(Math.max(0, this.maxBytes - incomingBytes), undefined, false);
+
+      for (const [conv, lease] of previousLeases) {
+        const sess = this.getSessionState(conv);
+        sess.gatewayActiveUntil = lease;
+        this.upsertSessionState(sess);
+      }
+
+      const afterSum = this.db
+        .prepare("SELECT COALESCE(SUM(total_bytes), 0) AS total_bytes FROM shadow_blobs")
+        .get();
+      const remaining = Number(afterSum?.total_bytes ?? currentBytes);
+      if (!evict.ok || remaining + incomingBytes > this.maxBytes) {
+        return { ok: false, reason: "shadow-rotation-eviction-failed" };
+      }
+    }
+
+    const insertStmt = this.db.prepare(
+      `INSERT INTO shadow_blobs
+        (ref_id, conversation_id, kind, tool_name, file_path, sha256, byte_len, total_bytes, token_est, is_error, meta_json, raw_text, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    const now = Date.now();
+    for (const p of insertItems) {
+      insertStmt.run(
+        p.input.refId,
+        p.canonicalConv,
+        p.input.kind,
+        p.input.toolName,
+        p.input.filePath ?? "",
+        p.sha256,
+        BigInt(Math.trunc(p.byteLen)),
+        BigInt(Math.trunc(p.totalBytes)),
+        BigInt(Math.trunc(p.tokenEst)),
+        BigInt(p.input.isError ? 1 : 0),
+        p.metaJson,
+        p.clean,
+        BigInt(Math.trunc(now))
+      );
+    }
+
+    const results: SaveBlobsAtomicResultItem[] = [];
+    for (const item of prepared) {
+      const verify = this.db
+        .prepare("SELECT sha256, raw_text FROM shadow_blobs WHERE conversation_id = ? AND ref_id = ?")
+        .get(item.canonicalConv, item.input.refId);
+      if (
+        !verify ||
+        verify.sha256 !== item.sha256 ||
+        sha256Hex(String(verify.raw_text)) !== item.sha256
+      ) {
+        throw new Error("archive-write-verify-failed");
+      }
+      results.push({
+        refId: item.input.refId,
+        sha256: item.sha256,
+        byteLen: item.byteLen,
+        tokenEst: item.tokenEst,
+      });
+    }
+    return { ok: true, results };
+  }
+
+  public readSlice(opts: ReadSliceOptions): ReadSliceResult {
+    const parsed = parseRecallRef(opts.ref);
+    const canonicalConv = this.resolveCanonicalSessionId(opts.conversationId);
+    for (const candidate of parsed.lookupCandidates) {
+      const row = this.db
+        .prepare("SELECT * FROM shadow_blobs WHERE ref_id = ? AND conversation_id = ?")
+        .get(candidate, canonicalConv);
+      if (!row) continue;
+      const blob = this.mapRowToBlob(row);
+      if (!matchesArchiveRecord(blob, candidate, canonicalConv, this)) break;
+      this.incrementRecallCount(canonicalConv);
+      return sliceBlobText(blob, opts, parsed.catalogOnly, parsed.lineRange);
+    }
+    return {
+      found: false,
+      refId: opts.ref,
+      content: `[Shadow Miss: no archived entry found in current session for "${opts.ref}"]`,
+    };
+  }
+
+  public findMatches(
+    queries: string[],
+    conversationId?: string,
+    maxMatches = 20,
+    priorityToolCallId?: string
+  ): SearchMatchItem[] {
+    const cap = Math.max(1, Math.min(20, maxMatches));
+    const canonicalConv = conversationId ? this.resolveCanonicalSessionId(conversationId) : undefined;
+    const results: SearchMatchItem[] = [];
+    const seenKeys = new Set<string>();
+
+    const tryPushDirectIngress = (rawCallId: string, labelQuery: string) => {
+      const cleanId = rawCallId.trim().replace(/^(?:ingress|raw):/, "");
+      if (!cleanId) return;
+      const lookupRow = (cand: string) =>
+        canonicalConv
+          ? this.db
+              .prepare("SELECT * FROM shadow_blobs WHERE ref_id = ? AND conversation_id = ?")
+              .get(cand, canonicalConv)
+          : this.db.prepare("SELECT * FROM shadow_blobs WHERE ref_id = ?").get(cand);
+
+      const anyRow = lookupRow(`ingress:${cleanId}`) ?? lookupRow(`raw:${cleanId}`) ?? lookupRow(rawCallId.trim());
+      if (anyRow && results.length < cap) {
+        const b = this.mapRowToBlob(anyRow);
+        const key = `${b.refId}:1`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          results.push({
+            refId: b.refId,
+            kind: b.kind,
+            toolName: b.toolName,
+            filePath: b.filePath,
+            query: labelQuery,
+            line: 1,
+            rrfScore: 2.0,
+            snippet:
+              b.rawText.length > 1_200
+                ? b.rawText.slice(0, 1_200) + ' …[use action="read" for remaining lines]'
+                : b.rawText,
+            byteLen: b.byteLen,
+            tokenEst: b.tokenEst,
+          });
+        }
+      }
+    };
+
+    if (priorityToolCallId && priorityToolCallId.trim()) {
+      tryPushDirectIngress(priorityToolCallId, priorityToolCallId.trim());
+    }
+
+    const cleanQueries = queries
+      .map((q) => q.trim())
+      .filter((q) => q.length > 0)
+      .slice(0, 8);
+
+    for (const q of cleanQueries) {
+      if (results.length >= cap) break;
+      tryPushDirectIngress(q, q);
+    }
+
+    for (const q of cleanQueries) {
+      if (results.length >= cap) break;
+
+      const rrfScores = new Map<number, { score: number; row: Record<string, unknown> }>();
+
+      if (this.hasDualFts5) {
+        const ftsPhrase = toFts5PhraseQuery(q);
+
+        try {
+          const stemSql = canonicalConv
+            ? `SELECT b.* FROM shadow_fts_stem
+               JOIN shadow_blobs b ON b.rowid = shadow_fts_stem.rowid
+               WHERE shadow_fts_stem MATCH ? AND b.conversation_id = ?
+               ORDER BY bm25(shadow_fts_stem) LIMIT ?`
+            : `SELECT b.* FROM shadow_fts_stem
+               JOIN shadow_blobs b ON b.rowid = shadow_fts_stem.rowid
+               WHERE shadow_fts_stem MATCH ?
+               ORDER BY bm25(shadow_fts_stem) LIMIT ?`;
+          const stemRows = canonicalConv
+            ? this.db.prepare(stemSql).all(ftsPhrase, canonicalConv, BigInt(cap * 2))
+            : this.db.prepare(stemSql).all(ftsPhrase, BigInt(cap * 2));
+
+          stemRows.forEach((r, idx) => {
+            const id = Number(r.rowid);
+            const prev = rrfScores.get(id);
+            rrfScores.set(id, { score: (prev?.score ?? 0) + 1 / (RRF_K + idx + 1), row: r });
+          });
+        } catch {
+          // Continue
+        }
+
+        if (q.length >= 3) {
+          try {
+            const triSql = canonicalConv
+              ? `SELECT b.* FROM shadow_fts_trigram
+                 JOIN shadow_blobs b ON b.rowid = shadow_fts_trigram.rowid
+                 WHERE shadow_fts_trigram MATCH ? AND b.conversation_id = ?
+                 ORDER BY bm25(shadow_fts_trigram) LIMIT ?`
+              : `SELECT b.* FROM shadow_fts_trigram
+                 JOIN shadow_blobs b ON b.rowid = shadow_fts_trigram.rowid
+                 WHERE shadow_fts_trigram MATCH ?
+                 ORDER BY bm25(shadow_fts_trigram) LIMIT ?`;
+            const triRows = canonicalConv
+              ? this.db.prepare(triSql).all(ftsPhrase, canonicalConv, BigInt(cap * 2))
+              : this.db.prepare(triSql).all(ftsPhrase, BigInt(cap * 2));
+
+            triRows.forEach((r, idx) => {
+              const id = Number(r.rowid);
+              const prev = rrfScores.get(id);
+              rrfScores.set(id, { score: (prev?.score ?? 0) + 1 / (RRF_K + idx + 1), row: r });
+            });
+          } catch {
+            // Fall through to literal INSTR
+          }
+        }
+      }
+
+      let ranked = Array.from(rrfScores.values()).sort((a, b) => b.score - a.score);
+
+      if (ranked.length === 0) {
+        const instrSql = canonicalConv
+          ? `SELECT * FROM shadow_blobs WHERE conversation_id = ? AND INSTR(LOWER(raw_text), ?) > 0 ORDER BY created_at DESC LIMIT ?`
+          : `SELECT * FROM shadow_blobs WHERE INSTR(LOWER(raw_text), ?) > 0 ORDER BY created_at DESC LIMIT ?`;
+        const needle = q.toLowerCase();
+        const rows = canonicalConv
+          ? this.db.prepare(instrSql).all(canonicalConv, needle, BigInt(cap))
+          : this.db.prepare(instrSql).all(needle, BigInt(cap));
+        ranked = rows.map((row, idx) => ({ score: 1 / (RRF_K + idx + 1), row }));
+      }
+
+      for (const cand of ranked) {
+        if (results.length >= cap) break;
+        const b = this.mapRowToBlob(cand.row);
+        const hits = literalHits(b, q, cap);
+        for (const hit of hits) {
+          if (results.length >= cap) break;
+          const key = hitKey(hit);
+          if (seenKeys.has(key)) continue;
+          seenKeys.add(key);
+          hit.rrfScore = Number(cand.score.toFixed(5));
+          results.push(hit);
+        }
+        if (hits.length === 0 && results.length < cap) {
+          const key = `${b.refId}:1`;
+          if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            results.push({
+              refId: b.refId,
+              kind: b.kind,
+              toolName: b.toolName,
+              filePath: b.filePath,
+              query: q,
+              line: 1,
+              rrfScore: Number(cand.score.toFixed(5)),
+              snippet: b.rawText.slice(0, 240).replace(/\n/g, " ⏎ "),
+              byteLen: b.byteLen,
+              tokenEst: b.tokenEst,
+            });
+          }
+        }
+      }
+    }
+
+    return results;
+  }
+
+  public recordCut(cut: SpineCutRecord): void {
+    this.recordCutInternal(cut);
+  }
+
+  public bindStageFold(foldId: string, cuts: SpineCutRecord[]): void {
+    this.inTransaction(() => {
+      for (const cut of cuts) this.recordCutInternal(cut);
+      this.markStageFoldBound(foldId);
+    });
+  }
+
+  private recordCutInternal(cut: SpineCutRecord): void {
+    const canonicalConv = this.resolveCanonicalSessionId(cut.conversationKey);
+    this.db
+      .prepare(
+        `INSERT INTO spine_cuts
+          (cut_id, conversation_key, start_msg_fp, end_msg_fp, cut_span_hash, card_text, pointer_only, saved_tokens, rewrite_tokens, trigger_type, step_end_seq, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(cut_id) DO NOTHING`
+      )
+      .run(
+        cut.cutId,
+        canonicalConv,
+        cut.startMsgFp,
+        cut.endMsgFp,
+        cut.cutSpanHash ?? "",
+        cut.cardText,
+        BigInt(Math.trunc(cut.pointerOnly ? 1 : 0)),
+        BigInt(Math.trunc(cut.savedTokens)),
+        BigInt(Math.trunc(cut.rewriteTokens)),
+        cut.triggerType,
+        BigInt(Math.trunc(cut.stepEndSeq)),
+        BigInt(Math.trunc(cut.createdAt))
+      );
+  }
+
+  public listCuts(conversationKey: string): SpineCutRecord[] {
+    const canonicalConv = this.resolveCanonicalSessionId(conversationKey);
+    const rows = this.db
+      .prepare("SELECT * FROM spine_cuts WHERE conversation_key = ? OR conversation_key = ? ORDER BY seq ASC")
+      .all(canonicalConv, conversationKey);
+    return rows.map((r) => ({
+      cutId: String(r.cut_id),
+      conversationKey: String(r.conversation_key),
+      startMsgFp: String(r.start_msg_fp),
+      endMsgFp: String(r.end_msg_fp),
+      cutSpanHash: r.cut_span_hash ? String(r.cut_span_hash) : undefined,
+      cardText: String(r.card_text),
+      pointerOnly: Number(r.pointer_only ?? 0) === 1,
+      savedTokens: Number(r.saved_tokens ?? 0),
+      rewriteTokens: Number(r.rewrite_tokens ?? 0),
+      triggerType: String(r.trigger_type) as SpineCutRecord["triggerType"],
+      stepEndSeq: Number(r.step_end_seq ?? 0),
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  }
+
+  public commitFold(session: SessionRuntimeState, expected: string, blobs: SaveBlobInput[], fold?: PendingStageFoldRecord): void {
+    this.inTransaction(() => {
+      const previous = this.getSessionState(session.conversationId);
+      if (previous.penroStateJson !== expected) throw Error("No current fold notice");
+      const saved = this.writeBlobsInternal(blobs);
+      if (!saved.ok) throw Error("Unknown or unavailable session archive");
+      if (fold) this.savePendingStageFold(fold);
+      this.upsertSessionState(session);
+    });
+  }
+
+  public savePendingStageFold(fold: PendingStageFoldRecord): void {
+    const canonicalConv = this.resolveCanonicalSessionId(fold.conversationId);
+    this.db
+      .prepare(
+        `INSERT INTO pending_stage_folds
+          (fold_id, conversation_id, stage_title, summary, directory_xml, user_sections_json, plans_json, bound, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(fold_id) DO UPDATE SET
+           stage_title = excluded.stage_title,
+           summary = excluded.summary,
+           directory_xml = excluded.directory_xml,
+           user_sections_json = excluded.user_sections_json,
+           plans_json = excluded.plans_json,
+           bound = excluded.bound`
+      )
+      .run(
+        fold.foldId,
+        canonicalConv,
+        fold.stageTitle,
+        fold.summary,
+        fold.directoryXml,
+        fold.userSectionsJson,
+        fold.plansJson || "[]",
+        BigInt(fold.bound ? 1 : 0),
+        BigInt(Math.trunc(fold.createdAt))
+      );
+  }
+
+  public getPendingStageFold(foldId: string): PendingStageFoldRecord | undefined {
+    const r = this.db
+      .prepare("SELECT * FROM pending_stage_folds WHERE fold_id = ?")
+      .get(foldId);
+    if (!r) return undefined;
+    return {
+      foldId: String(r.fold_id),
+      conversationId: String(r.conversation_id),
+      stageTitle: String(r.stage_title),
+      summary: String(r.summary),
+      directoryXml: String(r.directory_xml),
+      userSectionsJson: String(r.user_sections_json ?? "[]"),
+      plansJson: String(r.plans_json ?? "[]"),
+      bound: Number(r.bound ?? 0) === 1,
+      createdAt: Number(r.created_at ?? 0),
+    };
+  }
+
+  public listUnboundStageFolds(conversationId: string): PendingStageFoldRecord[] {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    const rows = this.db
+      .prepare(
+        "SELECT * FROM pending_stage_folds WHERE (conversation_id = ? OR conversation_id = ?) AND bound = 0 ORDER BY created_at ASC"
+      )
+      .all(canonical, conversationId);
+    return rows.map((r) => ({
+      foldId: String(r.fold_id),
+      conversationId: String(r.conversation_id),
+      stageTitle: String(r.stage_title),
+      summary: String(r.summary),
+      directoryXml: String(r.directory_xml),
+      userSectionsJson: String(r.user_sections_json ?? "[]"),
+      plansJson: String(r.plans_json ?? "[]"),
+      bound: Number(r.bound ?? 0) === 1,
+      createdAt: Number(r.created_at ?? 0),
+    }));
+  }
+
+  public markStageFoldBound(foldId: string): void {
+    this.db
+      .prepare("UPDATE pending_stage_folds SET bound = 1 WHERE fold_id = ?")
+      .run(foldId);
+  }
+
+  private incrementRecallCount(conversationId: string): void {
+    try {
+      const s = this.getSessionState(conversationId);
+      s.recallCount += 1;
+      this.upsertSessionState(s);
+    } catch {
+      // Non-critical stat update
+    }
+  }
+
+  public getSessionState(conversationId: string, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    const row = this.db
+      .prepare("SELECT * FROM session_state WHERE conversation_id = ?")
+      .get(canonical);
+    if (!row) return defaultSessionState(canonical, defaultMode);
+    return {
+      conversationId: String(row.conversation_id),
+      mode: (row.mode as CompactMode) || defaultMode,
+      gatewayActiveUntil: Number(row.gateway_active_until ?? 0),
+      totalTokensEst: Number(row.total_tokens_est ?? 0),
+      prevMeasuredTokens: Number(row.prev_measured_tokens ?? 0),
+      transcriptByteCursor: Number(row.transcript_byte_cursor ?? 0),
+      stepCountEst: Number(row.step_count_est ?? 0),
+      recallCount: Number(row.recall_count ?? 0),
+      archiveCount: Number(row.archive_count ?? 0),
+      lastFoldNoticeStep: Number(row.last_fold_notice_step ?? -100),
+      lastFoldTokensEst: Number(row.last_fold_tokens_est ?? 0),
+      consecutiveFoldFailures: Number(row.consecutive_fold_failures ?? 0),
+      foldRetryNotBeforeMs: Number(row.fold_retry_not_before_ms ?? 0),
+      lastMidTurnAttemptStep: Number(row.last_mid_turn_attempt_step ?? -100),
+      lastCutStep: Number(row.last_cut_step ?? -100),
+      lastCutTokensEst: Number(row.last_cut_tokens_est ?? 0),
+      lastTurnAnchorFp: String(row.last_turn_anchor_fp ?? ""),
+      rollingWindowStartStep: Number(row.rolling_window_start_step ?? 0),
+      rollingCutCount: Number(row.rolling_cut_count ?? 0),
+      rollingRewriteTokens: Number(row.rolling_rewrite_tokens ?? 0),
+      lastSeenOfficialCompactionFp: String(row.last_seen_official_fp ?? ""),
+      skipNextCutForOfficialCompaction: Number(row.skip_next_cut_official ?? 0) === 1,
+      lastOfficialCompactionMs: Number(row.last_official_compaction_ms ?? 0),
+      shadowWarnedOnce: Number(row.shadow_warned_once ?? 0) === 1,
+      penroStateJson: String(row.penro_state_json ?? ""),
+      surfaceGroupsJson: String(row.surface_groups_json ?? ""),
+      updatedAt: Number(row.updated_at ?? Date.now()),
+    };
+  }
+
+  public upsertSessionState(s: SessionRuntimeState): void {
+    const canonical = this.resolveCanonicalSessionId(s.conversationId);
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO session_state (
+          conversation_id, mode, gateway_active_until, total_tokens_est, prev_measured_tokens,
+          transcript_byte_cursor, step_count_est, recall_count, archive_count,
+          last_fold_notice_step, last_fold_tokens_est, consecutive_fold_failures, fold_retry_not_before_ms,
+          last_mid_turn_attempt_step, last_cut_step, last_cut_tokens_est, last_turn_anchor_fp,
+          rolling_window_start_step, rolling_cut_count, rolling_rewrite_tokens, last_seen_official_fp,
+          skip_next_cut_official, last_official_compaction_ms, shadow_warned_once,
+          penro_state_json, surface_groups_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(conversation_id) DO UPDATE SET
+          mode = excluded.mode,
+          gateway_active_until = excluded.gateway_active_until,
+          total_tokens_est = excluded.total_tokens_est,
+          prev_measured_tokens = excluded.prev_measured_tokens,
+          transcript_byte_cursor = excluded.transcript_byte_cursor,
+          step_count_est = excluded.step_count_est,
+          recall_count = excluded.recall_count,
+          archive_count = excluded.archive_count,
+          last_fold_notice_step = excluded.last_fold_notice_step,
+          last_fold_tokens_est = excluded.last_fold_tokens_est,
+          consecutive_fold_failures = excluded.consecutive_fold_failures,
+          fold_retry_not_before_ms = excluded.fold_retry_not_before_ms,
+          last_mid_turn_attempt_step = excluded.last_mid_turn_attempt_step,
+          last_cut_step = excluded.last_cut_step,
+          last_cut_tokens_est = excluded.last_cut_tokens_est,
+          last_turn_anchor_fp = excluded.last_turn_anchor_fp,
+          rolling_window_start_step = excluded.rolling_window_start_step,
+          rolling_cut_count = excluded.rolling_cut_count,
+          rolling_rewrite_tokens = excluded.rolling_rewrite_tokens,
+          last_seen_official_fp = excluded.last_seen_official_fp,
+          skip_next_cut_official = excluded.skip_next_cut_official,
+          last_official_compaction_ms = excluded.last_official_compaction_ms,
+          shadow_warned_once = excluded.shadow_warned_once,
+          penro_state_json = excluded.penro_state_json,
+          surface_groups_json = excluded.surface_groups_json,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        canonical,
+        s.mode,
+        BigInt(Math.trunc(s.gatewayActiveUntil)),
+        BigInt(Math.trunc(s.totalTokensEst)),
+        BigInt(Math.trunc(s.prevMeasuredTokens)),
+        BigInt(Math.trunc(s.transcriptByteCursor)),
+        BigInt(Math.trunc(s.stepCountEst)),
+        BigInt(Math.trunc(s.recallCount)),
+        BigInt(Math.trunc(s.archiveCount)),
+        BigInt(Math.trunc(s.lastFoldNoticeStep)),
+        BigInt(Math.trunc(s.lastFoldTokensEst)),
+        BigInt(Math.trunc(s.consecutiveFoldFailures)),
+        BigInt(Math.trunc(s.foldRetryNotBeforeMs)),
+        BigInt(Math.trunc(s.lastMidTurnAttemptStep)),
+        BigInt(Math.trunc(s.lastCutStep)),
+        BigInt(Math.trunc(s.lastCutTokensEst)),
+        s.lastTurnAnchorFp,
+        BigInt(Math.trunc(s.rollingWindowStartStep)),
+        BigInt(Math.trunc(s.rollingCutCount)),
+        BigInt(Math.trunc(s.rollingRewriteTokens)),
+        s.lastSeenOfficialCompactionFp,
+        BigInt(s.skipNextCutForOfficialCompaction ? 1 : 0),
+        BigInt(Math.trunc(s.lastOfficialCompactionMs)),
+        BigInt(s.shadowWarnedOnce ? 1 : 0),
+        s.penroStateJson || "",
+        s.surfaceGroupsJson || "",
+        BigInt(Math.trunc(now))
+      );
+  }
+
+  public touchGatewayLease(conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
+    const s = this.getSessionState(conversationId, defaultMode);
+    s.gatewayActiveUntil = Date.now() + ttlMs;
+    this.upsertSessionState(s);
+    return s;
+  }
+
+  /**
+   * Exact `#114` atomic shadow capacity admission & rotation (`test/penro-hybrid.mjs` lines 1328–1432):
+   * - Accounts for both body and metadata bytes (`total_bytes`).
+   * - Protects all archives belonging to `protectedConversationId` (when admitting an incoming write),
+   *   all archives belonging to sessions with an active lease (`gateway_active_until > now`),
+   *   and all committed `cut:<cutId>` / `fold:<id>` entries referenced in `spine_cuts`.
+   * - Pre-checks total evictable bytes BEFORE deleting a single row so failed admission leaves
+   *   existing archives 100% untouched!
+   */
+  public evictToBudget(
+    targetBytes: number,
+    protectedConversationId?: string,
+    useOwnTransaction = true
+  ): { ok: boolean; evictedCount: number; remainingBytes: number } {
+    if (useOwnTransaction) {
+      try {
+        return this.inTransaction(() => this.evictToBudget(targetBytes, protectedConversationId, false));
+      } catch {
+        return { ok: false, evictedCount: 0, remainingBytes: targetBytes + 1 };
+      }
+    }
+    try {
+      const sumRow = this.db
+        .prepare("SELECT COALESCE(SUM(total_bytes), 0) AS total_bytes FROM shadow_blobs")
+        .get();
+      let currentBytes = Number(sumRow?.total_bytes ?? 0);
+      if (currentBytes <= targetBytes) {
+        return { ok: true, evictedCount: 0, remainingBytes: currentBytes };
+      }
+
+      const now = Date.now();
+      const protectedConvs = new Set<string>();
+      if (protectedConversationId) {
+        protectedConvs.add(this.resolveCanonicalSessionId(protectedConversationId));
+      }
+      const liveRows = this.db
+        .prepare("SELECT conversation_id FROM session_state WHERE gateway_active_until > ?")
+        .all(BigInt(now));
+      for (const r of liveRows) {
+        if (typeof r.conversation_id === "string") protectedConvs.add(r.conversation_id);
+      }
+
+      const allBlobs = this.db
+        .prepare("SELECT rowid, conversation_id, ref_id, total_bytes, meta_json FROM shadow_blobs ORDER BY created_at ASC, rowid ASC")
+        .all();
+      const cutRefs = this.db
+        .prepare("SELECT conversation_key, cut_id, card_text FROM spine_cuts")
+        .all()
+        .map(cr => ({ conversationKey: String(cr.conversation_key), cutId: String(cr.cut_id), cardText: String(cr.card_text) }));
+      const protectedPairs = protectedArchiveRefs(cutRefs, allBlobs.map(b => ({
+        conversationId: String(b.conversation_id), refId: String(b.ref_id), metaJson: String(b.meta_json ?? "{}"),
+      })));
+
+      const victims: Array<{ rowid: unknown; bytes: number }> = [];
+      let evictableBytes = 0;
+      for (const b of allBlobs) {
+        const conv = String(b.conversation_id);
+        const ref = String(b.ref_id);
+        if (protectedConvs.has(conv) || protectedPairs.has(`${conv}\0${ref}`)) {
+          continue;
+        }
+        const tb = Number(b.total_bytes ?? 0);
+        victims.push({ rowid: b.rowid, bytes: tb });
+        evictableBytes += tb;
+      }
+
+      // Atomic pre-check (`#114`): refuse BEFORE deleting anything if evicting all unprotected blobs cannot meet targetBytes!
+      if (currentBytes - evictableBytes > targetBytes) {
+        return { ok: false, evictedCount: 0, remainingBytes: currentBytes };
+      }
+
+      let evictedCount = 0;
+      const delStmt = this.db.prepare("DELETE FROM shadow_blobs WHERE rowid = ?");
+      for (const v of victims) {
+        if (currentBytes <= targetBytes) break;
+        delStmt.run(v.rowid);
+        currentBytes -= v.bytes;
+        evictedCount++;
+      }
+
+      if (evictedCount > 0) {
+        try {
+          this.db.exec("PRAGMA incremental_vacuum(64);");
+        } catch {
+          // Non-fatal vacuum failure
+        }
+      }
+      return { ok: currentBytes <= targetBytes, evictedCount, remainingBytes: Math.max(0, currentBytes) };
+    } catch {
+      return { ok: false, evictedCount: 0, remainingBytes: targetBytes + 1 };
+    }
+  }
+
+  public getStats(settings: LiveCompactSettings): SpineStatsSummary {
+    const byKind: SpineStatsSummary["byKind"] = {
+      ingress: { count: 0, bytes: 0, tokens: 0 },
+      cut: { count: 0, bytes: 0, tokens: 0 },
+      fold: { count: 0, bytes: 0, tokens: 0 },
+    };
+
+    const blobRows = this.db
+      .prepare(
+        "SELECT ref_id, kind, byte_len, total_bytes, token_est, meta_json FROM shadow_blobs WHERE conversation_id != '__doctor__'"
+      )
+      .all();
+
+    let totalBlobs = 0;
+    let totalBytesUsed = 0;
+    let ingressSavedTokensEst = 0;
+
+    for (const br of blobRows) {
+      const refId = String(br.ref_id ?? "");
+      const k = String(br.kind) as ArchiveKind;
+      const b = Number(br.byte_len ?? 0);
+      const tb = Number(br.total_bytes ?? b);
+      const t = Number(br.token_est ?? 0);
+      totalBytesUsed += tb;
+      if (refId.startsWith("raw:")) {
+        // Companion raw tool result for bare `<toolCallId>` recall after `localCut`
+        continue;
+      }
+      totalBlobs += 1;
+      if (k in byKind) {
+        byKind[k].count += 1;
+        byKind[k].bytes += b;
+        byKind[k].tokens += t;
+      }
+      if (k === "ingress") {
+        ingressSavedTokensEst += extractSavedTokensFromMeta(String(br.meta_json ?? "{}"));
+      }
+    }
+
+    const cutRows = this.db
+      .prepare(
+        `SELECT
+           trigger_type,
+           COUNT(*) AS cnt,
+           COALESCE(SUM(pointer_only), 0) AS ptr_cnt,
+           COALESCE(SUM(saved_tokens), 0) AS saved,
+           COALESCE(SUM(rewrite_tokens), 0) AS rewrite
+         FROM spine_cuts
+         WHERE cut_id NOT LIKE 'fold_ack_%'
+         GROUP BY trigger_type`
+      )
+      .all();
+
+    let midTurn = 0;
+    let turnEnd = 0;
+    let stageFoldReplacements = 0;
+    let pointerOnly = 0;
+    let cutSavedTokens = 0;
+    let cutRewriteTokens = 0;
+
+    for (const r of cutRows) {
+      const tt = String(r.trigger_type);
+      const cnt = Number(r.cnt ?? 0);
+      if (tt === "mid-turn") midTurn += cnt;
+      else if (tt === "turn-end") turnEnd += cnt;
+      else if (tt === "stage-fold") stageFoldReplacements += cnt;
+      pointerOnly += Number(r.ptr_cnt ?? 0);
+      cutSavedTokens += Number(r.saved ?? 0);
+      cutRewriteTokens += Number(r.rewrite ?? 0);
+    }
+
+    const now = Date.now();
+    const sAgg = this.db
+      .prepare(
+        `SELECT
+           COUNT(*) AS sess_cnt,
+           COALESCE(SUM(CASE WHEN gateway_active_until > ? THEN 1 ELSE 0 END), 0) AS bridge_cnt
+         FROM session_state
+         WHERE conversation_id != '__doctor__'`
+      )
+      .get(BigInt(now));
+
+    const summary: SpineStatsSummary = {
+      version: ENGINE_VERSION,
+      backend: this.backend,
+      dbPath: this.dbPath,
+      mode: settings.mode,
+      layers: {
+        standDown: settings.standDown,
+        firstStepPrefix: settings.firstStepPrefix,
+        localCut: settings.localCut,
+        ingressOffload: settings.ingressOffload,
+        stageFold: settings.stageFold,
+        midTurnCut: settings.midTurnCut,
+      },
+      totalBlobs,
+      totalBytesUsed,
+      maxBytesCap: settings.shadowMaxBytes,
+      byKind,
+      cuts: {
+        totalCommitted: midTurn + turnEnd + stageFoldReplacements,
+        midTurn,
+        turnEnd,
+        stageFoldReplacements,
+        pointerOnly,
+        savedTokens: cutSavedTokens,
+        rewriteTokens: cutRewriteTokens,
+      },
+      ingressSavedTokensEst,
+      totalSavedTokensEst: cutSavedTokens + ingressSavedTokensEst,
+      activeSessions: Number(sAgg?.sess_cnt ?? 0),
+      bridgeActiveSessions: Number(sAgg?.bridge_cnt ?? 0),
+    };
+
+    writeSpineStatsSnapshot(this.shadowDir, summary);
+    return summary;
+  }
+
+  private mapRowToBlob(r: Record<string, unknown>): ShadowBlobRecord {
+    return {
+      refId: String(r.ref_id),
+      rootConversationId: String(r.conversation_id),
+      conversationId: String(r.conversation_id),
+      kind: String(r.kind) as ArchiveKind,
+      toolName: String(r.tool_name),
+      filePath: String(r.file_path ?? ""),
+      sha256: String(r.sha256),
+      byteLen: Number(r.byte_len ?? 0),
+      tokenEst: Number(r.token_est ?? 0),
+      isError: Number(r.is_error ?? 0) === 1,
+      metaJson: String(r.meta_json ?? "{}"),
+      rawText: String(r.raw_text ?? ""),
+      createdAt: Number(r.created_at ?? 0),
+    };
+  }
+
+  public close(): void {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+    } catch {
+      // Ignore passive checkpoint error
+    }
+    this.db.close();
+  }
+}
+
+class FileSpineStore implements ISpineStore {
+  public readonly backend = "fs-jsonl-fallback" as const;
+  public readonly dbPath: string;
+  private readonly shadowDir: string;
+  private readonly maxBytes: number;
+
+  constructor(shadowDir: string, storeFile: string, maxBytes: number) {
+    this.shadowDir = shadowDir;
+    this.dbPath = storeFile;
+    this.maxBytes = maxBytes;
+  }
+
+  private blobKey(conv: string, refId: string): string {
+    return `${conv}\0${refId}`;
+  }
+
+  private totalEntryBytes(b: ShadowBlobRecord): number {
+    return b.byteLen + Buffer.byteLength(b.metaJson || "{}", "utf8");
+  }
+
+  private readState(): {
+    blobs: Record<string, ShadowBlobRecord>;
+    cuts: SpineCutRecord[];
+    pendingFolds: Record<string, PendingStageFoldRecord>;
+    aliases: Record<string, string>;
+    sessions: Record<string, SessionRuntimeState>;
+  } {
+    if (!fs.existsSync(this.dbPath)) {
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+    }
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.dbPath, "utf8"));
+      return {
+        blobs: parsed.blobs ?? {},
+        cuts: parsed.cuts ?? [],
+        pendingFolds: parsed.pendingFolds ?? {},
+        aliases: parsed.aliases ?? {},
+        sessions: parsed.sessions ?? {},
+      };
+    } catch {
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+    }
+  }
+
+  private writeState(data: {
+    blobs: Record<string, ShadowBlobRecord>;
+    cuts: SpineCutRecord[];
+    pendingFolds: Record<string, PendingStageFoldRecord>;
+    aliases: Record<string, string>;
+    sessions: Record<string, SessionRuntimeState>;
+  }): void {
+    const tmp = `${this.dbPath}.tmp-${process.pid}-${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
+    fs.renameSync(tmp, this.dbPath);
+  }
+
+  public bindSessionAlias(aliasKey: string, canonicalId: string): void {
+    const a = aliasKey.trim();
+    const c = canonicalId.trim();
+    if (!a || !c || a === c) return;
+    this.withFileLock(() => {
+      const state = this.readState();
+      for (const b of Object.values(state.blobs)) {
+        if (b.conversationId !== a) continue;
+        const existing = state.blobs[this.blobKey(c, b.refId)];
+        if (existing && existing.sha256 !== b.sha256) return;
+      }
+      state.aliases[a] = c;
+      for (const cut of state.cuts) {
+        if (cut.conversationKey === a) cut.conversationKey = c;
+      }
+      const nextBlobs: Record<string, ShadowBlobRecord> = {};
+      for (const b of Object.values(state.blobs)) {
+        const conv = b.conversationId === a ? c : b.conversationId;
+        nextBlobs[this.blobKey(conv, b.refId)] = { ...b, conversationId: conv, rootConversationId: conv };
+      }
+      state.blobs = nextBlobs;
+      for (const pf of Object.values(state.pendingFolds)) {
+        if (pf.conversationId === a) pf.conversationId = c;
+      }
+      this.writeState(state);
+    });
+  }
+
+  public resolveCanonicalSessionId(rawId?: string): string {
+    const state = this.readState();
+    const trimmed = (rawId || "").trim();
+    if (trimmed) {
+      return state.aliases[trimmed] ?? trimmed;
+    }
+    const ordered = Object.values(state.sessions)
+      .filter((s) => s.conversationId !== "__doctor__")
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    if (ordered[0]) {
+      return state.aliases[ordered[0].conversationId] ?? ordered[0].conversationId;
+    }
+    return "default-session";
+  }
+
+  public findConversationByRef(refId: string): string | undefined {
+    const state = this.readState();
+    const hits = Object.values(state.blobs).filter((b) => b.refId === refId.trim());
+    if (hits.length === 1) return this.resolveCanonicalSessionId(hits[0]!.conversationId);
+    return undefined;
+  }
+
+  public getScopedBlob(refId: string, conversationId: string, countRecall = true): ShadowBlobRecord | undefined {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    const state = this.readState();
+    for (const cand of candidateRefs(refId)) {
+      const hit = state.blobs[this.blobKey(canonical, cand)];
+      if (hit && hit.conversationId === canonical) {
+        if (!matchesArchiveRecord(hit, cand, canonical, this)) return undefined;
+        if (!countRecall) return hit;
+        this.withFileLock(() => {
+          const fresh = this.readState();
+          const sess = fresh.sessions[canonical] ?? defaultSessionState(canonical);
+          sess.recallCount += 1;
+          fresh.sessions[canonical] = sess;
+          this.writeState(fresh);
+        });
+        return hit;
+      }
+    }
+    return undefined;
+  }
+
+  public deleteBlob(refId: string, conversationId: string): boolean {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    const state = this.readState();
+    const k = this.blobKey(canonical, refId.trim());
+    if (k in state.blobs) {
+      delete state.blobs[k];
+      this.writeState(state);
+      return true;
+    }
+    return false;
+  }
+
+  public saveBlob(input: SaveBlobInput): { ok: boolean; sha256: string; byteLen: number; tokenEst: number; reason?: string } {
+    const result = this.saveBlobsAtomic([input]);
+    const clean = input.rawText;
+    const byteLen = Buffer.byteLength(clean, "utf8");
+    const sha256 = sha256Hex(clean);
+    const tokenEst = estimateTokens(clean);
+    const item = result.results?.[0];
+    if (result.ok && item) {
+      return { ok: true, sha256: item.sha256, byteLen: item.byteLen, tokenEst: item.tokenEst };
+    }
+    return { ok: false, sha256, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
+  }
+
+  public commitFold(session: SessionRuntimeState, expected: string, blobs: SaveBlobInput[], fold?: PendingStageFoldRecord): void {
+    this.withFileLock(() => {
+      const state = this.readState();
+      const previous = state.sessions[session.conversationId];
+      if (previous?.penroStateJson !== expected) throw Error("No current fold notice");
+      const saved = this.writeBlobsFileInternal(blobs, state);
+      if (!saved.ok) throw Error("Unknown or unavailable session archive");
+      if (fold) state.pendingFolds[fold.foldId] = fold;
+      state.sessions[session.conversationId] = session;
+      this.writeState(state);
+    });
+  }
+
+  private withFileLock<T>(fn: () => T): T {
+    const lockPath = `${this.dbPath}.lock`;
+    const deadline = Date.now() + 5_000;
+    let fd: number | undefined;
+    while (fd === undefined) {
+      try {
+        fd = fs.openSync(lockPath, "wx", 0o600);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() > deadline) {
+          throw err;
+        }
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+      }
+    }
+    try {
+      return fn();
+    } finally {
+      fs.closeSync(fd);
+      try {
+        fs.unlinkSync(lockPath);
+      } catch {
+        // Non-fatal lock cleanup
+      }
+    }
+  }
+
+  public saveBlobsAtomic(inputs: SaveBlobInput[]): AtomicStoreWriteResult {
+    if (!Array.isArray(inputs) || inputs.length === 0) return { ok: true, results: [] };
+    try {
+      return this.withFileLock(() => this.writeBlobsFileInternal(inputs));
+    } catch (err) {
+      return { ok: false, reason: err instanceof Error ? err.message : "file-write-failed" };
+    }
+  }
+
+  public saveCutWithBlobs(cut: SpineCutRecord, blobs: SaveBlobInput[]): AtomicStoreWriteResult {
+    try {
+      return this.withFileLock(() => {
+        const state = this.readState();
+        const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
+        const sess = state.sessions[canonical] ?? defaultSessionState(canonical);
+        sess.gatewayActiveUntil = Date.now() + 60_000;
+        state.sessions[canonical] = sess;
+        const write = this.writeBlobsFileInternal(blobs, state);
+        if (!write.ok) return write;
+        if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
+          state.cuts.push({ ...cut, conversationKey: canonical });
+        }
+        this.writeState(state);
+        return { ...write, saved: (write.results || []).map((r) => r.refId) };
+      });
+    } catch (err) {
+      return { ok: false, saved: [], reason: err instanceof Error ? err.message : "file-write-failed" };
+    }
+  }
+
+  private writeBlobsFileInternal(
+    inputs: SaveBlobInput[],
+    preloadedState?: ReturnType<FileSpineStore["readState"]>
+  ): AtomicStoreWriteResult {
+    const state = preloadedState ?? this.readState();
+    const results: SaveBlobsAtomicResultItem[] = [];
+    const pending: Array<{ key: string; record: ShadowBlobRecord; totalBytes: number }> = [];
+
+    for (const input of inputs) {
+      if (!input.refId || !input.refId.trim()) return { ok: false, reason: "empty-archive-ref" };
+      if (input.rawText.includes("\u0000")) return { ok: false, reason: "archive-contains-nul" };
+      if (typeof input.rawText.isWellFormed === "function" && !input.rawText.isWellFormed()) {
+        return { ok: false, reason: "archive-invalid-utf16" };
+      }
+      const canonical = this.resolveCanonicalSessionId(input.conversationId);
+      const key = this.blobKey(canonical, input.refId);
+      const existing = state.blobs[key] || pending.find((p) => p.key === key)?.record;
+      let clean = input.rawText;
+      if (isRawToolArchive(input.refId, input.meta)) {
+        if (clean.includes(PRUNE_MARKER_TEXT)) {
+          if (!existing) return { ok: false, reason: "archive-already-pruned" };
+          if (prunedTextContradictsOriginal(clean, existing.rawText)) {
+            return { ok: false, reason: "duplicate-tool-call-id" };
+          }
+          clean = existing.rawText;
+        } else if (!verifyUpstreamRawToolText(this.dbPath, input.refId, clean, sha256Hex(clean), Buffer.byteLength(clean, "utf8"))) {
+          return { ok: false, reason: "raw-original-verification-failed" };
+        }
+      }
+      const byteLen = Buffer.byteLength(clean, "utf8");
+      const sha256 = sha256Hex(clean);
+      const tokenEst = estimateTokens(clean);
+      if (existing) {
+        if (existing.sha256 !== sha256) return { ok: false, reason: "archive-ref-conflict" };
+        results.push({ refId: input.refId, sha256: existing.sha256, byteLen: existing.byteLen, tokenEst: existing.tokenEst });
+        continue;
+      }
+
+      const metaJson = JSON.stringify({
+        ...(input.meta ?? {}),
+        sid: canonical,
+        target: input.refId,
+        sha256,
+        bytes: byteLen,
+      });
+      const totalBytes = byteLen + Buffer.byteLength(metaJson, "utf8");
+      if (totalBytes > this.maxBytes) return { ok: false, reason: "blob-exceeds-shadow-max-bytes" };
+
+      const record: ShadowBlobRecord = {
+        refId: input.refId,
+        rootConversationId: canonical,
+        conversationId: canonical,
+        kind: input.kind,
+        toolName: input.toolName,
+        filePath: input.filePath ?? "",
+        sha256,
+        byteLen,
+        tokenEst,
+        isError: Boolean(input.isError),
+        metaJson,
+        rawText: clean,
+        createdAt: Date.now(),
+      };
+      state.blobs[key] = record;
+      pending.push({ key, record, totalBytes });
+      results.push({ refId: input.refId, sha256, byteLen, tokenEst });
+    }
+
+    if (isShadowSecurityTripped()) return { ok: false, reason: "shadow-security-circuit-tripped" };
+
+    const protectedConvs = new Set<string>();
+    if (state.sessions) {
+      // Mirror SQLite's lease protection: batch writers must not protect unrelated
+      // idle conversations, only active leases and cited cut/fold targets.
+    }
+    const now = Date.now();
+    for (const s of Object.values(state.sessions)) {
+      if (s.gatewayActiveUntil > now) protectedConvs.add(s.conversationId);
+    }
+    const protectedPairs = protectedArchiveRefs(state.cuts, Object.values(state.blobs));
+    const entries = Object.entries(state.blobs).sort(([, a], [, b]) => a.createdAt - b.createdAt);
+    let total = entries.reduce((acc, [, b]) => acc + this.totalEntryBytes(b), 0);
+    if (total > this.maxBytes) {
+      const evictable = entries
+        .filter(([, b]) => !protectedConvs.has(b.conversationId) && !protectedPairs.has(this.blobKey(b.conversationId, b.refId)))
+        .reduce((acc, [, b]) => acc + this.totalEntryBytes(b), 0);
+      if (total - evictable > this.maxBytes) return { ok: false, reason: "eviction-failed" };
+      for (const [k, b] of entries) {
+        if (total <= this.maxBytes) break;
+        if (protectedConvs.has(b.conversationId) || protectedPairs.has(this.blobKey(b.conversationId, b.refId))) continue;
+        delete state.blobs[k];
+        total -= this.totalEntryBytes(b);
+      }
+      if (total > this.maxBytes) return { ok: false, reason: "eviction-failed" };
+    }
+
+    if (!preloadedState) this.writeState(state);
+    return { ok: true, results };
+  }
+
+  public readSlice(opts: ReadSliceOptions): ReadSliceResult {
+    const state = this.readState();
+    const canonical = this.resolveCanonicalSessionId(opts.conversationId);
+    const parsed = parseRecallRef(opts.ref);
+    let blob: ShadowBlobRecord | undefined;
+    for (const cand of parsed.lookupCandidates) {
+      const hit = state.blobs[this.blobKey(canonical, cand)];
+      if (hit && hit.conversationId === canonical && matchesArchiveRecord(hit, cand, canonical, this)) {
+        blob = hit;
+        break;
+      }
+    }
+    if (!blob) {
+      return {
+        found: false,
+        refId: opts.ref,
+        content: `[Shadow Miss: no archived entry found in current session for "${opts.ref}"]`,
+      };
+    }
+    const sess = state.sessions[blob.conversationId] ?? defaultSessionState(blob.conversationId);
+    sess.recallCount += 1;
+    sess.updatedAt = Date.now();
+    state.sessions[blob.conversationId] = sess;
+    this.withFileLock(() => {
+      const fresh = this.readState();
+      const sess = fresh.sessions[blob!.conversationId] ?? defaultSessionState(blob!.conversationId);
+      sess.recallCount += 1;
+      fresh.sessions[blob!.conversationId] = sess;
+      this.writeState(fresh);
+    });
+    return sliceBlobText(blob, opts, parsed.catalogOnly, parsed.lineRange);
+  }
+
+  public findMatches(
+    queries: string[],
+    conversationId?: string,
+    maxMatches = 20,
+    priorityToolCallId?: string
+  ): SearchMatchItem[] {
+    const state = this.readState();
+    const canonical = conversationId ? this.resolveCanonicalSessionId(conversationId) : undefined;
+    const cap = Math.max(1, Math.min(20, maxMatches));
+    const results: SearchMatchItem[] = [];
+    const seen = new Set<string>();
+
+    const allBlobs = Object.values(state.blobs)
+      .filter((b) => (canonical ? b.conversationId === canonical : b.conversationId !== "__doctor__"))
+      .sort((a, b) => b.createdAt - a.createdAt);
+
+    const tryDirect = (idRaw: string, qLabel: string) => {
+      const cleanId = idRaw.trim().replace(/^(?:ingress|raw):/, "");
+      if (!cleanId) return;
+      const cand = allBlobs.find(
+        (b) => b.refId === `ingress:${cleanId}` || b.refId === `raw:${cleanId}` || b.refId === idRaw.trim()
+      );
+      if (cand && results.length < cap) {
+        const k = `${cand.refId}:1`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          results.push({
+            refId: cand.refId,
+            kind: cand.kind,
+            toolName: cand.toolName,
+            filePath: cand.filePath,
+            query: qLabel,
+            line: 1,
+            rrfScore: 2.0,
+            snippet: cand.rawText.length > 1_200 ? cand.rawText.slice(0, 1_200) + " …" : cand.rawText,
+            byteLen: cand.byteLen,
+            tokenEst: cand.tokenEst,
+          });
+        }
+      }
+    };
+
+    if (priorityToolCallId?.trim()) tryDirect(priorityToolCallId, priorityToolCallId.trim());
+
+    const cleanQ = queries.map((q) => q.trim()).filter(Boolean).slice(0, 8);
+    for (const q of cleanQ) {
+      if (results.length < cap) tryDirect(q, q);
+    }
+
+    for (const q of cleanQ) {
+      if (results.length >= cap) break;
+      for (const blob of allBlobs) {
+        if (results.length >= cap) break;
+        for (const hit of literalHits(blob, q, cap)) {
+          if (results.length >= cap) break;
+          const key = hitKey(hit);
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hit.rrfScore = Number((1 / (RRF_K + results.length + 1)).toFixed(5));
+          results.push(hit);
+        }
+      }
+    }
+    return results;
+  }
+
+  public recordCut(cut: SpineCutRecord): void {
+    const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
+    const state = this.readState();
+    if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
+      state.cuts.push({ ...cut, conversationKey: canonical });
+      this.writeState(state);
+    }
+  }
+
+  public bindStageFold(foldId: string, cuts: SpineCutRecord[]): void {
+    this.withFileLock(() => {
+      const state = this.readState();
+      for (const cut of cuts) {
+        if (!state.cuts.some(c => c.cutId === cut.cutId)) state.cuts.push(cut);
+      }
+      const fold = state.pendingFolds[foldId];
+      if (fold) fold.bound = true;
+      this.writeState(state);
+    });
+  }
+
+  public listCuts(conversationKey: string): SpineCutRecord[] {
+    const canonical = this.resolveCanonicalSessionId(conversationKey);
+    return this.readState().cuts.filter(
+      (c) => c.conversationKey === canonical || c.conversationKey === conversationKey
+    );
+  }
+
+  public savePendingStageFold(fold: PendingStageFoldRecord): void {
+    const canonical = this.resolveCanonicalSessionId(fold.conversationId);
+    const state = this.readState();
+    state.pendingFolds[fold.foldId] = { ...fold, conversationId: canonical };
+    this.writeState(state);
+  }
+
+  public getPendingStageFold(foldId: string): PendingStageFoldRecord | undefined {
+    return this.readState().pendingFolds[foldId];
+  }
+
+  public listUnboundStageFolds(conversationId: string): PendingStageFoldRecord[] {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    return Object.values(this.readState().pendingFolds)
+      .filter((f) => !f.bound && (f.conversationId === canonical || f.conversationId === conversationId))
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }
+
+  public markStageFoldBound(foldId: string): void {
+    const state = this.readState();
+    const f = state.pendingFolds[foldId];
+    if (f) {
+      f.bound = true;
+      this.writeState(state);
+    }
+  }
+
+  public getSessionState(conversationId: string, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
+    const canonical = this.resolveCanonicalSessionId(conversationId);
+    const state = this.readState();
+    return {
+      ...defaultSessionState(canonical, defaultMode),
+      ...(state.sessions[canonical] ?? {}),
+    };
+  }
+
+  public upsertSessionState(s: SessionRuntimeState): void {
+    const canonical = this.resolveCanonicalSessionId(s.conversationId);
+    const state = this.readState();
+    state.sessions[canonical] = { ...s, conversationId: canonical, updatedAt: Date.now() };
+    this.writeState(state);
+  }
+
+  public touchGatewayLease(conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
+    const s = this.getSessionState(conversationId, defaultMode);
+    s.gatewayActiveUntil = Date.now() + ttlMs;
+    this.upsertSessionState(s);
+    return s;
+  }
+
+  public evictToBudget(
+    targetBytes: number,
+    protectedConversationId?: string
+  ): { ok: boolean; evictedCount: number; remainingBytes: number } {
+    return this.withFileLock(() => this.evictToBudgetLocked(targetBytes, protectedConversationId));
+  }
+
+  private evictToBudgetLocked(
+    targetBytes: number,
+    protectedConversationId?: string
+  ): { ok: boolean; evictedCount: number; remainingBytes: number } {
+    const state = this.readState();
+    const entries = Object.entries(state.blobs).sort(([, a], [, b]) => a.createdAt - b.createdAt);
+    let total = entries.reduce((acc, [, b]) => acc + this.totalEntryBytes(b), 0);
+    if (total <= targetBytes) {
+      return { ok: true, evictedCount: 0, remainingBytes: total };
+    }
+    const now = Date.now();
+    const protectedConvs = new Set<string>();
+    if (protectedConversationId) protectedConvs.add(this.resolveCanonicalSessionId(protectedConversationId));
+    for (const s of Object.values(state.sessions)) {
+      if (s.gatewayActiveUntil > now) protectedConvs.add(s.conversationId);
+    }
+    const protectedPairs = protectedArchiveRefs(state.cuts, Object.values(state.blobs));
+    const victims = entries.filter(([, b]) =>
+      !protectedConvs.has(b.conversationId) && !protectedPairs.has(this.blobKey(b.conversationId, b.refId))
+    );
+    const evictable = victims.reduce((acc, [, b]) => acc + this.totalEntryBytes(b), 0);
+    if (total - evictable > targetBytes) {
+      return { ok: false, evictedCount: 0, remainingBytes: total };
+    }
+    let evicted = 0;
+    for (const [k, b] of victims) {
+      if (total <= targetBytes) break;
+      delete state.blobs[k];
+      total -= this.totalEntryBytes(b);
+      evicted++;
+    }
+    if (evicted > 0) this.writeState(state);
+    return { ok: total <= targetBytes, evictedCount: evicted, remainingBytes: Math.max(0, total) };
+  }
+
+  public getStats(settings: LiveCompactSettings): SpineStatsSummary {
+    const state = this.readState();
+    const byKind: SpineStatsSummary["byKind"] = {
+      ingress: { count: 0, bytes: 0, tokens: 0 },
+      cut: { count: 0, bytes: 0, tokens: 0 },
+      fold: { count: 0, bytes: 0, tokens: 0 },
+    };
+    let totalBlobs = 0;
+    let totalBytesUsed = 0;
+    let ingressSavedTokensEst = 0;
+    for (const b of Object.values(state.blobs)) {
+      if (b.conversationId === "__doctor__") continue;
+      totalBytesUsed += this.totalEntryBytes(b);
+      if (b.refId.startsWith("raw:")) continue;
+      totalBlobs++;
+      if (b.kind in byKind) {
+        byKind[b.kind].count++;
+        byKind[b.kind].bytes += b.byteLen;
+        byKind[b.kind].tokens += b.tokenEst;
+      }
+      if (b.kind === "ingress") {
+        ingressSavedTokensEst += extractSavedTokensFromMeta(b.metaJson);
+      }
+    }
+    let midTurn = 0;
+    let turnEnd = 0;
+    let stageFoldReplacements = 0;
+    let pointerOnly = 0;
+    let savedTokens = 0;
+    let rewriteTokens = 0;
+    for (const c of state.cuts) {
+      if (c.cutId.startsWith("fold_ack_")) continue;
+      if (c.triggerType === "mid-turn") midTurn++;
+      else if (c.triggerType === "turn-end") turnEnd++;
+      else if (c.triggerType === "stage-fold") stageFoldReplacements++;
+      if (c.pointerOnly) pointerOnly++;
+      savedTokens += c.savedTokens;
+      rewriteTokens += c.rewriteTokens;
+    }
+    const now = Date.now();
+    const sessions = Object.values(state.sessions).filter((s) => s.conversationId !== "__doctor__");
+    const summary: SpineStatsSummary = {
+      version: ENGINE_VERSION,
+      backend: this.backend,
+      dbPath: this.dbPath,
+      mode: settings.mode,
+      layers: {
+        standDown: settings.standDown,
+        firstStepPrefix: settings.firstStepPrefix,
+        localCut: settings.localCut,
+        ingressOffload: settings.ingressOffload,
+        stageFold: settings.stageFold,
+        midTurnCut: settings.midTurnCut,
+      },
+      totalBlobs,
+      totalBytesUsed,
+      maxBytesCap: settings.shadowMaxBytes,
+      byKind,
+      cuts: {
+        totalCommitted: midTurn + turnEnd + stageFoldReplacements,
+        midTurn,
+        turnEnd,
+        stageFoldReplacements,
+        pointerOnly,
+        savedTokens,
+        rewriteTokens,
+      },
+      ingressSavedTokensEst,
+      totalSavedTokensEst: savedTokens + ingressSavedTokensEst,
+      activeSessions: sessions.length,
+      bridgeActiveSessions: sessions.filter((s) => s.gatewayActiveUntil > now).length,
+    };
+    writeSpineStatsSnapshot(this.shadowDir, summary);
+    return summary;
+  }
+
+  public close(): void {}
+}
+
+export async function openSpineStore(shadowDir: string, maxBytes = 268_435_456): Promise<ISpineStore> {
+  if (!ensureSecureSpineDir(shadowDir)) throw new Error("Shadow directory unavailable");
+  const sqlitePath = path.join(shadowDir, "spine.db");
+  const opened = await tryOpenNodeSqlite(sqlitePath);
+  if (opened) {
+    try {
+      if (process.platform !== "win32" && fs.existsSync(sqlitePath)) {
+        fs.chmodSync(sqlitePath, 0o600);
+      }
+    } catch {
+      // Ignore chmod errors
+    }
+    try {
+      return new SqliteSpineStore(shadowDir, sqlitePath, opened.db, opened.hasFts5, maxBytes);
+    } catch (error) {
+      opened.db.close();
+      throw error;
+    }
+  }
+  const fallbackPath = path.join(shadowDir, "spine-v3-fallback.json");
+  return new FileSpineStore(shadowDir, fallbackPath, maxBytes);
+}
+
+export function createSqliteSpineStoreWithDriver(
+  shadowDir: string,
+  dbPath: string,
+  db: SqliteDatabaseLike,
+  hasFts5: boolean,
+  maxBytes = 268_435_456
+): ISpineStore {
+  return new SqliteSpineStore(shadowDir, dbPath, db, hasFts5, maxBytes);
+}

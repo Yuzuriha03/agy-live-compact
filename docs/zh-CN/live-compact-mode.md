@@ -1,0 +1,17 @@
+# 压缩模式
+
+[英文版](../../skills/live-compact-mode/SKILL.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
+
+在已安装的插件目录使用 `run_command` 查看模式。全局安装默认位于 `~/.gemini/config/plugins/agy-live-compact`。切换时，在 `cli mode` 后添加用户指定的模式标识。
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs cli mode
+```
+
+| 模式 | 入站归档 `ingressOffload` | 本地小切 `localCut` | 阶段折叠 `stageFold` |
+| --- | --- | --- | --- |
+| 三层融合（`fusion`，默认） | `true` | `true` | `true` |
+| 原生 Penro Loop 模式（`penro`） | `true` | `false` | `true` |
+| 经典模式（`classic`） | `false` | `true` | `false` |
+
+表中为全局默认值。使用 `cli mode --json` 核对各层的显式设置。本地小切和阶段替换需要模型请求经过 Bridge。

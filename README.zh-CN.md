@@ -1,0 +1,76 @@
+# agy-live-compact v1.2.4
+
+[英文版](./README.md) · [配置与恢复](docs/RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [验收记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)
+
+这是 [DSH Live Compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6) 面向 Google Antigravity 的社区移植版，支持命令行、桌面应用和集成开发环境。工具返回大段内容时，插件先在本机保存原文，再向模型提供预览。需要核对细节时，智能体可以检索归档，按行回读原文。
+
+## 安装
+
+使用 Antigravity 命令行工具和 Node.js 22.16 及以上版本或 24 长期支持版，执行以下命令安装默认分支。
+
+```sh
+agy plugin install https://github.com/Yuzuriha03/agy-live-compact
+```
+
+在 AGY 中打开新会话后，工具执行完成时，`PostToolUse` 钩子会归档符合条件的结果。AGY 启动的 MCP 服务负责检索与回读。这两项能力都可以独立于 Bridge 使用。
+
+如需指定版本，在本地仓库切换到对应标签，然后在仓库根目录执行 `agy plugin install .`。仓库的 `dist/` 目录已包含构建好的入口文件。
+
+## 压缩发往模型的请求
+
+模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。
+
+在 Windows 上，从已安装的插件目录运行 `cli setup`，配置本地端点、开发环境设置和启动项。需要恢复直连时，使用同一归档目录运行 `cli teardown`。每次更改后都要重启受影响的客户端。
+
+```powershell
+node --no-warnings ./dist/agy-live-compact.mjs cli setup
+node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+```
+
+## 压缩原理
+
+三层压缩均来自 DSH Live Compact。适配器将 Gemini 消息映射为 DSH 事件，在本机保存 Shadow 备份，重放前逐段核对原文。备份失败时保留原文。
+
+| 处理层 | 触发时机 | 模型收到的内容 |
+| --- | --- | --- |
+| L1 入站归档 | 工具执行完成，结果达到归档下限且预览能节省足够空间。 | 预览和原文引用。 |
+| L2 本地小切 | 轮中或轮末，较早的完整历史区间符合小切条件。 | 本地生成的卡片或指针。保留切点之前的前缀，这一步无需调用模型。 |
+| L3 阶段折叠 | 策略提示折叠，模型单独调用工具提交合规摘要。 | Bridge 核对相应回执后，用摘要和原文目录替换对应区间。 |
+
+| 模式 | 入站归档 | 本地小切 | 阶段折叠 |
+| --- | --- | --- | --- |
+| 三层融合（`fusion`，默认） | 开 | 开 | 开 |
+| 原生 Penro Loop 模式（`penro`） | 开 | 关 | 开 |
+| 经典模式（`classic`） | 关 | 开 | 关 |
+
+使用 `/live-compact-mode` 查看或切换模式。各层显式设置优先。阈值、缓存保护、代理和恢复方法见[配置指南](docs/RISKS-AND-MODE-BOUNDARIES.zh-CN.md)。
+
+## 原生压缩
+
+默认摘要路径先备份原文。输入估算超过摘要窗口的 82% 时，适配器会在本地缩短摘要输入。原始估算超过 64,000 个词元且上游明确报告超窗时，尚未缩短的请求可缩短后重试一次。
+
+[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/thunder.js) 是 DSH Live Compact 的实验性模型摘要模式，**默认关闭**。当 Bridge 进程继承 `SPINE_THUNDER=1` 时，会针对识别出的摘要请求选择附上全文（`attach`）或少发（`send-less`）。两种方式都会保留 AGY 的摘要指令，只发送一次摘要请求。
+
+## 归档与使用参考
+
+归档和 `settings.json` 默认保存在 `~/.gemini/compaction-spine`。可通过 `SPINE_SHADOW_DIR` 指定其他位置。用 `find` 检索内容，再用 `read` 按返回的引用和行号核对原文。
+
+- [请求诊断](docs/zh-CN/live-compact-doctor.md) · [用量统计](docs/zh-CN/live-compact-stats.md) · [压缩模式](docs/zh-CN/live-compact-mode.md)
+- [MCP 回读与阶段折叠](docs/zh-CN/live-compact-protocol.md)
+## 构建与验证
+
+```sh
+npm ci
+npm run typecheck
+npm run build
+npm test
+agy plugin validate --strict .
+```
+
+[来源清单](src/upstream/source.json) 把 18 个 JavaScript 模块固定到上游提交 [4800a97](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)。构建时会核对各模块的 Git 对象编号、计量器的 SHA-256 摘要和三份清单中的版本号。[规划脚本](scripts/planner.mjs) 提取上游小切逻辑，[构建脚本](scripts/build.mjs) 将其接入 AGY。
+
+将 `SPINE_UPSTREAM_REF_DIR` 指向已安装依赖的 DSH Live Compact v1.2.4 源码目录，可一并运行上游摘要与压力测试。执行 `node scripts/verify-meter.mjs` 可对照词元计量和小切决策。参考版本与实测范围见[验收记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)。
+
+## 许可
+
+Merkyor 的 DSH Live Compact 和 Antigravity 适配器采用 [MIT 许可](LICENSE)。Xiangjin Xie 的 Penro Loop 采用 [Apache 2.0 许可](LICENSE-PENRO)。DeepSeek 词元计量器另附 [MIT 许可](src/upstream/token-meter/LICENSE)。完整署名见[版权声明](NOTICE)。

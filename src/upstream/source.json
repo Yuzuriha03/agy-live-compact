@@ -1,0 +1,31 @@
+{
+  "repository": "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
+  "version": "1.2.4",
+  "revision": "4800a97b1953385061340ee2454c27614f13f5e6",
+  "tokenMeter": {
+    "package": "@deepseek-ai/dsh-token-meter",
+    "version": "0.3.0-rc.5",
+    "source": "lib/types/estimate.js",
+    "sha256": "96aa2a125ad194286a6aa7935a9a0508752c3e8f0efbd35b13573bbaa0d72c8d"
+  },
+  "files": {
+    "cooldown.js": "bb1be04e1a0094cf078781a644b1eda830caa967",
+    "index.js": "37d094859990def1d3cd0314857aa13fb96c02fd",
+    "penro-economics.js": "8e35483a1841fcefb2a75f2081527bc1b114d93c",
+    "penro-estimators.js": "5d2e85a3f9fbf4371acf87dccbd42e05eca6cb15",
+    "penro-fold.js": "31dea6e6b6df2a1936687bb2b016230ede78aac8",
+    "penro-ids.js": "af6d61c5a2fadb5308a2a4e1c14838548c4b4160",
+    "penro-ingress.js": "a63cd1500b7e17d7a6cb682616805e41f3463e6d",
+    "penro-inheritance.js": "1b45a281f5baa9cecf79e513edd8a371b74b53fe",
+    "penro-policy.js": "0697e0d99059ee6626dbd37789d03b6e0144576b",
+    "penro-presets.js": "403d842c89352f1fece9ae7eb23c4914fb697e2e",
+    "penro-rates.js": "47226afd63e8eec36a02894c69ec8d9f94f8a4f3",
+    "penro-route.js": "616c2aff8858cd4aab4940cd028cc14551707aa8",
+    "penro-vault.js": "953c6f016d2167ac19a8585db79daea41a363892",
+    "plan.js": "c75cae1f9372d004388f5736eab63168dbfc71c5",
+    "raw.js": "642a6575a407e2af6a3acd01828e4a36f0baf23f",
+    "settings.js": "5001b44b80636ae3109d22ebab3732d8a1a42a5a",
+    "shadow.js": "6f54d53c1f3e65190ce8570fe638efce3b17c214",
+    "thunder.js": "3932da0a09019d9d347379d6b3599d581d3a3bff"
+  }
+}

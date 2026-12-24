@@ -1,0 +1,284 @@
+import crypto from "node:crypto";
+import { estimateTokens } from "../cutter/token-estimator.js";
+import type { IngressEngine } from "../host/ingress-vault.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
+import type { LiveCompactSettings, SessionRuntimeState } from "../types.js";
+import { offload } from "../upstream/penro-ingress.js";
+import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "./penro-estimators.js";
+
+export const AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
+
+const aliases: Record<string, string> = {
+  view_file: "read_file",
+  view_content_chunk: "read_file",
+  execute_bash: "bash",
+  run_command: "shell",
+  execute_command: "shell",
+  shell_exec: "shell",
+  list_dir: "list_directory",
+  edit_file: "edit",
+  replace_file_content: "edit",
+  multi_replace_file_content: "edit",
+  write_file: "write",
+  write_to_file: "write",
+  task_boundary: "todo_write",
+  invoke_subagent: "subagent_run",
+  define_subagent: "subagent_run",
+  manage_subagents: "subagent_run",
+  send_message: "subagent_run",
+};
+
+function normalizeToolName(name: string): string {
+  const clean = name.trim();
+  return Object.hasOwn(aliases, clean) ? aliases[clean]! : clean;
+}
+
+function sameToolName(a: string, b: string): boolean {
+  return normalizeToolName(a).toLowerCase() === normalizeToolName(b).toLowerCase();
+}
+
+export function isRecallTool(name: string, args: Record<string, unknown> = {}): boolean {
+  const ownName = /^(?:live_compact_context|mcp_(?:agy[-_])?live[-_]compact[-_](?:spine[-_])?(?:context|read|find|fold|replace))$/i;
+  if (ownName.test(name)) return true;
+  if (name !== "call_mcp_tool" && name !== "CallMcpTool") return false;
+  const target = args.toolName ?? args.tool_name ?? args.ToolName ?? args.name;
+  const server = args.serverName ?? args.server_name ?? args.ServerName ?? args.server;
+  return /^(?:spine|(?:agy[-_])?live[-_]compact(?:[-_]spine)?)$/i.test(String(server ?? "")) ||
+    (typeof target === "string" && ownName.test(target));
+}
+
+export interface ResultEnvelope {
+  text?: string;
+  isError: boolean;
+  value?: Record<string, unknown>;
+}
+
+// Gemini clients encode tool responses either as {output: "..."} or as a
+// JSON object carrying exitCode/stdout/stderr. Preserve DSH's explicit isError
+// and foreground exitCode semantics for structured shell responses.
+export function extractToolResultEnvelope(
+  response: Record<string, unknown>,
+  explicitIsError?: boolean,
+  contextIsError?: boolean
+): ResultEnvelope {
+  if (typeof response.output === "string") {
+    return {
+      text: response.output,
+      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
+    };
+  }
+  if (typeof response.content === "string" && typeof response.exitCode !== "number") {
+    return {
+      text: response.content,
+      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
+    };
+  }
+  if (typeof response.result === "string") {
+    return {
+      text: response.result,
+      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
+    };
+  }
+  if (response.isError === true || response.error || contextIsError) {
+    return {
+      text: JSON.stringify(response),
+      isError: explicitIsError ?? true,
+      value: response,
+    };
+  }
+  if (typeof response.exitCode === "number" && (response.stdout !== undefined || response.stderr !== undefined)) {
+    const stdout = typeof response.stdout === "string"
+      ? response.stdout
+      : typeof (response.stdout as { text?: unknown } | undefined)?.text === "string"
+        ? String((response.stdout as { text: string }).text)
+        : "";
+    const stderr = typeof response.stderr === "string"
+      ? response.stderr
+      : typeof (response.stderr as { text?: unknown } | undefined)?.text === "string"
+        ? String((response.stderr as { text: string }).text)
+        : "";
+    return {
+      text: JSON.stringify(response),
+      isError: explicitIsError ?? false,
+      value: { kind: "foreground", exitCode: response.exitCode, ...(stdout || stderr ? { stdout, stderr } : {}) },
+    };
+  }
+  return { isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError) };
+}
+
+function digestValue(value: unknown): string {
+  return crypto.createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
+}
+
+export function canonicalToolArgs(args: Record<string, unknown> = {}): Record<string, unknown> {
+  const entries = Object.entries(args).filter(([, value]) => value !== undefined).map(([key, value]) => {
+    const lower = key.toLowerCase();
+    if (["path", "absolutepath", "targetfile", "file_path", "filepath"].includes(lower)) return ["path", String(value).replaceAll("\\", "/")];
+    if (["directory", "directorypath", "searchdirectory", "cwd"].includes(lower)) return ["directory", String(value).replaceAll("\\", "/")];
+    if (["command", "commandline", "cmd"].includes(lower)) return ["command", value];
+    return [lower, value];
+  });
+  // If a tool supplies two aliases, keep both entries so distinct values are visible.
+  return Object.fromEntries(entries.sort(([a], [b]) => String(a).localeCompare(String(b))));
+}
+
+// Upstream result.value / result.isError is part of the ingress decision
+// (shellExitMarker, structured preview and error floor). The Bridge can only
+// replay a stored preview when those same decision inputs match.
+type PreviewContext = Pick<IngressInput, "toolName" | "explicitIsError" | "resultValue" | "toolArgs">;
+
+function previewBinding(input: PreviewContext): string {
+  return digestValue({
+    v: 1,
+    toolName: normalizeToolName(input.toolName),
+    isError: input.explicitIsError,
+    exitCode: input.resultValue?.kind === "foreground" ? input.resultValue.exitCode ?? null : null,
+    valueKind: input.resultValue?.kind ?? null,
+    args: canonicalToolArgs(input.toolArgs),
+  });
+}
+
+export interface IngressDecision {
+  shouldArchive: boolean;
+  refId: string;
+  isError: boolean;
+  rawTokens: number;
+  previewTokens: number;
+  savedTokens: number;
+  thresholdTokens: number;
+  reason: string;
+  previewCard?: string;
+  updatedPenroJson?: string;
+  lengths?: number[];
+}
+
+export interface IngressInput {
+  callId: string;
+  toolName: string;
+  toolArgs?: Record<string, unknown>;
+  rawText: string;
+  explicitIsError: boolean;
+  resultValue?: Record<string, unknown>;
+  settings: LiveCompactSettings;
+  sessionState: SessionRuntimeState;
+  runtime?: PenroRuntimeController;
+  model?: string;
+}
+
+export function evaluateIngressOffload(input: IngressInput): IngressDecision {
+  const { settings, sessionState, rawText, callId, toolName, explicitIsError, toolArgs = {} } = input;
+  const rawTokens = Math.max(1, estimateTokens(rawText));
+  const result: IngressDecision = {
+    shouldArchive: false,
+    refId: "ingress:" + callId,
+    isError: explicitIsError,
+    rawTokens,
+    previewTokens: 0,
+    savedTokens: 0,
+    thresholdTokens: 0,
+    reason: "ingress-disabled",
+  };
+  if (settings.standDown || !settings.ingressOffload || !rawText) return result;
+
+  const name = normalizeToolName(toolName);
+  const runtime = input.runtime ?? hydratePenroRuntime(
+    settings, input.model, settings.contextWindow, undefined, sessionState.penroStateJson
+  );
+  const args = {
+    ...toolArgs,
+    path: toolArgs.path ?? toolArgs.Path ?? toolArgs.AbsolutePath ?? toolArgs.TargetFile,
+    directory: toolArgs.directory ?? toolArgs.DirectoryPath ?? toolArgs.SearchDirectory ?? toolArgs.Cwd,
+  };
+  const engine: IngressEngine = {
+    thresholdTokens: 0,
+    stage(target, text, lengths) {
+      if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
+      result.lengths = lengths;
+    },
+  };
+  const response = offload(
+    engine,
+    { name, callId, arguments: args, agent: { session: { id: sessionState.conversationId } } },
+    { content: [{ type: "text", text: rawText }], isError: explicitIsError, ...(input.resultValue ? { value: input.resultValue } : {}) },
+    {
+      ...runtime,
+      latest: runtime.latest || sessionState.totalTokensEst,
+      estimate: estimateTokens,
+      sealed: () => isRecallTool(toolName, toolArgs),
+      log(_kind, details) { result.savedTokens = details.ingressSavedTokens; },
+    },
+    settings
+  );
+  result.thresholdTokens = engine.thresholdTokens;
+  if (!response || !result.lengths) {
+    if (!engine.thresholdTokens) result.reason = "excluded-tool-or-vault";
+    else if (Buffer.byteLength(rawText) * 2 < engine.thresholdTokens) result.reason = "below-byte-fastpath";
+    else if (rawTokens <= engine.thresholdTokens) result.reason = "below-penro-threshold";
+    else result.reason = "measured-ev-negative";
+    return result;
+  }
+
+  result.shouldArchive = true;
+  result.previewCard = response.content[0]!.text;
+  result.previewTokens = estimateTokens(result.previewCard);
+  result.updatedPenroJson = serializePenroRuntime(runtime);
+  const read = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name);
+  result.reason = rawText.length > 200_000 ? "large-hard-cap" : read ? "read-hard-cap" : "penro-ev-positive";
+  return result;
+}
+
+export function commitIngress(
+  store: ISpineStore,
+  input: IngressInput,
+  decision: IngressDecision,
+  metadata: Record<string, unknown>
+): boolean {
+  if (!decision.shouldArchive || !decision.previewCard) return false;
+  // Upstream keys ingress archives by (session.id, target): independent
+  // sessions may legitimately share toolCallIds such as call_1.
+  const existing = store.getScopedBlob(decision.refId, input.sessionState.conversationId, false);
+  if (existing) {
+    return canReplayStoredPreview(existing, store, input) === decision.previewCard;
+  }
+  const saved = store.saveBlob({
+    refId: decision.refId,
+    conversationId: input.sessionState.conversationId,
+    kind: "ingress",
+    toolName: input.toolName,
+    rawText: input.rawText,
+    isError: decision.isError,
+    meta: {
+      ...metadata,
+      preview: decision.previewCard,
+      previewBinding: previewBinding(input),
+      lengths: decision.lengths,
+      reason: decision.reason,
+      rawTokens: decision.rawTokens,
+      previewTokens: decision.previewTokens,
+      savedTokens: decision.savedTokens,
+    },
+  });
+  if (!saved.ok) return false;
+  input.sessionState.archiveCount++;
+  if (decision.updatedPenroJson) input.sessionState.penroStateJson = decision.updatedPenroJson;
+  return true;
+}
+
+export function canReplayStoredPreview(
+  blob: { conversationId: string; toolName: string; metaJson: string; rawText: string } | undefined,
+  store: ISpineStore,
+  input: Pick<IngressInput, "toolName" | "explicitIsError" | "resultValue" | "toolArgs" | "sessionState" | "rawText">
+): string | undefined {
+  if (!blob) return undefined;
+  if (blob.rawText !== input.rawText) return undefined;
+  const canonical = store.resolveCanonicalSessionId(input.sessionState.conversationId);
+  if (store.resolveCanonicalSessionId(blob.conversationId) !== canonical) return undefined;
+  if (!sameToolName(blob.toolName, input.toolName)) return undefined;
+  try {
+    const meta = JSON.parse(blob.metaJson) as { preview?: unknown; previewBinding?: unknown };
+    if (typeof meta.preview !== "string" || typeof meta.previewBinding !== "string") return undefined;
+    return meta.previewBinding === previewBinding(input) ? meta.preview : undefined;
+  } catch {
+    return undefined;
+  }
+}
