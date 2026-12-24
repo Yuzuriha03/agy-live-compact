@@ -55,7 +55,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 
 归档和 `settings.json` 默认保存在 `~/.gemini/compaction-spine`。可通过 `SPINE_SHADOW_DIR` 指定其他位置。用 `find` 检索内容，再用 `read` 按返回的引用和行号核对原文。
 
-命令行中的分叉会话可以回读已核实的分叉前归档。适配器先核对共享的 ACP 历史和预览，再授予读取权限。
+命令行、桌面应用和开发环境中的分叉会话，都要先核对共享步骤和预览，才能读取分叉前的归档。分叉后父会话新增的结果仅供父会话使用。
 
 - [请求诊断](docs/zh-CN/live-compact-doctor.md) · [用量统计](docs/zh-CN/live-compact-stats.md) · [压缩模式](docs/zh-CN/live-compact-mode.md)
 - [MCP 回读与阶段折叠](docs/zh-CN/live-compact-protocol.md)
