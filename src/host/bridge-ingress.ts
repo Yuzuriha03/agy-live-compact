@@ -59,6 +59,22 @@ export function applyBridgeIngress(
     contiguousToolTailStart--;
   }
 
+  // Ordered content positions for each toolCallId so a repeated ID cannot
+  // reuse the preview that was archived for a different result message.
+  const resultPositionsById = new Map<string, number[]>();
+  for (let i = 0; i < contents.length; i++) {
+    const ids = new Set<string>();
+    for (const part of contents[i]!.parts) {
+      const id = part.functionResponse?.id;
+      if (id) ids.add(id);
+    }
+    for (const id of ids) {
+      const positions = resultPositionsById.get(id);
+      if (positions) positions.push(i);
+      else resultPositionsById.set(id, [i]);
+    }
+  }
+
   for (let i = 0; i < contents.length; i++) {
     const message = contents[i]!;
     for (const part of message.parts) {
@@ -80,6 +96,8 @@ export function applyBridgeIngress(
           toolArgs: call?.args,
           rawText: envelope.text ?? "",
           sessionState: sess,
+          resultFrom: i,
+          resultPositions: resultPositionsById.get(result.id) ?? [i],
         };
         const canReuse = call ? canReplayStoredPreview(stored, store, inputBinding) : undefined;
         if (canReuse) {
@@ -113,7 +131,7 @@ export function applyBridgeIngress(
       };
       const decision = evaluateIngressOffload(input);
       if (!decision.shouldArchive || !decision.previewCard) continue;
-      if (!commitIngress(store, input, decision, { source: "bridge" })) continue;
+      if (!commitIngress(store, input, decision, { source: "bridge", resultFrom: i })) continue;
 
       // Only an actually committed archive counts against mid-turn budget and
       // updates persistent Penro state. Session archiveCount is persisted once

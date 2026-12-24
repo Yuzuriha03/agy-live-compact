@@ -71,6 +71,62 @@ function canonicalExplicitId(raw: unknown, store: ISpineStore): string | undefin
   return isValidSessionIdentifier(canonical) ? canonical : undefined;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+interface ForkLineageHint {
+  isFork: boolean;
+  parentIds: string[];
+}
+
+function forkLineageHint(payload: DualProtocolGeminiPayload): ForkLineageHint {
+  const inner =
+    payload.request && typeof payload.request === "object"
+      ? (payload.request as Record<string, unknown>)
+      : {};
+  const parentIds = [
+    payload.parentConversationId,
+    payload.parent_conversation_id,
+    inner.parentConversationId,
+    inner.parent_conversation_id,
+  ]
+    .map(nonEmptyString)
+    .filter((value): value is string => value !== undefined);
+  const marked =
+    payload.fork === true ||
+    payload.isFork === true ||
+    payload.is_fork === true ||
+    payload.forked === true ||
+    inner.fork === true ||
+    inner.isFork === true ||
+    inner.is_fork === true ||
+    inner.forked === true;
+  return { isFork: parentIds.length > 0 || marked, parentIds };
+}
+
+// A forked child must never inherit the parent's canonical identity through
+// explicit parent IDs, parent-bound hash aliases, Hook requestId or tool-result
+// pointers. Only a non-conflicting explicit child ID identifies the child.
+function resolveForkChildKey(
+  payload: DualProtocolGeminiPayload,
+  store: ISpineStore,
+  parentIds: string[]
+): string {
+  const childCanonical =
+    canonicalExplicitId(payload.conversation_id, store) ??
+    canonicalExplicitId(payload.session_id, store);
+  if (!childCanonical) return "session-empty";
+
+  const parentCanonicals = new Set<string>();
+  for (const rawParent of parentIds) {
+    parentCanonicals.add(rawParent);
+    parentCanonicals.add(resolveCanonical(store, rawParent));
+  }
+  if (parentCanonicals.has(childCanonical)) return "session-empty";
+  return childCanonical;
+}
+
 /**
  * True when a candidate key already has persisted session activity of its own.
  * Used both to verify unknown requestId prefixes and to avoid merging active
@@ -233,6 +289,10 @@ export function resolveAndBindConversationKey(
   const startedAt = Date.now();
   const safeContents = Array.isArray(contents) ? contents : [];
   const hashKey = legacyHashKey(payload.project, safeContents);
+  const lineage = forkLineageHint(payload);
+  if (lineage.isFork) {
+    return resolveForkChildKey(payload, store, lineage.parentIds);
+  }
   const canonical =
     canonicalExplicitId(payload.conversation_id, store) ??
     canonicalExplicitId(payload.session_id, store) ??

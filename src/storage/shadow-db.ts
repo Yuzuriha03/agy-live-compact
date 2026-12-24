@@ -22,6 +22,7 @@ import {
   prunedTextContradictsOriginal,
   verifyRawText,
 } from "../upstream/raw.js";
+import { validArchiveId, validId } from "../upstream/penro-ids.js";
 import upstream from "../upstream/source.json" with { type: "json" };
 import {
   type SqliteDatabaseLike,
@@ -65,7 +66,7 @@ function searchableText(blob: ShadowBlobRecord): string {
   return blob.refId.startsWith("cut:") ? blob.rawText.replace(/^# spine-session [^\n]*\n/, "") : blob.rawText;
 }
 
-function literalHits(blob: ShadowBlobRecord, query: string, limit: number): SearchMatchItem[] {
+export function literalHits(blob: ShadowBlobRecord, query: string, limit: number): SearchMatchItem[] {
   const hits: SearchMatchItem[] = [];
   const needle = query.toLowerCase();
   const lines = searchableText(blob).split("\n");
@@ -201,6 +202,20 @@ function protectedArchiveRefs(
   return pairs;
 }
 
+export interface ForkGrant {
+  ownerId: string;
+  refId: string;
+  sha256: string;
+  metaSha256: string;
+  step: number;
+}
+
+export interface ForkLineage {
+  parentId: string;
+  boundary: number;
+  grants: ForkGrant[];
+}
+
 export interface SaveBlobInput {
   refId: string;
   conversationId: string;
@@ -217,6 +232,10 @@ export interface ISpineStore {
   readonly dbPath: string;
   bindSessionAlias(aliasKey: string, canonicalId: string): void;
   resolveCanonicalSessionId(rawId?: string): string;
+  hasSession(id: string): boolean;
+  getForkLineage(childId: string): ForkLineage | undefined;
+  saveForkLineage(childId: string, lineage: ForkLineage): boolean;
+  getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined;
   findConversationByRef(refId: string): string | undefined;
   getScopedBlob(refId: string, conversationId: string, countRecall?: boolean): ShadowBlobRecord | undefined;
   saveBlob(input: SaveBlobInput): { ok: boolean; sha256: string; byteLen: number; tokenEst: number; reason?: string };
@@ -247,6 +266,193 @@ export interface ISpineStore {
   ): { ok: boolean; evictedCount: number; remainingBytes: number };
   getStats(settings: LiveCompactSettings): SpineStatsSummary;
   close(): void;
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+function isValidForkSessionId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    validId(id) &&
+    id === id.trim() &&
+    id !== "." &&
+    id !== "__doctor__"
+  );
+}
+
+function isValidForkRefId(refId: unknown): refId is string {
+  if (
+    typeof refId !== "string" ||
+    refId.length > 300 ||
+    refId !== refId.trim() ||
+    refId.includes("\0") ||
+    refId === "fold:index"
+  ) return false;
+  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
+  return Boolean(match?.[1] && match[2] !== undefined && validArchiveId(match[1], match[2]));
+}
+
+type ForkCanonicalResolver = (rawId: unknown) => string | undefined;
+
+function createForkCanonicalResolver(store: Pick<ISpineStore, "resolveCanonicalSessionId">): {
+  resolve: ForkCanonicalResolver;
+  isSelfCanonical: (id: string) => boolean;
+} {
+  const cache = new Map<string, string | undefined>();
+  const resolve: ForkCanonicalResolver = (rawId: unknown): string | undefined => {
+    if (!isValidForkSessionId(rawId)) return undefined;
+    if (cache.has(rawId)) return cache.get(rawId);
+    const resolved = store.resolveCanonicalSessionId(rawId);
+    const result = isValidForkSessionId(resolved) ? resolved : undefined;
+    cache.set(rawId, result);
+    return result;
+  };
+  return { resolve, isSelfCanonical: id => resolve(id) === id };
+}
+
+// Structural validation only. Ancestor authorization and blob digests are
+// checked separately against the store's current immutable lineage chain.
+function normalizeForkLineage(childId: string, value: unknown): ForkLineage | undefined {
+  if (!childId || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const parentId = raw.parentId;
+  const boundary = raw.boundary;
+  if (
+    !isValidForkSessionId(parentId) ||
+    parentId === childId ||
+    typeof boundary !== "number" ||
+    !Number.isSafeInteger(boundary) ||
+    boundary < 0 ||
+    !Array.isArray(raw.grants)
+  ) return undefined;
+
+  const grants: ForkGrant[] = [];
+  const seenRefs = new Set<string>();
+  for (const entry of raw.grants) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+    const g = entry as Record<string, unknown>;
+    const ownerId = g.ownerId;
+    const refId = g.refId;
+    const sha256 = g.sha256;
+    const metaSha256 = g.metaSha256;
+    const step = g.step;
+    if (
+      !isValidForkSessionId(ownerId) ||
+      ownerId === childId ||
+      !isValidForkRefId(refId) ||
+      seenRefs.has(refId) ||
+      typeof sha256 !== "string" ||
+      !SHA256_HEX_RE.test(sha256) ||
+      typeof metaSha256 !== "string" ||
+      !SHA256_HEX_RE.test(metaSha256) ||
+      typeof step !== "number" ||
+      !Number.isSafeInteger(step) ||
+      step < 0 ||
+      step >= boundary
+    ) return undefined;
+    seenRefs.add(refId);
+    grants.push({ ownerId, refId, sha256: sha256.toLowerCase(), metaSha256: metaSha256.toLowerCase(), step });
+  }
+  return { parentId, boundary, grants };
+}
+
+function canonicalizeForkLineageInput(
+  resolveCanonical: ForkCanonicalResolver,
+  rawChildId: unknown,
+  value: unknown
+): { childId: string; lineage: ForkLineage } | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const childId = resolveCanonical(rawChildId);
+  const parentId = resolveCanonical(raw.parentId);
+  if (!childId || !parentId) return undefined;
+
+  if (!Array.isArray(raw.grants)) return undefined;
+  const canonicalGrants: Array<Record<string, unknown>> = [];
+  for (const entry of raw.grants) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return undefined;
+    const g = entry as Record<string, unknown>;
+    const ownerId = resolveCanonical(g.ownerId);
+    if (!ownerId) return undefined;
+    canonicalGrants.push({
+      ownerId,
+      refId: g.refId,
+      sha256: g.sha256,
+      metaSha256: g.metaSha256,
+      step: g.step,
+    });
+  }
+  const lineage = normalizeForkLineage(childId, {
+    parentId,
+    boundary: raw.boundary,
+    grants: canonicalGrants,
+  });
+  return lineage ? { childId, lineage } : undefined;
+}
+
+function sameForkLineage(a: ForkLineage, b: ForkLineage): boolean {
+  const keys = (l: ForkLineage) =>
+    l.grants
+      .map(g => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}`)
+      .sort();
+  return JSON.stringify([a.parentId, a.boundary, keys(a)]) ===
+    JSON.stringify([b.parentId, b.boundary, keys(b)]);
+}
+
+type ForkLineageLookup = (canonicalId: string) => ForkLineage | undefined;
+
+function validateForkLineageAuthorization(
+  childId: string,
+  lineage: ForkLineage,
+  lookup: ForkLineageLookup,
+  isSelfCanonical: (id: string) => boolean
+): boolean {
+  if (!isSelfCanonical(childId) || lineage.parentId === childId || !isSelfCanonical(lineage.parentId)) return false;
+  const visited = new Set<string>([childId]);
+  const ancestors = new Set<string>();
+  let cursor = lineage.parentId;
+  for (;;) {
+    if (visited.has(cursor) || !isSelfCanonical(cursor)) return false;
+    visited.add(cursor);
+    ancestors.add(cursor);
+    const link = lookup(cursor);
+    if (!link) break;
+    cursor = link.parentId;
+  }
+
+  const directParentLineage = lookup(lineage.parentId);
+  let parentGrantsByRef: Map<string, ForkGrant> | undefined;
+  for (const grant of lineage.grants) {
+    if (!ancestors.has(grant.ownerId)) return false;
+    if (grant.ownerId !== lineage.parentId) {
+      // Pass-through must match the direct parent's own immutable grant,
+      // including the shared inherited-prefix step (not a later local step).
+      parentGrantsByRef ??= new Map((directParentLineage?.grants ?? []).map(g => [g.refId, g]));
+      const authorized = parentGrantsByRef.get(grant.refId);
+      if (
+        !authorized ||
+        authorized.ownerId !== grant.ownerId ||
+        authorized.sha256 !== grant.sha256 ||
+        authorized.metaSha256 !== grant.metaSha256 ||
+        authorized.step !== grant.step
+      ) return false;
+    }
+  }
+  return true;
+}
+
+function verifiedForkGrantBlob(
+  store: Pick<ISpineStore, "getScopedBlob">,
+  grant: ForkGrant
+): ShadowBlobRecord | undefined {
+  // getScopedBlob(countRecall=false) already enforces strict owner scope and
+  // matchesArchiveRecord (byte length, body sha256 and meta identity). Only
+  // pin the expected body digest and exact metaJson digest here.
+  const blob = store.getScopedBlob(grant.refId, grant.ownerId, false);
+  if (!blob || blob.conversationId !== grant.ownerId || blob.refId !== grant.refId) return undefined;
+  if (blob.sha256 !== grant.sha256) return undefined;
+  if (sha256Hex(blob.metaJson) !== grant.metaSha256) return undefined;
+  return blob;
 }
 
 export function defaultSessionState(
@@ -554,6 +760,13 @@ class SqliteSpineStore implements ISpineStore {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS session_fork_lineage (
+        child_id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL,
+        boundary INTEGER NOT NULL,
+        grants_json TEXT NOT NULL
+      ) STRICT;
+
       CREATE TABLE IF NOT EXISTS session_state (
         conversation_id TEXT PRIMARY KEY,
         mode TEXT NOT NULL DEFAULT 'fusion',
@@ -709,6 +922,119 @@ class SqliteSpineStore implements ISpineStore {
       return this.resolveCanonicalSessionId(latest.conversation_id);
     }
     return "default-session";
+  }
+
+  public hasSession(id: string): boolean {
+    if (typeof id !== "string" || !id.trim() || id.includes("\0")) return false;
+    const canonical = this.resolveCanonicalSessionId(id);
+    const row = this.db
+      .prepare(
+        `SELECT 1 AS present FROM session_state WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM shadow_blobs WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM spine_cuts WHERE conversation_key = ?
+         LIMIT 1`
+      )
+      .get(canonical, canonical, canonical);
+    return Boolean(row);
+  }
+
+  private forkLineageLookup(): ForkLineageLookup {
+    const cache = new Map<string, ForkLineage | undefined>();
+    return (canonicalId: string): ForkLineage | undefined => {
+      if (cache.has(canonicalId)) return cache.get(canonicalId);
+      let result: ForkLineage | undefined;
+      try {
+        const row = this.db
+          .prepare("SELECT parent_id, boundary, grants_json FROM session_fork_lineage WHERE child_id = ?")
+          .get(canonicalId);
+        if (row) {
+          result = normalizeForkLineage(canonicalId, {
+            parentId: String(row.parent_id),
+            boundary: Number(row.boundary),
+            grants: JSON.parse(String(row.grants_json)),
+          });
+        }
+      } catch {
+        result = undefined;
+      }
+      cache.set(canonicalId, result);
+      return result;
+    };
+  }
+
+  public getForkLineage(childId: string): ForkLineage | undefined {
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return undefined;
+      const lookup = this.forkLineageLookup();
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return undefined;
+      if (!lineage) return undefined;
+      return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map(g => ({ ...g })) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  public saveForkLineage(childId: string, lineage: ForkLineage): boolean {
+    try {
+      return this.inTransaction(() => {
+        const canonicalizer = createForkCanonicalResolver(this);
+        const canonicalInput = canonicalizeForkLineageInput(canonicalizer.resolve, childId, lineage);
+        if (!canonicalInput) return false;
+        const { childId: canonicalChild, lineage: normalized } = canonicalInput;
+        const existingRow = this.db
+          .prepare("SELECT parent_id, boundary, grants_json FROM session_fork_lineage WHERE child_id = ?")
+          .get(canonicalChild);
+        if (existingRow) {
+          const existing = normalizeForkLineage(canonicalChild, {
+            parentId: String(existingRow.parent_id),
+            boundary: Number(existingRow.boundary),
+            grants: JSON.parse(String(existingRow.grants_json)),
+          });
+          return Boolean(existing && sameForkLineage(existing, normalized));
+        }
+
+        const lookup = this.forkLineageLookup();
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        for (const grant of normalized.grants) {
+          if (!verifiedForkGrantBlob(this, grant)) return false;
+        }
+        this.db
+          .prepare(
+            `INSERT INTO session_fork_lineage (child_id, parent_id, boundary, grants_json)
+             VALUES (?, ?, ?, ?)`
+          )
+          .run(
+            canonicalChild,
+            normalized.parentId,
+            BigInt(Math.trunc(normalized.boundary)),
+            JSON.stringify(normalized.grants)
+          );
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  public getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined {
+    if (!isValidForkRefId(refId)) return undefined;
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return undefined;
+      const lookup = this.forkLineageLookup();
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return undefined;
+      if (!lineage) return undefined;
+      const grant = lineage.grants.find(g => g.refId === refId);
+      if (!grant) return undefined;
+      return verifiedForkGrantBlob(this, grant);
+    } catch {
+      return undefined;
+    }
   }
 
   public findConversationByRef(refId: string): string | undefined {
@@ -1691,21 +2017,28 @@ class FileSpineStore implements ISpineStore {
     pendingFolds: Record<string, PendingStageFoldRecord>;
     aliases: Record<string, string>;
     sessions: Record<string, SessionRuntimeState>;
+    forkLineages: Record<string, ForkLineage>;
   } {
     if (!fs.existsSync(this.dbPath)) {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.dbPath, "utf8"));
+      const forkLineages = parsed.forkLineages &&
+        typeof parsed.forkLineages === "object" &&
+        !Array.isArray(parsed.forkLineages)
+        ? parsed.forkLineages
+        : {};
       return {
         blobs: parsed.blobs ?? {},
         cuts: parsed.cuts ?? [],
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
         sessions: parsed.sessions ?? {},
+        forkLineages,
       };
     } catch {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
     }
   }
 
@@ -1715,6 +2048,7 @@ class FileSpineStore implements ISpineStore {
     pendingFolds: Record<string, PendingStageFoldRecord>;
     aliases: Record<string, string>;
     sessions: Record<string, SessionRuntimeState>;
+    forkLineages: Record<string, ForkLineage>;
   }): void {
     const tmp = `${this.dbPath}.tmp-${process.pid}-${Date.now()}`;
     fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
@@ -1762,6 +2096,98 @@ class FileSpineStore implements ISpineStore {
       return state.aliases[ordered[0].conversationId] ?? ordered[0].conversationId;
     }
     return "default-session";
+  }
+
+  public hasSession(id: string): boolean {
+    if (typeof id !== "string" || !id.trim() || id.includes("\0")) return false;
+    const canonical = this.resolveCanonicalSessionId(id);
+    const state = this.readState();
+    if (state.sessions && Object.prototype.hasOwnProperty.call(state.sessions, canonical)) return true;
+    return Object.values(state.blobs).some(b => b.conversationId === canonical) ||
+      state.cuts.some(c => c.conversationKey === canonical);
+  }
+
+  private forkLineageLookupFromState(
+    forkLineages: Record<string, ForkLineage>
+  ): ForkLineageLookup {
+    const cache = new Map<string, ForkLineage | undefined>();
+    return (canonicalId: string): ForkLineage | undefined => {
+      if (cache.has(canonicalId)) return cache.get(canonicalId);
+      const raw = forkLineages?.[canonicalId];
+      const result = raw === undefined ? undefined : normalizeForkLineage(canonicalId, raw);
+      cache.set(canonicalId, result);
+      return result;
+    };
+  }
+
+  public getForkLineage(childId: string): ForkLineage | undefined {
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return undefined;
+      const state = this.readState();
+      const lookup = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return undefined;
+      if (!lineage) return undefined;
+      return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map(g => ({ ...g })) };
+    } catch {
+      return undefined;
+    }
+  }
+
+  public saveForkLineage(childId: string, lineage: ForkLineage): boolean {
+    try {
+      return this.withFileLock(() => {
+        if (fs.existsSync(this.dbPath)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(this.dbPath, "utf8"));
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+          } catch {
+            return false;
+          }
+        }
+        const canonicalizer = createForkCanonicalResolver(this);
+        const canonicalInput = canonicalizeForkLineageInput(canonicalizer.resolve, childId, lineage);
+        if (!canonicalInput) return false;
+        const { childId: canonicalChild, lineage: normalized } = canonicalInput;
+        const state = this.readState();
+        if (Object.prototype.hasOwnProperty.call(state.forkLineages, canonicalChild)) {
+          const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
+          return Boolean(existing && sameForkLineage(existing, normalized));
+        }
+
+        const lookup = this.forkLineageLookupFromState(state.forkLineages);
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        for (const grant of normalized.grants) {
+          if (!verifiedForkGrantBlob(this, grant)) return false;
+        }
+        state.forkLineages[canonicalChild] = normalized;
+        this.writeState(state);
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  public getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined {
+    if (!isValidForkRefId(refId)) return undefined;
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return undefined;
+      const state = this.readState();
+      const lookup = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return undefined;
+      if (!lineage) return undefined;
+      const grant = lineage.grants.find(g => g.refId === refId);
+      if (!grant) return undefined;
+      return verifiedForkGrantBlob(this, grant);
+    } catch {
+      return undefined;
+    }
   }
 
   public findConversationByRef(refId: string): string | undefined {

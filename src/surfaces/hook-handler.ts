@@ -4,6 +4,8 @@ import { decodeToolBuffer } from "../cutter/encoding.js";
 import { readTranscriptDelta } from "../cutter/token-estimator.js";
 import { commitIngress, evaluateIngressOffload, isRecallTool } from "../economics/penro-ingress.js";
 import { evaluateHookFoldNotice, resolvePostToolResult } from "../host/hook-fold.js";
+import { recordMcpBinding } from "../host/mcp-binding.js";
+import { observeForkLineage } from "../host/fork-lineage.js";
 import { logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
 import { openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
 import type {
@@ -14,6 +16,14 @@ import type {
   StopHookInput,
 } from "../types.js";
 import { ensureBridgeDaemonRunning } from "./bridge-manager.js";
+
+const FORK_LINEAGE_EVENTS = new Set([
+  "session-start",
+  "pre-invocation",
+  "pre-tool-use",
+  "post-tool-use",
+  "stop",
+]);
 
 function inferToolName(input: PostToolUseInput): string {
   if (input.toolName?.trim()) return input.toolName.trim();
@@ -81,14 +91,31 @@ function onToolResult(
 
 async function dispatchHook(event: string, input: PostToolUseInput & StopHookInput): Promise<PostToolUseOutput> {
   const settings = loadSettings();
-  if (settings.standDown || !input.conversationId?.trim()) return {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  if (settings.standDown || typeof input.conversationId !== "string" || !input.conversationId.trim()) return {};
   if (event === "stop" && (input.fullyIdle === false || input.terminationReason === "error")) return {};
-  if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
-    await ensureBridgeDaemonRunning(settings, true);
+
+  if (event === "pre-tool-use") {
+    recordMcpBinding(settings.shadowDir, input);
   }
 
   const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
   try {
+    if (FORK_LINEAGE_EVENTS.has(event)) {
+      try {
+        observeForkLineage(input, store, settings, event);
+      } catch {
+        // Fork lineage observation is best-effort and must never break host hooks.
+      }
+    }
+
+    // PreToolUse only binds MCP identity and observes lineage: never count steps,
+    // advance transcript cursors, run ingress offload, or rotate archives here.
+    if (event === "pre-tool-use") return {};
+    if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
+      await ensureBridgeDaemonRunning(settings, true);
+    }
+
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);

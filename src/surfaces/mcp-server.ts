@@ -18,6 +18,8 @@ import type { LiveCompactSettings, SerializedSurfaceGroup } from "../types.js";
 import { parseArchiveTargetSpec } from "../host/read.js";
 import { executeFold, findGroups } from "../host/penro-session.js";
 import { readArchive, runWithFoldVaultScope } from "../host/fold-vault.js";
+import { resolveMcpBinding } from "../host/mcp-binding.js";
+import { inheritedMatches } from "../host/fork-search.js";
 import {
   contextFromMcpMeta,
   FOLD_SOLO_ERROR,
@@ -133,6 +135,58 @@ const MCP_TOOLS = [
   },
 ];
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function usableHostConversationId(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const id = value.trim();
+  if (!id || id === "__doctor__" || !validId(id)) return undefined;
+  return id;
+}
+
+// Transport identity never comes from model-authored arguments. Invalid or
+// unbound host metadata fails closed instead of guessing the latest session.
+function resolveTransportConversationId(
+  store: ISpineStore,
+  shadowDir: string,
+  args: Record<string, unknown>,
+  meta: unknown,
+): { conversationId: string } | { error: string } {
+  const unavailable = { error: "Unknown or unavailable session archive" } as const;
+  if (meta !== undefined && meta !== null && !isRecord(meta)) return unavailable;
+  const metaRecord = isRecord(meta) ? meta : {};
+  const scoped = isRecord(metaRecord["agy-live-compact"]) ? metaRecord["agy-live-compact"] : undefined;
+
+  const rawMetaConv = metaRecord.conversationId !== undefined
+    ? metaRecord.conversationId
+    : scoped?.conversationId;
+  if (rawMetaConv !== undefined) {
+    const hostConv = usableHostConversationId(rawMetaConv);
+    if (!hostConv) return unavailable;
+    // Host identity wins, but still consume a matching PreToolUse one-time
+    // binding so a post-hook or another MCP client cannot replay it.
+    try {
+      resolveMcpBinding(shadowDir, args, metaRecord);
+    } catch {
+      // Host transport identity is already authoritative.
+    }
+    const canonical = store.resolveCanonicalSessionId(hostConv);
+    return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable;
+  }
+
+  let bound: string | undefined;
+  try {
+    bound = resolveMcpBinding(shadowDir, args, metaRecord);
+  } catch {
+    return unavailable;
+  }
+  if (!bound) return unavailable;
+  const canonical = store.resolveCanonicalSessionId(bound);
+  return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable;
+}
+
 // Tracks overlapping in-flight folds per store and conversation. A fold must be
 // alone: if a second fold overlaps before commit, both refuse to write.
 const activeFoldFlights = new WeakMap<ISpineStore, Map<string, { concurrent: boolean }>>();
@@ -142,17 +196,25 @@ export async function executeUpstreamContextTool(
   args: Record<string, unknown>,
   store: ISpineStore,
   settings: LiveCompactSettings = loadSettings(),
-  exec?: ToolExecutionContext
+  exec?: ToolExecutionContext,
+  mcpMeta?: unknown,
 ): Promise<{ isError?: boolean; text: string }> {
   const action = actionRaw.trim().toLowerCase();
   if (settings.standDown) return { isError: true, text: "No active Live Compact session" };
-  const explicitConv =
-    typeof args.conversationId === "string" && args.conversationId.trim()
-      ? store.resolveCanonicalSessionId(args.conversationId.trim())
-      : undefined;
-  const activeConv = explicitConv ?? store.resolveCanonicalSessionId(undefined);
+  let activeConv: string;
+  if (mcpMeta !== undefined) {
+    const resolved = resolveTransportConversationId(store, settings.shadowDir, args, mcpMeta);
+    if ("error" in resolved) return { isError: true, text: resolved.error };
+    activeConv = resolved.conversationId;
+  } else {
+    const explicitConv =
+      typeof args.conversationId === "string" && args.conversationId.trim()
+        ? store.resolveCanonicalSessionId(args.conversationId.trim())
+        : undefined;
+    activeConv = explicitConv ?? store.resolveCanonicalSessionId(undefined);
+  }
 
-  if (!validId(activeConv)) {
+  if (!validId(activeConv) || activeConv === "__doctor__") {
     return { isError: true, text: "Unknown or unavailable session archive" };
   }
 
@@ -255,7 +317,8 @@ export async function executeUpstreamContextTool(
       }
     }
     const priorityId = typeof args.toolCallId === "string" && args.toolCallId.trim() ? args.toolCallId.trim() : undefined;
-    const archiveMatches = store.findMatches(stringQueries, activeConv, 20, priorityId);
+    const localMatches = store.findMatches(stringQueries, activeConv, 20, priorityId);
+    const archiveMatches = inheritedMatches(store, activeConv, stringQueries, localMatches, 20);
 
     return {
       text: JSON.stringify({
@@ -422,7 +485,8 @@ export async function handleRpcMessage(
   msg: JsonRpcRequest,
   getStore: () => Promise<ISpineStore>,
   framingMode: "line" | "content-length",
-  inFlight: Map<string | number, AbortController> = new Map()
+  inFlight: Map<string | number, AbortController> = new Map(),
+  settings: LiveCompactSettings = loadSettings(),
 ): Promise<void> {
   const send = (payload: Record<string, unknown>) => {
     const json = JSON.stringify(payload);
@@ -506,7 +570,7 @@ export async function handleRpcMessage(
         const actionArg = toolName === "context" || toolName === "live_compact_context"
           ? String(args.action ?? "")
           : toolName;
-        const res = await executeUpstreamContextTool(actionArg, args, store, undefined, exec);
+        const res = await executeUpstreamContextTool(actionArg, args, store, settings, exec, msg.params?._meta ?? {});
         if (abort.signal.aborted) return;
         send({
           jsonrpc: "2.0",
@@ -570,7 +634,7 @@ export async function runMcpServer(): Promise<void> {
         buffer = buffer.subarray(totalFrameLen);
         try {
           const parsed = JSON.parse(jsonBody) as JsonRpcRequest;
-          void handleRpcMessage(parsed, getStore, "content-length", inFlight);
+          void handleRpcMessage(parsed, getStore, "content-length", inFlight, settings);
         } catch {
           // Ignore malformed frame
         }
@@ -582,7 +646,7 @@ export async function runMcpServer(): Promise<void> {
         if (!line) continue;
         try {
           const parsed = JSON.parse(line) as JsonRpcRequest;
-          void handleRpcMessage(parsed, getStore, "line", inFlight);
+          void handleRpcMessage(parsed, getStore, "line", inFlight, settings);
         } catch {
           // Ignore non-JSON lines
         }

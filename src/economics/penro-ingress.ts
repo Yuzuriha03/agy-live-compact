@@ -138,6 +138,36 @@ function previewBinding(input: PreviewContext): string {
   });
 }
 
+function sha256Hex(text: string): string {
+  return crypto.createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+interface ResultPositionContext {
+  resultFrom?: number;
+  resultPositions?: readonly number[];
+}
+
+// Like upstream lookup(), a stored preview belongs to the first result for this
+// call ID at or after resultFrom. A later repeated ID keeps its own inline text.
+function matchesResultPosition(
+  meta: { resultFrom?: unknown; stepIdx?: unknown },
+  input: ResultPositionContext
+): boolean {
+  if (nonNegativeInt(input.resultFrom) === undefined) return true;
+  const current = input.resultFrom!;
+  const positions = input.resultPositions;
+  const storedFrom = nonNegativeInt(meta.resultFrom) ?? nonNegativeInt(meta.stepIdx);
+  if (storedFrom === undefined) return !positions || positions.length <= 1;
+  if (positions && positions.length > 0) {
+    return positions.find(position => position >= storedFrom) === current;
+  }
+  return current === storedFrom;
+}
+
 export interface IngressDecision {
   shouldArchive: boolean;
   refId: string;
@@ -150,6 +180,8 @@ export interface IngressDecision {
   previewCard?: string;
   updatedPenroJson?: string;
   lengths?: number[];
+  resultFrom?: number;
+  previewSha256?: string;
 }
 
 export interface IngressInput {
@@ -191,9 +223,12 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
   };
   const engine: IngressEngine = {
     thresholdTokens: 0,
-    stage(target, text, lengths) {
+    stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
+      if (typeof extra?.previewSha256 === "string") result.previewSha256 = extra.previewSha256;
+      const fromStage = nonNegativeInt(extra?.resultFrom);
+      if (fromStage !== undefined) result.resultFrom = fromStage;
     },
   };
   const response = offload(
@@ -234,12 +269,19 @@ export function commitIngress(
   metadata: Record<string, unknown>
 ): boolean {
   if (!decision.shouldArchive || !decision.previewCard) return false;
+  const resultFrom = nonNegativeInt(metadata.resultFrom)
+    ?? nonNegativeInt(metadata.stepIdx)
+    ?? decision.resultFrom;
   // Upstream keys ingress archives by (session.id, target): independent
   // sessions may legitimately share toolCallIds such as call_1.
   const existing = store.getScopedBlob(decision.refId, input.sessionState.conversationId, false);
   if (existing) {
-    return canReplayStoredPreview(existing, store, input) === decision.previewCard;
+    return canReplayStoredPreview(existing, store, {
+      ...input,
+      ...(resultFrom !== undefined ? { resultFrom } : {}),
+    }) === decision.previewCard;
   }
+  const previewSha256 = sha256Hex(decision.previewCard);
   const saved = store.saveBlob({
     refId: decision.refId,
     conversationId: input.sessionState.conversationId,
@@ -249,7 +291,9 @@ export function commitIngress(
     isError: decision.isError,
     meta: {
       ...metadata,
+      ...(resultFrom !== undefined ? { resultFrom } : {}),
       preview: decision.previewCard,
+      previewSha256,
       previewBinding: previewBinding(input),
       lengths: decision.lengths,
       reason: decision.reason,
@@ -268,6 +312,7 @@ export function canReplayStoredPreview(
   blob: { conversationId: string; toolName: string; metaJson: string; rawText: string } | undefined,
   store: ISpineStore,
   input: Pick<IngressInput, "toolName" | "explicitIsError" | "resultValue" | "toolArgs" | "sessionState" | "rawText">
+    & ResultPositionContext
 ): string | undefined {
   if (!blob) return undefined;
   if (blob.rawText !== input.rawText) return undefined;
@@ -275,9 +320,18 @@ export function canReplayStoredPreview(
   if (store.resolveCanonicalSessionId(blob.conversationId) !== canonical) return undefined;
   if (!sameToolName(blob.toolName, input.toolName)) return undefined;
   try {
-    const meta = JSON.parse(blob.metaJson) as { preview?: unknown; previewBinding?: unknown };
+    const meta = JSON.parse(blob.metaJson) as {
+      preview?: unknown;
+      previewBinding?: unknown;
+      previewSha256?: unknown;
+      resultFrom?: unknown;
+      stepIdx?: unknown;
+    };
     if (typeof meta.preview !== "string" || typeof meta.previewBinding !== "string") return undefined;
-    return meta.previewBinding === previewBinding(input) ? meta.preview : undefined;
+    if (meta.previewSha256 !== undefined && meta.previewSha256 !== sha256Hex(meta.preview)) return undefined;
+    if (meta.previewBinding !== previewBinding(input)) return undefined;
+    if (!matchesResultPosition(meta, input)) return undefined;
+    return meta.preview;
   } catch {
     return undefined;
   }

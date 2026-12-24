@@ -646,7 +646,7 @@ test("real MCP stdio transport enforces _meta solo context, persists nested seal
     const parRes = await client.request(2, "tools/call", {
       name: "context",
       arguments: { action: "fold", conversationId: fxMetaPar.id, changes: fxMetaPar.changes },
-      _meta: { "agy-live-compact": { callId: "rpcPar", siblingCallIds: ["rpcSib"] } },
+      _meta: { conversationId: fxMetaPar.id, "agy-live-compact": { callId: "rpcPar", siblingCallIds: ["rpcSib"] } },
     });
     assert.equal(parRes.result.isError, true);
     assert.equal(parRes.result.content[0].text, "Fold must be called alone");
@@ -655,14 +655,15 @@ test("real MCP stdio transport enforces _meta solo context, persists nested seal
     const nestedRes = await client.request(3, "tools/call", {
       name: "context",
       arguments: { action: "fold", conversationId: fxNestedRpc.id, changes: fxNestedRpc.changes },
-      _meta: { "agy-live-compact": { callId: "rpcOuter:ptc:1", rootCallId: "rpcOuter", parentToolName: "run_code" } },
+      _meta: { conversationId: fxNestedRpc.id, "agy-live-compact": { callId: "rpcOuter:ptc:1", rootCallId: "rpcOuter", parentToolName: "run_code" } },
     });
     assert.equal(nestedRes.result.isError, undefined, JSON.stringify(nestedRes.result));
     const rpcTargets = JSON.parse(nestedRes.result.content[0].text).folded;
 
-    // 3) Model-authored spoofed lifecycle fields without _meta must not reject an allowed fold.
+    // 3) Model-authored spoofed lifecycle fields in arguments must not reject an allowed fold.
     const forgedRes = await client.request(4, "tools/call", {
       name: "context",
+      _meta: { conversationId: fxForgedArgs.id },
       arguments: {
         action: "fold", conversationId: fxForgedArgs.id, changes: fxForgedArgs.changes,
         callId: "fake", rootCallId: "fake-root", siblingCallIds: ["fake-sib"], parentToolName: "bash",
@@ -674,7 +675,7 @@ test("real MCP stdio transport enforces _meta solo context, persists nested seal
     // no response for the cancelled request ID may be emitted and no fold archive may commit.
     const cancelBytes = JSON.stringify({
       jsonrpc: "2.0", id: 99, method: "tools/call",
-      params: { name: "context", arguments: { action: "fold", conversationId: fxCancel.id, changes: fxCancel.changes } },
+      params: { name: "context", _meta: { conversationId: fxCancel.id }, arguments: { action: "fold", conversationId: fxCancel.id, changes: fxCancel.changes } },
     }) + "\n" + JSON.stringify({
       jsonrpc: "2.0", method: "notifications/cancelled",
       params: { requestId: 99, reason: "test cancellation" },
@@ -694,7 +695,7 @@ test("real MCP stdio transport enforces _meta solo context, persists nested seal
       const sealedRead = await second.request(5, "tools/call", {
         name: "context",
         arguments: { action: "read", conversationId: fxNestedRpc.id, target: rpcTargets[0] },
-        _meta: { callId: "rpcOuter:ptc:9", rootCallId: "rpcOuter", parentToolName: "run_code" },
+        _meta: { conversationId: fxNestedRpc.id, callId: "rpcOuter:ptc:9", rootCallId: "rpcOuter", parentToolName: "run_code" },
       });
       assert.equal(sealedRead.result.isError, true);
       assert.equal(sealedRead.result.content[0].text, "Fold must be called alone");

@@ -386,3 +386,78 @@ test("existing canonical aliases are not rewritten, and alias chains resolve to 
     HOOK_UUID_B
   );
 });
+
+test("fork lineage never falls back to parent identity, parent hash alias, or parent pointers", async t => {
+  const { store } = await fixture(t);
+  const s = store();
+  seedIngress(s, HOOK_UUID_A, "call_parent_fork");
+  const first = user("<USER_REQUEST>shared parent first prompt</USER_REQUEST>");
+  const forkContents = [
+    first,
+    toolResult("call_parent_fork", "preview [shadow:ingress:call_parent_fork]"),
+  ];
+  const parentHash = expectedLegacyHashKey(undefined, first);
+
+  assert.equal(
+    resolveAndBindConversationKey({ conversation_id: HOOK_UUID_A }, [first], s),
+    HOOK_UUID_A
+  );
+  assert.equal(s.resolveCanonicalSessionId(parentHash), HOOK_UUID_A);
+
+  for (const parentField of [
+    { parentConversationId: HOOK_UUID_A },
+    { parent_conversation_id: HOOK_UUID_A },
+    { request: { parentConversationId: HOOK_UUID_A } },
+  ]) {
+    // Inherited parent pointer, parent-bound hash, and hook UUID must not become child identity.
+    assert.equal(
+      resolveAndBindConversationKey({ ...parentField }, forkContents, s),
+      "session-empty"
+    );
+    assert.equal(
+      resolveAndBindConversationKey({
+        ...parentField,
+        requestId: agentRequestId(HOOK_UUID_B, 1, REQ_UUID_1),
+        requestType: "agent",
+      }, forkContents, s),
+      "session-empty"
+    );
+  }
+
+  for (const marker of [{ fork: true }, { isFork: true }, { is_fork: true }]) {
+    assert.equal(resolveAndBindConversationKey(marker, forkContents, s), "session-empty");
+  }
+  assert.equal(s.resolveCanonicalSessionId(parentHash), HOOK_UUID_A);
+
+  // Explicit child ID distinct from parent resolves to child without rebinding parent hash.
+  assert.equal(
+    resolveAndBindConversationKey({
+      parentConversationId: HOOK_UUID_A,
+      conversation_id: HOOK_UUID_B,
+    }, forkContents, s),
+    HOOK_UUID_B
+  );
+  assert.equal(s.resolveCanonicalSessionId(parentHash), HOOK_UUID_A);
+  assert.equal(s.resolveCanonicalSessionId(HOOK_UUID_B), HOOK_UUID_B);
+
+  // Explicit child ID equal to parent (or aliased to parent) conflicts and returns session-empty.
+  s.bindSessionAlias("child-alias-to-parent", HOOK_UUID_A);
+  for (const conflictingChild of [
+    { conversation_id: HOOK_UUID_A },
+    { session_id: HOOK_UUID_A },
+    { conversation_id: "child-alias-to-parent" },
+  ]) {
+    assert.equal(
+      resolveAndBindConversationKey({
+        ...conflictingChild,
+        parentConversationId: HOOK_UUID_A,
+      }, forkContents, s),
+      "session-empty"
+    );
+  }
+  assert.equal(s.resolveCanonicalSessionId(parentHash), HOOK_UUID_A);
+  assert.equal(s.resolveCanonicalSessionId(HOOK_UUID_A), HOOK_UUID_A);
+
+  // Without parent/fork metadata, the same inherited pointer history keeps legacy ownership lookup.
+  assert.equal(resolveAndBindConversationKey({}, forkContents, s), HOOK_UUID_A);
+});

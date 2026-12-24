@@ -288,7 +288,15 @@ function invokeHook(eventName, payloadObj, extraEnv = {}) {
 }
 
 function invokeMcpRpc(requests, extraEnv = {}) {
-  const inputLines = requests.map((r) => JSON.stringify(r)).join("\n") + "\n";
+  const inputLines = requests.map((r) => {
+    if (r.method !== "tools/call" || !r.params) return JSON.stringify(r);
+    const meta = { ...(r.params._meta ?? {}) };
+    const conv = r.params.arguments?.conversationId;
+    if (meta.conversationId === undefined && typeof conv === "string" && conv.trim()) {
+      meta.conversationId = conv;
+    }
+    return JSON.stringify({ ...r, params: { ...r.params, _meta: meta } });
+  }).join("\n") + "\n";
   const res = spawnSync(process.execPath, ["--no-warnings", bundlePath, "mcp"], {
     input: inputLines,
     encoding: "utf8",
@@ -397,6 +405,7 @@ await runTest("L1 ingress archival (PostToolUse) and MCP recall: structured JSON
       method: "tools/call",
       params: {
         name: "context",
+        _meta: { conversationId: "other_session" },
         arguments: {
           action: "read",
           target: "ingress:call_example|fc_first",

@@ -25,6 +25,18 @@ A fresh isolated `gemini-helium-medium` conversation ran with the global plugin 
 
 Additional regression cases covered activating and releasing signed reasoning protection, detecting cache use through proxies, local and cloud turn-end gain floors, rewrite counts, sequence-qualified duplicate IDs, visible checkpoints and recovery from repeated rejection. The default summary path also passed the 82% threshold, pass-through on backup failure and at most one shorter retry after explicit overflow. [Subscription checks](../tests/subscription-acceptance.test.mjs) · [Bridge tests](../tests/summary-bridge.test.mjs) · [Integration tests](../tests/integration.test.mjs)
 
+### Archive inheritance across forks in the workspace build
+
+The workspace build passed 223 cases, including 60 in `fork-*.test.mjs`, with 0 failures and 0 skips. Type checking and strict plugin validation passed.
+
+On Windows, AGY CLI 1.6.3 forked a child using ACP `session/fork`. The parent archived Alpha at step 2 (counting from 0) and Beta after the fork at step 6. The first 4 steps matched byte for byte. The child started local records at step 4. Its hook provided only the current identity and log path. The adapter used both databases to verify fork records, step ownership and archive previews. [Fork boundaries](../src/host/fork-lineage.ts)
+
+| Scope | Result |
+| --- | --- |
+| Isolated replay of a live sample | The built hook and MCP server passed 25 checks. Only Alpha was inherited and remained readable after restarting MCP. A recorded hook with new queries and no `_meta` allowed a one-time read and search of Alpha. It rejected repeated calls and Beta reads, and excluded Beta from search. |
+| Local regression | Synthetic stores covered multigeneration forks, duplicate IDs, invalid boundaries, subagent exclusion and Bridge indices. MCP rejected ambiguous ownership across sessions. Before a session view existed, `fold:index` reported that the directory was unavailable. [Hooks and MCP](../tests/fork-lineage.test.mjs) · [Concurrent bindings](../tests/fork-mcp-binding.test.mjs) · [Directories and recall](../tests/fork-vault.test.mjs) |
+| Pending live checks | An ACP permission prompt ended this MCP call. Complete host-authorized calls, desktop forks and live `cut` and `fold` inheritance still need testing. Older archives without preview digests remain available in the original session. Inheritance requires verifiable previews. |
+
 ---
 
 ## Reproduce the checks
