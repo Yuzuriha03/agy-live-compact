@@ -1,0 +1,23 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-live-compact",
+  "displayName": "Live Compact × Penro Loop",
+  "version": "1.2.4",
+  "description": "Antigravity adapter for DSH Live Compact with ingress archival, local cuts, stage folding and MCP recall.",
+  "logo": "assets/logo.svg",
+  "license": "MIT AND Apache-2.0",
+  "keywords": [
+    "compaction",
+    "live-compact",
+    "penro-loop",
+    "prefix-cache",
+    "sqlite",
+    "fts5",
+    "mcp"
+  ],
+  "suggestedPrompts": [
+    "/live-compact-doctor 检查 SQLite FTS5、Hook 和 Bridge 状态",
+    "/live-compact-stats 查看入站归档、本地小切和阶段折叠的统计",
+    "/live-compact-mode 查看或切换三层融合（fusion）、原生 Penro Loop（penro）或经典模式（classic）"
+  ]
+}

@@ -1,0 +1,244 @@
+import { sha256Hex } from "../cutter/encoding.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
+import type { DualProtocolGeminiPayload, GeminiContent } from "../types.js";
+
+/**
+ * Code Assist envelope identities come only from the JSON body and local store.
+ * Subscription CLI streamGenerateContent requests do not carry an
+ * X-Aicode-Conversation-Id header, so headers are never consulted here.
+ *
+ * Normal agent turns emit requestId = "agent/<hookUuid>/<n>/<requestUuid>/<n>"
+ * with requestType = "agent". Only the first UUID is the Hook conversation ID;
+ * the second UUID identifies one HTTP request. A checkpoint for a known
+ * conversation can also carry the same UUID in a different request shape.
+ */
+const UUID_HEX_SOURCE = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const CODE_ASSIST_REQUEST_RE = new RegExp(
+  "^(agent|checkpoint)/(" + UUID_HEX_SOURCE + ")/[0-9]+/" + UUID_HEX_SOURCE + "/[0-9]+$",
+  "i"
+);
+const LEADING_REQUEST_UUID_RE = new RegExp(
+  "^(?:[A-Za-z][A-Za-z0-9_-]*/)?(" + UUID_HEX_SOURCE + ")(?:/|$)"
+);
+const VALID_SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
+const SAFE_CALL_ID_RE = /^[A-Za-z0-9_|:.-]{1,256}$/;
+const SHADOW_INGRESS_RE = /\[shadow:ingress:([^\]\s]+)\]/g;
+const LEGACY_INGRESS_SESSION_RE =
+  /\[live-compact-ingress\]\s+ref=ingress:([^\s\]]+)\s+session=([A-Za-z0-9_.:-]+)/g;
+const RESERVED_SESSION_IDS = new Set([
+  "__doctor__",
+  "default-session",
+  "session-empty",
+  "stand-down",
+]);
+
+function isValidSessionIdentifier(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    VALID_SESSION_ID_RE.test(value) &&
+    !RESERVED_SESSION_IDS.has(value) &&
+    !value.includes("..")
+  );
+}
+
+/** Follow short alias chains to a fixed point without looping on cycles. */
+function resolveCanonical(store: ISpineStore, rawId: string): string {
+  let current = rawId;
+  const seen = new Set<string>([rawId]);
+  for (let hop = 0; hop < 8; hop++) {
+    const next = store.resolveCanonicalSessionId(current);
+    if (!next || next === current || seen.has(next)) return next || current;
+    seen.add(next);
+    current = next;
+  }
+  return current;
+}
+
+/** Legacy v321 fingerprint key so existing conv-... aliases stay resolvable. */
+function legacyHashKey(project: unknown, contents: GeminiContent[]): string {
+  const first = contents[0];
+  if (!first) return "session-empty";
+  const projectPrefix = typeof project === "string" && project ? `${project}:` : "";
+  const fingerprint = sha256Hex(
+    JSON.stringify({ role: first.role, parts: first.parts })
+  ).slice(0, 24);
+  return `conv-${sha256Hex(projectPrefix + fingerprint).slice(0, 16)}`;
+}
+
+function canonicalExplicitId(raw: unknown, store: ISpineStore): string | undefined {
+  if (!isValidSessionIdentifier(raw)) return undefined;
+  const canonical = resolveCanonical(store, raw);
+  return isValidSessionIdentifier(canonical) ? canonical : undefined;
+}
+
+/**
+ * True when a candidate key already has persisted session activity of its own.
+ * Used both to verify unknown requestId prefixes and to avoid merging active
+ * hash-keyed sessions whose session_state rows bindSessionAlias would strand.
+ */
+function hasOwnSessionActivity(
+  store: ISpineStore,
+  id: string,
+  startedAt: number
+): boolean {
+  if (store.listCuts(id).length > 0) return true;
+  const state = store.getSessionState(id);
+  return (
+    state.conversationId === id &&
+    (state.updatedAt < startedAt ||
+      state.gatewayActiveUntil > 0 ||
+      state.archiveCount > 0 ||
+      state.stepCountEst > 0 ||
+      state.totalTokensEst > 0 ||
+      state.transcriptByteCursor > 0 ||
+      state.penroStateJson !== "" ||
+      state.lastTurnAnchorFp !== "")
+  );
+}
+
+/**
+ * Bind an alias without redundant writes or destructive merges:
+ * - existing aliases pointing at canonicalId (or already chained to it) are no-ops;
+ * - aliases pointing at a different session are left untouched;
+ * - unbound keys with their own active state are not merged into another session.
+ */
+function bindSessionAliasSafely(
+  store: ISpineStore,
+  aliasKey: string,
+  canonicalId: string,
+  startedAt: number
+): void {
+  if (!aliasKey || aliasKey === canonicalId) return;
+  const immediateTarget = store.resolveCanonicalSessionId(aliasKey);
+  if (immediateTarget !== aliasKey) return;
+  if (hasOwnSessionActivity(store, aliasKey, startedAt)) return;
+  store.bindSessionAlias(aliasKey, canonicalId);
+}
+
+function extractCodeAssistHookConversationId(
+  payload: DualProtocolGeminiPayload,
+  store: ISpineStore,
+  startedAt: number
+): string | undefined {
+  if (typeof payload.requestId !== "string") return undefined;
+  const requestId = payload.requestId.trim();
+
+  const structured = CODE_ASSIST_REQUEST_RE.exec(requestId);
+  if (structured) {
+    if (payload.requestType !== undefined && payload.requestType !== structured[1]) return undefined;
+    return resolveCanonical(store, structured[2]!.toLowerCase());
+  }
+  if (/^agent\//i.test(requestId)) return undefined;
+
+  // Fallback for non-"agent/" shapes such as /compact: only a leading structured
+  // UUID segment is considered, and only after the store proves this session
+  // already exists. Never scan later path segments for per-request UUIDs.
+  const leading = LEADING_REQUEST_UUID_RE.exec(requestId)?.[1]?.toLowerCase();
+  if (!leading) return undefined;
+  const canonical = resolveCanonical(store, leading);
+  if (!isValidSessionIdentifier(canonical)) return undefined;
+  if (canonical !== leading || hasOwnSessionActivity(store, canonical, startedAt)) {
+    return canonical;
+  }
+  return undefined;
+}
+
+interface ParsedIngressPointer {
+  refId: string;
+  convHint?: string;
+}
+
+function parseIngressTarget(rawTarget: string): ParsedIngressPointer | undefined {
+  const atIdx = rawTarget.indexOf("@");
+  const convHint = rawTarget.match(/@conv:([A-Za-z0-9_.:-]+)/)?.[1];
+  let head = atIdx >= 0 ? rawTarget.slice(0, atIdx) : rawTarget;
+  head = head.replace(/#L\d+(?:-L?\d+)?$/i, "");
+  if (head.endsWith(":catalog")) head = head.slice(0, -":catalog".length);
+  if (!SAFE_CALL_ID_RE.test(head)) return undefined;
+  const refId = head.startsWith("ingress:") ? head : `ingress:${head}`;
+  return {
+    refId,
+    ...(convHint && isValidSessionIdentifier(convHint) ? { convHint } : {}),
+  };
+}
+
+function verifyPointerOwner(
+  store: ISpineStore,
+  refId: string,
+  convHint?: string
+): string | undefined {
+  if (convHint) {
+    const hinted = resolveCanonical(store, convHint);
+    if (
+      isValidSessionIdentifier(hinted) &&
+      store.getScopedBlob(refId, hinted, false)
+    ) {
+      return hinted;
+    }
+  }
+  const uniqueOwner = store.findConversationByRef(refId);
+  if (uniqueOwner && isValidSessionIdentifier(uniqueOwner)) {
+    const canonical = resolveCanonical(store, uniqueOwner);
+    if (store.getScopedBlob(refId, canonical, false)) return canonical;
+  }
+  return undefined;
+}
+
+/**
+ * Inspect tool results (functionResponse parts) for ingress pointers. User text
+ * and functionCall args are ignored so quoted pointers cannot hijack a session.
+ * Verified pointers must all agree on one canonical owner.
+ */
+function resolveVerifiedPointerOwner(
+  contents: GeminiContent[],
+  store: ISpineStore
+): string | undefined {
+  const owners = new Set<string>();
+  for (const msg of contents) {
+    if (!Array.isArray(msg.parts)) continue;
+    for (const part of msg.parts) {
+      if (!part.functionResponse || typeof part.functionResponse !== "object") continue;
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(part.functionResponse);
+      } catch {
+        continue;
+      }
+      for (const match of serialized.matchAll(SHADOW_INGRESS_RE)) {
+        const parsed = match[1] ? parseIngressTarget(match[1]) : undefined;
+        if (!parsed) continue;
+        const owner = verifyPointerOwner(store, parsed.refId, parsed.convHint);
+        if (owner) owners.add(owner);
+      }
+      for (const match of serialized.matchAll(LEGACY_INGRESS_SESSION_RE)) {
+        const [, callId, claimedSession] = match;
+        if (!callId || !isValidSessionIdentifier(claimedSession)) continue;
+        const canonicalClaimed = resolveCanonical(store, claimedSession);
+        if (store.getScopedBlob(`ingress:${callId}`, canonicalClaimed, false)) {
+          owners.add(canonicalClaimed);
+        }
+      }
+    }
+  }
+  return owners.size === 1 ? [...owners][0] : undefined;
+}
+
+// request.sessionId belongs to the client and can span unrelated conversations.
+// Only explicit top-level IDs, the Hook UUID and verified archive owners bind.
+export function resolveAndBindConversationKey(
+  payload: DualProtocolGeminiPayload,
+  contents: GeminiContent[],
+  store: ISpineStore
+): string {
+  const startedAt = Date.now();
+  const safeContents = Array.isArray(contents) ? contents : [];
+  const hashKey = legacyHashKey(payload.project, safeContents);
+  const canonical =
+    canonicalExplicitId(payload.conversation_id, store) ??
+    canonicalExplicitId(payload.session_id, store) ??
+    extractCodeAssistHookConversationId(payload, store, startedAt) ??
+    resolveVerifiedPointerOwner(safeContents, store);
+  if (!canonical) return resolveCanonical(store, hashKey);
+  if (safeContents.length > 0) bindSessionAliasSafely(store, hashKey, canonical, startedAt);
+  return canonical;
+}

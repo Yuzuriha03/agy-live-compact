@@ -1,0 +1,319 @@
+export type CompactMode = "fusion" | "penro" | "classic";
+export type FoldConservatism = "auto" | "standard" | "light" | number;
+export type ArchiveKind = "ingress" | "cut" | "fold";
+export type EngineKind = "cloud" | "local";
+export type CutTriggerKind = "mid-turn" | "turn-end" | "stage-fold";
+
+export interface LiveCompactSettings {
+  mode: CompactMode;
+  standDown: boolean;
+  firstStepPrefix: boolean;
+  localCut: boolean;
+  ingressOffload: boolean;
+  stageFold: boolean;
+  midTurnCut: boolean;
+  ingressMinTokens: number;
+  foldConservatism: FoldConservatism;
+  minTokens: number;
+  midTurnMinTokens: number;
+  keepRounds: number;
+  keepRoundTokens: number;
+  chunkMinTokens: number;
+  chunkMaxTokens: number;
+  pointerTokens: number;
+  stopCutCeiling: number;
+  cooldownMs: number;
+  engine: EngineKind;
+  engineMode?: "auto" | EngineKind;
+  appendOnlyReasoningGuard: "auto" | "on" | "off";
+  turnEndMinGain: number;
+  cardUsage: boolean;
+  thresholdRatio: number;
+  headroomTokens: number;
+  retainTokens: number;
+  shadowDir: string;
+  shadowMaxBytes: number;
+  gatewayPort: number;
+  codeAssistUpstream: string;
+  codeAssistFallbackUpstream: string;
+  geminiApiUpstream: string;
+  autoStartBridge: boolean;
+  activeModel: string;
+  contextWindow: number;
+}
+
+export interface HookCommonInput {
+  conversationId?: string;
+  modelName?: string;
+  parentConversationId?: string;
+  workspacePaths?: string[];
+  transcriptPath?: string;
+  hookEventName?: string;
+}
+
+export interface PostToolUseInput extends HookCommonInput {
+  stepIdx?: number;
+  toolName?: string;
+  toolCall?: {
+    id?: string;
+    name?: string;
+    args?: Record<string, unknown>;
+  };
+  result?: string;
+  isError?: boolean;
+  error?: string;
+}
+
+export interface PreInvocationInput extends HookCommonInput {
+  invocationNum?: number;
+  initialNumSteps?: number;
+}
+
+export interface StopHookInput extends HookCommonInput {
+  executionNum?: number;
+  terminationReason?: string;
+  fullyIdle?: boolean;
+  continuationActive?: boolean;
+}
+
+export interface PostToolUseOutput {
+  overwriteResult?: string;
+}
+
+export interface ShadowBlobRecord {
+  refId: string;
+  rootConversationId: string;
+  conversationId: string;
+  kind: ArchiveKind;
+  toolName: string;
+  filePath: string;
+  sha256: string;
+  byteLen: number;
+  tokenEst: number;
+  isError: boolean;
+  metaJson: string;
+  rawText: string;
+  createdAt: number;
+}
+
+export interface SearchMatchItem {
+  refId: string;
+  kind: ArchiveKind;
+  toolName: string;
+  filePath?: string;
+  query: string;
+  line: number;
+  column?: number;
+  rrfScore: number;
+  snippet: string;
+  byteLen: number;
+  tokenEst: number;
+}
+
+export interface ReadSliceOptions {
+  ref: string;
+  conversationId?: string;
+  offset?: number;
+  limit?: number;
+  column?: number;
+  maxColumns?: number;
+  query?: string;
+}
+
+export interface ReadSliceResult {
+  found: boolean;
+  refId: string;
+  kind?: ArchiveKind;
+  totalLines?: number;
+  startLine?: number;
+  endLine?: number;
+  content: string;
+  nextOffset?: number;
+  nextColumn?: number;
+  meta?: Record<string, unknown>;
+}
+
+export interface SpineCutRecord {
+  cutId: string;
+  conversationKey: string;
+  startMsgFp: string;
+  endMsgFp: string;
+  cutSpanHash?: string;
+  cardText: string;
+  pointerOnly: boolean;
+  savedTokens: number;
+  rewriteTokens: number;
+  triggerType: CutTriggerKind;
+  stepEndSeq: number;
+  createdAt: number;
+}
+
+export interface CommittedFoldSpanPlan {
+  receiptCallId?: string;
+  target: string;
+  compactionId: string;
+  startId: string;
+  endId: string;
+  startMsgFp: string;
+  endMsgFp: string;
+  msgFps?: string[];
+  checkpointText: string;
+  removedTokens: number;
+  summaryTokens: number;
+  summaryTextTokens?: number;
+  observation: {
+    kind: "fold" | "append";
+    removedTokens: number;
+    summaryTokens: number;
+    removedSummaryTokens: number;
+    removedSummaryCount: number;
+    pool: "fold" | "active" | "done";
+    compactionOutputTokens?: number;
+  };
+}
+
+export interface PendingStageFoldRecord {
+  foldId: string;
+  conversationId: string;
+  stageTitle: string;
+  summary: string;
+  directoryXml: string;
+  userSectionsJson: string;
+  plansJson: string;
+  bound: boolean;
+  createdAt: number;
+}
+
+export interface SerializedSurfaceGroupMessage {
+  isError?: boolean;
+  role: "user" | "assistant" | "tool";
+  toolCallId?: string;
+  text: string;
+  calls?: Array<{ id: string; name: string; arguments: string }>;
+  isCheckpoint?: boolean;
+  foldId?: string;
+  compactionId?: string;
+  hasBackup?: boolean;
+}
+
+export interface SerializedSurfaceGroup {
+  id: string;
+  kind: "user" | "work" | "summary";
+  complete: boolean;
+  tokens: number;
+  startIdx: number;
+  endIdx: number;
+  startMsgFp: string;
+  endMsgFp: string;
+  msgFps: string[];
+  title: string;
+  tool: boolean;
+  toolCallCount: number;
+  messages: SerializedSurfaceGroupMessage[];
+}
+
+export interface SessionRuntimeState {
+  conversationId: string;
+  mode: CompactMode;
+  gatewayActiveUntil: number;
+  totalTokensEst: number;
+  prevMeasuredTokens: number;
+  transcriptByteCursor: number;
+  stepCountEst: number;
+  recallCount: number;
+  archiveCount: number;
+  lastFoldNoticeStep: number;
+  lastFoldTokensEst: number;
+  consecutiveFoldFailures: number;
+  foldRetryNotBeforeMs: number;
+  lastMidTurnAttemptStep: number;
+  lastCutStep: number;
+  lastCutTokensEst: number;
+  lastTurnAnchorFp: string;
+  rollingWindowStartStep: number;
+  rollingCutCount: number;
+  rollingRewriteTokens: number;
+  lastSeenOfficialCompactionFp: string;
+  skipNextCutForOfficialCompaction: boolean;
+  lastOfficialCompactionMs: number;
+  shadowWarnedOnce: boolean;
+  penroStateJson: string;
+  surfaceGroupsJson: string;
+  updatedAt: number;
+}
+
+export interface SpineStatsSummary {
+  version: string;
+  backend: "node:sqlite+dual-fts5" | "node:sqlite+instr" | "fs-jsonl-fallback";
+  dbPath: string;
+  mode: CompactMode;
+  layers: {
+    standDown: boolean;
+    firstStepPrefix: boolean;
+    localCut: boolean;
+    ingressOffload: boolean;
+    stageFold: boolean;
+    midTurnCut: boolean;
+  };
+  totalBlobs: number;
+  totalBytesUsed: number;
+  maxBytesCap: number;
+  byKind: Record<ArchiveKind, { count: number; bytes: number; tokens: number }>;
+  cuts: {
+    totalCommitted: number;
+    midTurn: number;
+    turnEnd: number;
+    stageFoldReplacements: number;
+    pointerOnly: number;
+    savedTokens: number;
+    rewriteTokens: number;
+  };
+  ingressSavedTokensEst: number;
+  totalSavedTokensEst: number;
+  activeSessions: number;
+  bridgeActiveSessions: number;
+}
+
+export interface GeminiPart {
+  text?: string;
+  thought?: boolean;
+  thoughtSignature?: string;
+  functionCall?: {
+    id?: string;
+    name: string;
+    args?: Record<string, unknown>;
+  };
+  functionResponse?: {
+    id?: string;
+    name: string;
+    response?: Record<string, unknown>;
+  };
+  [key: string]: unknown;
+}
+
+export interface GeminiContent {
+  role: "user" | "model";
+  parts: GeminiPart[];
+}
+
+export interface GeminiRequestInner {
+  contents?: GeminiContent[];
+  systemInstruction?: GeminiContent;
+  tools?: unknown[];
+  generationConfig?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface DualProtocolGeminiPayload {
+  model?: string;
+  project?: string;
+  user_prompt_id?: string;
+  session_id?: string;
+  conversation_id?: string;
+  request?: GeminiRequestInner;
+  contents?: GeminiContent[];
+  systemInstruction?: GeminiContent;
+  tools?: unknown[];
+  generationConfig?: Record<string, unknown>;
+  [key: string]: unknown;
+}

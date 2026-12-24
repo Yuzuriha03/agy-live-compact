@@ -1,0 +1,619 @@
+declare module "*/upstream/penro-route.js" {
+  export function appendOnlyReason(
+    engine: object, agent: { session: object }, mode: string, options: Record<string, unknown>,
+  ): "forced" | "protected-replay" | "responses" | null;
+}
+
+declare module "*/upstream/shadow.js" {
+  export function reviewCutBatches(dir: string): Record<string, unknown>;
+  export function flushDrainStats(dir: string, notes: object[], meta: object): number;
+  export function ensureShadowDir(dir: string, options?: {env: NodeJS.ProcessEnv}): string;
+  export function shadowMaxBytes(env?: Record<string, string | undefined>): number;
+}
+
+declare module "*/upstream/penro-economics.js" {
+  export interface UsageState {
+    pendingCutUsage?: { root: string; generation: string; batch: object };
+    lastCutUsage?: { provider: string; model: string; tokens: Record<string, number> };
+  }
+  export function economics(dir: string, args: string[]): Record<string, unknown>;
+  export function observeBatch(state: UsageState, session: object, notes: object[], trigger: string): void;
+  export function observeUsage(state: UsageState, session: object, event: object): void;
+}
+
+declare module "*/upstream/raw.js" {
+  export function prunedTextContradictsOriginal(prunedText: string, originalText: string): boolean;
+  export const PRUNE_MARKER: string;
+  export function verifyRawText(
+    record: { ok: boolean; toolCallId: string; path: string; sha256: string; bytes: number },
+    text: string
+  ): { ok: boolean; toolCallId: string };
+}
+
+declare module "*/upstream/penro-ingress.js" {
+  export function offload(
+    engine: import("../host/ingress-vault.js").IngressEngine,
+    exec: { name: string; callId: string; arguments: Record<string, unknown>; agent: { session: { id: string } } },
+    result: { content: Array<{ type: "text"; text: string }>; isError: boolean; value?: Record<string, unknown> },
+    controller: {
+      steps: number;
+      latest: number;
+      pending: Map<string, number>;
+      rates: [number, number, number];
+      cacheWriteMultiplier: number;
+      policy: import("*/upstream/penro-policy.js").PolicyController;
+      estimate: (text: string) => number;
+      sealed: () => boolean;
+      log: (kind: string, details: { ingressSavedTokens: number }) => void;
+    },
+    settings: { ingressOffload: boolean; ingressMinTokens: number }
+  ): { kind: "accept"; content: Array<{ type: "text"; text: string }> } | undefined;
+}
+
+declare module "*/upstream/penro-vault.js" {
+  export function readArchive(
+    session: { text: string },
+    args: import("../host/read.js").ReadArguments,
+    estimate: (text: string) => number
+  ): import("../host/read.js").ArchiveReadPage;
+}
+
+declare module "*/upstream/penro-ids.js" {
+  export function archiveTarget(target: string): { key: string; resultSeq?: number } | undefined;
+  export function validId(id: unknown): id is string;
+  export function validArchiveId(kind: string, id: unknown): id is string;
+}
+
+declare module "*/upstream/penro-presets.js" {
+  export const DEFAULT_ACTIVE_WORK_HYSTERESIS: number;
+  export const lightModel: { preset: string; lambda: number; fidelityContract: boolean };
+  export const fidelityContract: string;
+  export function resolvePreset(value?: string): "latest" | "paper-v1" | "experimental";
+  export function policySettings(options: Record<string, unknown>): {
+    preset: "latest" | "paper-v1" | "experimental";
+    lambda: number;
+    activeWorkHysteresis: number;
+    rentCost?: (ctx: {
+      pool: string;
+      inputTokens: number;
+      savedTokens: number;
+      usableWindow: number;
+    }) => number;
+  };
+}
+
+declare module "*/upstream/penro-rates.js" {
+  export type RateTuple = [number, number, number];
+  export function normalizeModelId(model?: string): string;
+  export function resolvePricingCliff(model?: string): number | undefined;
+  export function resolvePriceRates(
+    model?: string,
+    explicit?: RateTuple,
+    cost?: { input: number; cacheRead: number; output: number }
+  ): RateTuple;
+}
+
+declare module "*/upstream/penro-estimators.js" {
+  export const POLICY_PRIORS: {
+    INIT_REUSE_TAU: number;
+    TAU_MIN: number;
+    TAU_MAX: number;
+    TAU_MAX_STEP_DELTA: number;
+    EWMA_TAU_ALPHA: number;
+    ARCHIVE_FEEDBACK_DECAY: number;
+    ARCHIVE_MISS_BOOST: number;
+    INIT_STEP_DELTAS: number[];
+    DELTA_WINDOW_LEN: number;
+    INIT_OFFLOAD_ALPHA: number;
+    INIT_OFFLOAD_BETA: number;
+    OFFLOAD_MAX_EFFECTIVE_N: number;
+    DEFAULT_PREVIEW_TOKENS: number;
+    PREVIEW_METADATA_FLOOR_TOKENS: number;
+    DEFAULT_RELOAD_SLICE_TOKENS: number;
+    MIN_PAYBACK_CALLS: number;
+    PAYBACK_TAU_MULT: number;
+    ERROR_INGRESS_FLOOR_TOKENS: number;
+    OFFLOAD_Q_MAX: number;
+    INIT_COMPACT_OUT: number;
+    COMPACT_OUT_MIN: number;
+    COMPACT_OUT_MAX: number;
+    INIT_SUMMARY_RATIO: number;
+    SUMMARY_RATIO_MIN: number;
+    SUMMARY_RATIO_MAX: number;
+    INIT_FOLD_RATIO: number;
+    FOLD_RATIO_MIN: number;
+    FOLD_RATIO_MAX: number;
+    EWMA_RATIO_ALPHA: number;
+    ACTIVE_SKI_RENTAL_MULT: number;
+    DEFAULT_CLIFF_MULT: number;
+    ROUNDTRIP_IN_TOKENS: number;
+    ROUNDTRIP_OUT_TOKENS: number;
+    SUFFIX_TEXT_TOKENS: number;
+    USER_TURN_PADDING: number;
+    DEFAULT_READ_HARD_CAP: number;
+    MAX_BRAKING_READS: number;
+    MAX_BRAKING_FRACTION: number;
+    BRAKING_P90_MULT: number;
+    FOLD_OUTPUT_CAP: number;
+  };
+
+  export class SessionEstimators {
+    tau: number;
+    baseTau: number;
+    deltas: number[];
+    offloadAlpha: number;
+    offloadBeta: number;
+    ewmaCompactOut: number;
+    ewmaSummaryRatio: number;
+    ewmaFoldRatio: number;
+    prevLatest: number | undefined;
+    stageCalls: number;
+    doneCompactions: number;
+    archiveMisses: number;
+    paper: boolean;
+    experimental: boolean;
+    missedThisTurn: boolean;
+    mixedRatio: number;
+    carrySteps: number;
+    intervalSteps: number;
+    offloadDiscounts: number;
+    constructor(preset?: string);
+    getCarrySteps(): number;
+    registerOffload(): number | undefined;
+    registerReread(registeredAt?: number): void;
+    getTau(): number;
+    getDonePaybackTau(): number;
+    getCompactOut(): number;
+    getSummaryRatio(): number;
+    getFoldRatio(): number;
+    getDoneMissRate(): number;
+    getOffloadPrior(): number;
+    onUserTurn(): void;
+    decayFeedback(): void;
+    resetStepBaseline(): void;
+    onSurfaceDelta(deltaTokens: number): void;
+    observeStep(latestTokens: number, readHardCap: number): void;
+    observeReuse(distanceSteps: number, isArchiveMiss?: boolean): boolean | void;
+    observeOffload(reread: boolean): void;
+    observeCompaction(obs: {
+      kind?: string;
+      pool?: string;
+      removedTokens: number;
+      summaryTokens: number;
+      removedSummaryTokens?: number;
+      compactionOutputTokens?: number;
+    }): void;
+    getStepStats(): { gMean: number; gP90: number; gMax: number };
+    getBrakingMargin(usableWindow: number, readHardCap: number): number;
+    expectedSummaryOut(removedTokens: number): number;
+    expectedFoldOut(summaryTokens: number, mixed?: boolean): number;
+  }
+}
+
+declare module "*/upstream/penro-policy.js" {
+  import type { POLICY_PRIORS as PriorsType, SessionEstimators as EstimatorsClass } from "*/upstream/penro-estimators.js";
+  import type { RateTuple } from "*/upstream/penro-rates.js";
+
+  export const POLICY_PRIORS: typeof PriorsType;
+  export const SessionEstimators: typeof EstimatorsClass;
+  export const DEFAULT_ACTIVE_WORK_HYSTERESIS: number;
+  export const fidelityContract: string;
+
+  export interface ContextInventoryNode {
+    id: string;
+    kind: "user" | "work" | "summary";
+    complete: boolean;
+    tokens: number;
+  }
+
+  export interface ContextInventoryResult {
+    completedNodes: ContextInventoryNode[];
+    activeWorkNodes: ContextInventoryNode[];
+    summaryNodes: ContextInventoryNode[];
+    completedTokens: number;
+    activeTotalTokens: number;
+    summaryTokens: number;
+    summaryCount: number;
+    postDoneNonWorkTokens: number;
+    postSummarySuffixTokens: number;
+  }
+
+  export interface PolicyDecision {
+    shouldNotify: boolean;
+    mode: "none" | "urgent" | "cliff" | "done" | "active" | "fold";
+    urgent: boolean;
+    piggybackFold: boolean;
+    emergencyTailRelaxed: boolean;
+    tauSteps: number;
+    brakingMargin: number;
+    protectedCount: number;
+    protectedTokens: number;
+    activeOlderTokens: number;
+    inventory: ContextInventoryResult;
+    removableTokens: number;
+    candidateIds: string[];
+    authorizedIds: string[];
+    authorizedWorkIds: string[];
+    authorizedSummaryIds: string[];
+    foldOnlyAuthorized: boolean;
+    allowedUpToId?: string;
+    protectedTailStartId?: string;
+    notice: string;
+  }
+
+  export interface PolicyControllerConfig {
+    preset?: string;
+    usableWindow: number;
+    rates: RateTuple;
+    cliff?: number;
+    cliffMultiplier?: number;
+    cacheWriteMultiplier?: number;
+    readHardCapTokens?: number;
+    lambda?: number;
+    conservatism?: number;
+    activeWorkHysteresis?: number;
+    fidelityContract?: boolean;
+    rentCost?: (ctx: {
+      pool: string;
+      inputTokens: number;
+      savedTokens: number;
+      usableWindow: number;
+    }) => number;
+  }
+
+  export class PolicyController {
+    cfg: PolicyControllerConfig;
+    est: InstanceType<typeof EstimatorsClass>;
+    settings: {
+      preset: "latest" | "paper-v1" | "experimental";
+      lambda: number;
+      activeWorkHysteresis: number;
+      rentCost?: PolicyControllerConfig["rentCost"];
+    };
+    rentDone: number;
+    rentActive: number;
+    rentSummary: number;
+    rentMixed: number;
+    justCompacted: boolean;
+    lastUrgentHeadroom: number | undefined;
+    lastCliffHeadroom: number | undefined;
+    activeSplitUnlocked: boolean;
+    foldAuthorized: boolean;
+    foldOnlyLatch: boolean;
+    emergencyTailStartId: string | undefined;
+    constructor(cfg: PolicyControllerConfig);
+    getCarrySteps(): number;
+    registerOffload(): number | undefined;
+    registerReread(registeredAt?: number): void;
+    updateConfig(cfg: PolicyControllerConfig): void;
+    updateRates(rates: RateTuple): void;
+    getCompactOut(): number;
+    getActiveRent(): number;
+    getReuseTau(): number;
+    getOffloadPrior(): number;
+    getSummaryRatio(): number;
+    onUserTurn(): void;
+    onReuseObserved(distanceSteps: number, isArchiveMiss?: boolean): boolean | void;
+    onOffloadOutcome(reread: boolean): void;
+    resetStepBaseline(): void;
+    onSurfaceDelta(deltaTokens: number): void;
+    onLocalWorkPruned(pool: "done" | "active", remainingTokens: number, removedTokens: number): void;
+    onCompacted(ev: {
+      kind: string;
+      pool?: string;
+      removedTokens: number;
+      summaryTokens: number;
+      removedSummaryTokens?: number;
+      removedSummaryCount?: number;
+      compactionOutputTokens?: number;
+    }): void;
+    decide(nodes: ContextInventoryNode[], latestTokens: number): PolicyDecision;
+  }
+
+  export function computeFixedCompactionCost(
+    rates: RateTuple,
+    cacheWriteMultiplier: number,
+    inputAfter: number,
+    compactOutputTokens: number,
+    suffixRewriteTokens: number
+  ): number;
+  export function computeReworkCost(
+    rates: RateTuple,
+    cacheWriteMultiplier: number,
+    latestTokens: number,
+    itemTokens?: number
+  ): number;
+  export function measuredPreviewFloorBase(
+    actualPreviewTokens: number,
+    contentPreviewTokens?: number
+  ): number;
+  export function shouldOffloadMeasuredIngress(
+    rates: RateTuple,
+    cacheWriteMultiplier: number,
+    latestTokens: number,
+    carryCalls: number,
+    totalTokens: number,
+    actualPreviewTokens: number,
+    qOffload: number,
+    readHardCap: number,
+    contentPreviewTokens?: number
+  ): boolean;
+  export function computeBashIngressThreshold(
+    rates: RateTuple,
+    cacheWriteMultiplier: number,
+    latestTokens: number,
+    carryCalls: number,
+    previewTokens: number,
+    qOffload?: number,
+    readHardCap?: number
+  ): number;
+  export function inventoryContext(nodes: ContextInventoryNode[]): ContextInventoryResult;
+  export function renderDecisionNotice(decision: PolicyDecision): string;
+  export function deletionBoundaryError(
+    decision: Pick<PolicyDecision, "authorizedIds" | "authorizedSummaryIds" | "authorizedWorkIds"> & {
+      mode?: string;
+      foldOnlyAuthorized?: boolean;
+    },
+    requestedIds: string[]
+  ): string | null;
+  export function validateDeletionBoundary(
+    decision: Pick<PolicyDecision, "authorizedIds" | "authorizedSummaryIds" | "authorizedWorkIds"> & {
+      mode?: string;
+      foldOnlyAuthorized?: boolean;
+    },
+    requestedIds: string[]
+  ): boolean;
+  export function normalizeModelId(model?: string): string;
+  export function resolvePricingCliff(model?: string): number | undefined;
+  export function resolvePriceRates(
+    model?: string,
+    explicit?: RateTuple,
+    cost?: { input: number; cacheRead: number; output: number }
+  ): RateTuple;
+  export function resolveModelConservatism(
+    model?: string,
+    override?: "auto" | "light" | "standard" | number
+  ): {
+    lambda: number;
+    activeWorkHysteresis: number;
+    fidelityContract: boolean;
+  };
+}
+
+declare module "*/upstream/plan.js" {
+  export function indexToolCalls(events: unknown[]): Map<string, unknown>;
+  export function collectJobs(events: unknown[]): Array<{ jobId: string; open: boolean }>;
+  export const RAIL_TOKENS: number;
+  export const TRUNK_SCOPE: string;
+
+  export interface PlanSpanPiece {
+    id?: number;
+    role: string;
+    source?: unknown;
+    isGenuineUserBoundary?: boolean;
+    untrustedNotice?: boolean;
+    pluginNotice?: boolean;
+    inCut?: boolean;
+    known?: boolean;
+    text: string;
+    isError?: boolean;
+    command?: string;
+    name?: string;
+    filePath?: string;
+    toolCallId?: string;
+    seq?: number;
+    callSeq?: number;
+    turn?: number;
+    backgroundStart?: boolean;
+    pointer?: string;
+    raw?: { ok: boolean; path?: string; toolCallId?: string };
+  }
+
+  export interface BuiltCardResult {
+    ok: boolean;
+    failureDiagnosticsComplete: boolean;
+    scope: string;
+    hardLines: string[];
+    hardFacts: Array<{ role: string; line: string }>;
+    hardCount: number;
+    omittedHard: number;
+    deferred: number;
+    missing: string[];
+    missingFacts: Array<{ role: string; line: string }>;
+    omittedOrdinaryToolLines: number;
+    uncovered: string;
+    keptChars: number;
+    text: string;
+    needsBackup: boolean;
+    rawPaths: string[];
+    shadowFile?: string;
+    backupId?: string;
+  }
+
+  export interface CutBoundaryItem {
+    type: "user" | "assistant" | "tool" | "system" | "other";
+    isGenuineUserBoundary?: boolean;
+    untrustedNotice?: boolean;
+    pluginNotice?: boolean;
+    tokens: number;
+    checkpoint?: boolean;
+    balancedBefore?: boolean;
+    balancedAfter?: boolean;
+  }
+
+  export interface SelectedCutSpan {
+    start: number;
+    end: number;
+    tokens?: number;
+    gain: number;
+    pointerOnly?: boolean;
+  }
+
+  export interface VisibleToolRoundItem {
+    index?: number;
+    type: "tool" | "assistant" | "other";
+    toolCalls?: number;
+    longRead?: boolean;
+    checkpoint?: boolean;
+  }
+
+  export function isCheckpointKind(kind?: string): boolean;
+  export function sourceRole(role?: string): string;
+  export function messageText(message: unknown): string;
+  export function isToolFailure(text: string, isError?: boolean): boolean;
+  export function exitCodeOf(text: string): number | null;
+  export function parseToolArguments(raw: unknown): Record<string, unknown>;
+  export function callCommand(name: string, raw: unknown): string;
+  export function callFilePath(raw: unknown): string;
+  export function backgroundJobReceipt(text: string, name?: string): { id: string; marker: string } | undefined;
+  export function backgroundJobId(text: string, name?: string): string;
+  export function finishedToolRounds(events: VisibleToolRoundItem[]): Array<{ start: number; end: number }>;
+  export function latestToolRound(events: VisibleToolRoundItem[]): { start: number; end: number } | null;
+  export function roundHasLongRead(events: VisibleToolRoundItem[], round: { start: number; end: number }): boolean;
+  export function keptToolRounds(
+    events: VisibleToolRoundItem[],
+    limit?: number,
+    afterIndex?: number
+  ): Array<{ start: number; end: number }>;
+  export function reservedCutEnd(keepStart: number, first: number): number | null;
+  export function cutLongReadRound(
+    items: CutBoundaryItem[],
+    start: number,
+    end: number,
+    options?: Record<string, unknown>
+  ): SelectedCutSpan | null;
+  export function selectCutIndexes(
+    items: CutBoundaryItem[],
+    options?: {
+      engine?: "cloud" | "local";
+      chunkMin?: number;
+      chunkMax?: number;
+      pointerMax?: number;
+      minStart?: number;
+      maxEnd?: number | null;
+      totalTokens?: number;
+      drain?: boolean;
+      urgentTokens?: number;
+      diagnostics?: { subReason?: string } | null;
+    }
+  ): SelectedCutSpan | null;
+  export function pointerSpanAllowed(
+    items: CutBoundaryItem[],
+    start: number,
+    end: number,
+    engine?: "cloud" | "local"
+  ): boolean;
+  export function pointerOnlyText(pieces: PlanSpanPiece[]): string;
+  export function formatCardUsageLine(usage: { usedTokens?: number; contextWindow?: number }): string;
+  export function insertCardUsageLine(text: string, usage: { usedTokens?: number; contextWindow?: number }): string;
+  export function checkpointPointers(
+    compactionId: string,
+    messages: Array<{ toolCallId?: string; content?: unknown }>
+  ): { type: "text"; text: string };
+  export function shadowSections(message: unknown): string;
+  export function buildCard(
+    spanText: string,
+    liveText?: string,
+    spans?: PlanSpanPiece[] | null,
+    extras?: { jobs?: unknown[]; midTurn?: boolean; cwd?: string } | null
+  ): BuiltCardResult;
+  export function resolveEngine(opts?: {
+    engineMode?: "auto" | "cloud" | "local";
+    provider?: string;
+    baseURL?: string;
+    env?: Record<string, string | undefined>;
+  }): { engine: "cloud" | "local"; source: string };
+}
+
+declare module "*/upstream/settings.js" {
+  export function routeSettings(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): {
+    engineMode?: "auto" | "cloud" | "local";
+    appendOnlyReasoningGuard: "auto" | "on" | "off";
+  };
+  export function engineConfig(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): {
+    thresholdRatio: number;
+    headroomTokens: number;
+    retainTokens?: number;
+  };
+  export const DEFAULTS: Readonly<{
+    minTokens: number;
+    keepRounds: number;
+    keepRoundTokens: number;
+    pointerTokens: number;
+    chunkMin: number;
+    chunkMax: number;
+    bigGate: number;
+    cooldownMs: number;
+  }>;
+  export const ENGINE_DEFAULTS: Readonly<{
+    auto: boolean;
+    thresholdRatio: number;
+    headroomTokens: number;
+    retainTokens: number;
+    compactionRetries: number;
+  }>;
+  export const HYBRID_DEFAULTS: Readonly<{
+    firstStepPrefix: boolean;
+    localCut: boolean;
+    ingressOffload: boolean;
+    ingressMinTokens: number;
+    stageFold: boolean;
+    foldConservatism: string;
+  }>;
+  export function hybridSettings(
+    config?: Record<string, unknown>,
+    env?: Record<string, string | undefined>
+  ): {
+    firstStepPrefix: boolean;
+    localCut: boolean;
+    ingressOffload: boolean;
+    ingressMinTokens: number;
+    stageFold: boolean;
+    foldConservatism: "auto" | "light" | "standard" | number;
+  };
+  export function readSettings(
+    config?: Record<string, unknown>,
+    env?: Record<string, string | undefined>
+  ): Readonly<{
+    minTokens: number;
+    turnEndMinGain: number;
+    keepRounds: number;
+    keepRoundTokens: number;
+    pointerTokens: number;
+    chunkMin: number;
+    chunkMax: number;
+    bigGate: number;
+    cooldownMs: number;
+  }>;
+}
+
+declare module "*/upstream/cooldown.js" {
+  export const DEFAULT_COOLDOWN_MS: number;
+  export const OFFICIAL_COMPACTION_KIND: string;
+  export function resolveCooldownMs(env?: Record<string, string | undefined>): number;
+}
+
+declare module "*/upstream/thunder.js" {
+  export function buildBoundedPreSlim(options: {
+    taskLine: string;
+    facts: Array<{ role: string; line: string }>;
+    uncovered: string;
+    sourceText: string;
+    windowLimit: number;
+    estimateTokens: (text: string) => number;
+  }): string;
+  export function sharedPrefixLength(previous: string, next: string): number;
+  export function decideThunder(opts: {
+    previous?: string;
+    next?: string;
+    modelKind?: string;
+    prefixTokens?: number;
+    attachMaxTokens?: number;
+  }): "send-less" | "attach";
+  export function buildSendLess(opts: {
+    taskLine?: string;
+    uncovered?: string;
+    facts?: Array<{ role?: string; line?: string } | string>;
+    proseTokens?: number;
+  }): string;
+}
