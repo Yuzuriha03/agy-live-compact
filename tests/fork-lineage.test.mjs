@@ -342,16 +342,33 @@ test("supports PascalCase event names and event/hookEventName consistency", asyn
   assert.equal(f2.store.getForkLineage(f2.B), undefined);
 });
 
-test("excludes subagent trajectory_type=22, non-Cortex source, and explicit subagent Hook flags", async t => {
+test("excludes subagent trajectory_type=22, unsupported or mixed source, and explicit subagent Hook flags", async t => {
   const sub = await fixture(t);
   mutateDb(sub.childDbFile, db => db.prepare("UPDATE trajectory_meta SET trajectory_type = 22").run());
   app.observeForkLineage(sub.input, sub.store, sub.settings, "pre-invocation");
   assert.equal(sub.store.getForkLineage(sub.B), undefined);
 
   const subSource = await fixture(t);
-  mutateDb(subSource.childDbFile, db => db.prepare("UPDATE trajectory_meta SET source = 1").run());
+  mutateDb(subSource.childDbFile, db => db.prepare("UPDATE trajectory_meta SET source = 99").run());
   app.observeForkLineage(subSource.input, subSource.store, subSource.settings, "pre-invocation");
   assert.equal(subSource.store.getForkLineage(subSource.B), undefined);
+
+  const mixedChildSource = await fixture(t);
+  mutateDb(mixedChildSource.childDbFile, db => db.prepare("UPDATE trajectory_meta SET source = 1").run());
+  app.observeForkLineage(mixedChildSource.input, mixedChildSource.store, mixedChildSource.settings, "pre-invocation");
+  assert.equal(mixedChildSource.store.getForkLineage(mixedChildSource.B), undefined);
+
+  const mixedParentSource = await fixture(t);
+  mutateDb(path.join(mixedParentSource.conversations, mixedParentSource.A + ".db"), db => db.prepare("UPDATE trajectory_meta SET source = 1").run());
+  app.observeForkLineage(mixedParentSource.input, mixedParentSource.store, mixedParentSource.settings, "pre-invocation");
+  assert.equal(mixedParentSource.store.getForkLineage(mixedParentSource.B), undefined);
+
+  const appSubagent = await fixture(t);
+  for (const dbFile of [path.join(appSubagent.conversations, appSubagent.A + ".db"), appSubagent.childDbFile]) {
+    mutateDb(dbFile, db => db.prepare("UPDATE trajectory_meta SET source = 1, trajectory_type = 22").run());
+  }
+  app.observeForkLineage(appSubagent.input, appSubagent.store, appSubagent.settings, "pre-invocation");
+  assert.equal(appSubagent.store.getForkLineage(appSubagent.B), undefined);
 
   const parentSub = await fixture(t);
   mutateDb(path.join(parentSub.conversations, parentSub.A + ".db"), db => {
@@ -365,6 +382,44 @@ test("excludes subagent trajectory_type=22, non-Cortex source, and explicit suba
     app.observeForkLineage({ ...marked.input, ...marker }, marked.store, marked.settings, "pre-invocation");
     assert.equal(marked.store.getForkLineage(marked.B), undefined);
   }
+});
+
+test("native App source=1 fork with type=101 boundary marker grants only pre-fork archives", async t => {
+  const f = await fixture(t);
+  mutateDb(path.join(f.conversations, f.A + ".db"), db => db.prepare("UPDATE trajectory_meta SET source = 1").run());
+  // App's "Fork in Current Folder" writes a type=101 marker as the first local
+  // step at idx==boundary (provenance already switched to B), and its child
+  // transcript_full.jsonl includes the inherited prefix rows.
+  const appLocal = [
+    makeStep(4, { trajId: f.bTraj, cascadeId: f.B, type: 101, status: 3, text: "Conversation Forked" }),
+    makeStep(5, { trajId: f.bTraj, cascadeId: f.B, type: 14, text: "child fork prompt" }),
+    makeStep(6, { trajId: f.bTraj, cascadeId: f.B, type: 15, text: "child fork answer" }),
+  ];
+  writeConversationDb(f.childDbFile, {
+    trajectoryId: f.bTraj,
+    cascadeId: f.B,
+    source: 1,
+    steps: [...structuredClone(f.aShared), ...appLocal],
+    refs: [{ idx: 0, data: parentReferenceBytes(f.aTraj, 3, f.A) }],
+  });
+  const tp = writeChildTranscript(f.brain, f.B, [
+    ...f.aShared.map(s => ({ step_index: s.idx, type: "USER_INPUT", status: "DONE", content: "inherited" })),
+    { step_index: 4, type: "SYSTEM_MESSAGE", status: "DONE", content: "Conversation Forked" },
+  ]);
+  app.observeForkLineage(
+    { ...f.input, transcriptPath: tp, initialNumSteps: 5 },
+    f.store,
+    f.settings,
+    "pre-invocation"
+  );
+
+  const lineage = f.store.getForkLineage(f.B);
+  assert.ok(lineage, "expected native App fork lineage");
+  assert.equal(lineage.parentId, f.A);
+  assert.equal(lineage.boundary, 4);
+  assert.deepEqual(lineage.grants.map(g => [g.ownerId, g.refId, g.step]), [[f.A, f.first.refId, 2]]);
+  assert.equal(f.store.getInheritedBlob(f.B, f.first.refId)?.rawText, f.first.rawText);
+  assert.equal(f.store.getInheritedBlob(f.B, f.postParent.refId), undefined);
 });
 
 test("requires non-empty exact parent_references and aligned child/parent trajectory_meta", async t => {
