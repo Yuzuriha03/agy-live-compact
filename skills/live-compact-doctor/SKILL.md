@@ -1,6 +1,6 @@
 ---
 name: live-compact-doctor
-description: Run health diagnostics for agy-live-compact (SQLite FTS5, Windows DACL / WSL 9p safety, GB18030 decoder, and Bridge routing for Google subscriptions).
+description: Diagnose agy-live-compact storage, SQLite FTS5, WSL filesystem safety, GB18030 decoding, AGY-managed Bridge availability and observed generation traffic.
 ---
 
 # Diagnose Live Compact
@@ -9,6 +9,25 @@ Use `run_command` in the intended AGY session and its installed plugin directory
 
 ```sh
 node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ```
 
-If `spine_bridge_and_wiring` reports `Bridge not yet configured/running`, use `cli setup` once at the same entry point to configure `CLOUD_CODE_URL` and `jetski.cloudCodeUrl` and start the local Bridge daemon.
+## Identify the listener
+
+Keep routine diagnostics read-only. A separate terminal can see another listener. `bridge.alive` shows availability. Report `proxyRoute` as the last route or idle state. Identify `owner` as MCP (`mcp`), a launched client (`client`), an older installation (`daemon`) or unknown.
+
+Compare snapshots before and after one turn. Check `owner`, `port`, `pid` and `instance`. Start over if any changes or counters fall. Account for concurrent sessions. Report each available counter and mark missing values as unknown.
+
+| Counter | Interpretation |
+| --- | --- |
+| `generationRequests` | Completed upstream uploads. Each retry adds a send. |
+| `successfulGenerations` | Complete 2xx responses written back to the client. |
+| `shortenedGenerations` | Successful requests whose rewritten JSON used fewer UTF-8 bytes. |
+
+If sends increase without successes, check for pending, interrupted or failed responses. If successes increase without shortening, check eligibility with `cli stats --review`. Use model usage metadata for token and cache measurements. Hook archival and MCP recall can work independently. A fold with `appliedToHost: false` produced a local directory only.
+
+## When the instance shows no traffic
+
+A normal launch can keep the original route. For a fresh process, fully exit the client first. Run `node --no-warnings ./dist/agy-live-compact.mjs launch cli`, substituting `app` or `ide` for the desktop clients. Pass arguments after `--`. `cli bridge run` is the CLI compatibility alias. Only the new process tree inherits this endpoint.
+
+Reserve `cli teardown` for explicitly requested restoration of persistent routing and startup settings from a previous installation. Use the original archive directory outside the old managed environment, then fully restart affected background processes and terminals.

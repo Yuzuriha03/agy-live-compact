@@ -37,7 +37,9 @@ export interface LiveCompactSettings {
   codeAssistUpstream: string;
   codeAssistFallbackUpstream: string;
   geminiApiUpstream: string;
-  autoStartBridge: boolean;
+  upstreamProxy: string;
+  noProxy: string;
+  proxyRefreshIntervalMs: number;
   activeModel: string;
   contextWindow: number;
 }

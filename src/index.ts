@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isMainThread, workerData } from "node:worker_threads";
 import { loadSettings } from "./config/settings.js";
 import { applyGeminiLocalCuts, midTurnSkipReason } from "./cutter/gemini-planner.js";
 import {
@@ -15,6 +17,8 @@ import { runCliCommand } from "./surfaces/cli.js";
 import { runHookCommand } from "./surfaces/hook-handler.js";
 import { executeUpstreamContextTool, runMcpServer } from "./surfaces/mcp-server.js";
 import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-bridge.js";
+import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
+import { runBridgeWorker } from "./bridge/host.js";
 
 export {
   ENGINE_VERSION,
@@ -33,23 +37,6 @@ export {
   startSpineBridge,
 };
 
-function parseFlagInt(args: string[], flag: string): number | undefined {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && args[idx + 1]) {
-    const n = Number.parseInt(args[idx + 1]!, 10);
-    if (Number.isFinite(n)) return n;
-  }
-  return undefined;
-}
-
-function parseFlagStr(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && args[idx + 1]) {
-    return args[idx + 1]!;
-  }
-  return undefined;
-}
-
 export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
@@ -65,16 +52,15 @@ export async function main(): Promise<void> {
         `agy-live-compact v${ENGINE_VERSION} — Antigravity host adapter for dsh-live-compact`,
         ``,
         `Usage:`,
-        `  agy-live-compact cli setup                              Configure CLOUD_CODE_URL / jetski.cloudCodeUrl & start Bridge`,
-        `  agy-live-compact cli teardown                           Restore direct endpoints & stop Bridge`,
+        `  agy-live-compact launch <cli|app|ide> [-- arguments]    Start Antigravity with a session-owned Bridge`,
+        `  agy-live-compact cli teardown                           Restore routes from a legacy installation`,
         `  agy-live-compact cli stats [--json]                     Show cumulative ingress archival, local cut and stage folding statistics`,
         `  agy-live-compact cli stats --review [--json]            Review recent cut batches and suffix rewrites`,
         `  agy-live-compact cli economics [--prices=i,r,w,o] [--calls=N] [--json]`,
         `  agy-live-compact cli mode [fusion|penro|classic]        View or switch compaction mode`,
         `  agy-live-compact cli doctor [--json]                    Verify SQLite FTS5, DACL, GB18030 & Bridge health`,
-        `  agy-live-compact cli bridge <start|stop|status>         Manage local Bridge daemon`,
-        `  agy-live-compact cli search <query...> [--json]         Search Shadow archives`,
-        `  agy-live-compact gateway [--port 18765]                 Run local Bridge in foreground`,
+        `  agy-live-compact cli bridge run -- [agy arguments]      Start AGY with a process-scoped Bridge`,
+        `  agy-live-compact cli bridge status [--json]             Show AGY Bridge owner and generation traffic`,
         `  agy-live-compact hook <session-start|pre-invocation|post-tool-use|stop>`,
         `  agy-live-compact mcp`,
       ].join("\n")
@@ -88,40 +74,34 @@ export async function main(): Promise<void> {
   }
 
   if (cmd === "mcp") {
-    await runMcpServer();
-    return;
-  }
-
-  if (cmd === "gateway" || cmd === "bridge-daemon") {
-    const port = parseFlagInt(args, "--port");
-    const host = parseFlagStr(args, "--host");
-    const idleExitMinutes = parseFlagInt(args, "--idle-exit-minutes");
-    const codeAssistUpstream = parseFlagStr(args, "--code-assist-upstream");
-    const geminiApiUpstream = parseFlagStr(args, "--gemini-upstream");
-    const srv = await startSpineBridge({
-      port,
-      host,
-      idleExitMinutes,
-      codeAssistUpstream,
-      geminiApiUpstream,
-    });
-    const addr = srv.address();
-    const boundPort = typeof addr === "object" && addr ? addr.port : (port ?? 18765);
-    if (!args.includes("--quiet")) {
-      console.error(
-        `[agy-live-compact] Bridge v${ENGINE_VERSION} listening on http://${host ?? "127.0.0.1"}:${boundPort}`
-      );
+    const settings = loadSettings();
+    // A Windows cwd inside the installation prevents AGY from removing it
+    // while this stdio session is open. Resolve the data directory first.
+    const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+    if (process.platform === "win32" && path.relative(root, process.cwd()) === "") {
+      process.env.SPINE_SHADOW_DIR = path.resolve(settings.shadowDir);
+      process.chdir(os.tmpdir());
     }
+    await runMcpServer(startMcpBridge(settings));
     return;
   }
 
-  if (cmd === "cli") {
-    await runCliCommand(args.slice(1));
+  if (cmd === "launch") {
+    const client = args[1];
+    if (client !== "cli" && client !== "app" && client !== "ide") {
+      throw Error("Expected launch cli, launch app or launch ide");
+    }
+    process.exitCode = await runScopedBridge(args.slice(2), client);
     return;
   }
 
-  if (["setup", "teardown", "bridge", "stats", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
-    await runCliCommand(args);
+  if (["cli", "setup", "teardown", "bridge", "stats", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
+    const cliArgs = cmd === "cli" ? args.slice(1) : args;
+    if (cliArgs[0] === "bridge" && cliArgs[1] === "run") {
+      process.exitCode = await runScopedBridge(cliArgs.slice(2));
+    } else {
+      await runCliCommand(cliArgs);
+    }
     return;
   }
 
@@ -141,6 +121,14 @@ const isDirectEntry = (() => {
   }
 })();
 
-if (isDirectEntry) {
-  void main();
+if (!isMainThread && workerData?.role === "agy-live-compact-bridge") {
+  await runBridgeWorker();
+} else if (isDirectEntry) {
+  main().catch((error: NodeJS.ErrnoException) => {
+    const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL"
+      ? "Check Bridge settings, upstream addresses and routing backup"
+      : error.message;
+    console.error("[agy-live-compact]", message);
+    process.exitCode = 1;
+  });
 }

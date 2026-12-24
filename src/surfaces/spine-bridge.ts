@@ -1,11 +1,14 @@
 import fs from "node:fs";
 import http from "node:http";
-import https from "node:https";
+import { createHash, randomUUID } from "node:crypto";
+import { ProxyResolver, describeRoute, isLocalHost, safeOrigin, upstreamBase, type OutboundRoute } from "../bridge/proxy.js";
+import { BridgeTransport } from "../bridge/transport.js";
+import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
 import net from "node:net";
 import path from "node:path";
 import { URL } from "node:url";
 import zlib from "node:zlib";
-import { ensureSecureSpineDir, loadSettings } from "../config/settings.js";
+import { DEFAULT_CODE_ASSIST, ensureSecureSpineDir, loadSettings } from "../config/settings.js";
 import { applyGeminiLocalCuts, type LocalCutOutcome } from "../cutter/gemini-planner.js";
 import { officialSummaryOverflow } from "dsh:planner";
 import { observeUsage } from "../upstream/penro-economics.js";
@@ -19,14 +22,23 @@ import type { DualProtocolGeminiPayload, LiveCompactSettings } from "../types.js
 
 export interface BridgeServerOptions {
   port?: number;
+  /** Private worker channel. The AGY owner holds the public loopback port. */
+  socketPath?: string;
+  /** Hosted workers obey their AGY owner instead of accepting daemon commands. */
+  hosted?: boolean;
   host?: string;
   codeAssistUpstream?: string;
   geminiApiUpstream?: string;
   idleExitMinutes?: number;
+  /** A scoped Bridge belongs to one AGY launch. */
+  scoped?: boolean;
+  instance?: string;
+  onLease?: (key: string, until: number) => void;
 }
 
 export interface SpineBridgeServer extends http.Server {
-  closeAll(): Promise<void>;
+  instance: string;
+  closeAll(graceMs?: number): Promise<void>;
 }
 
 function decodeCompressedBuffer(raw: Buffer, contentEncoding: string | undefined): Buffer {
@@ -237,7 +249,7 @@ function isCodeAssistRoute(reqUrl: string): boolean {
 
 function isGenerateModelCall(method: string | undefined, reqUrl: string): boolean {
   if (method !== "POST") return false;
-  return reqUrl.includes(":generateContent") || reqUrl.includes(":streamGenerateContent");
+  return /:(?:generateContent|streamGenerateContent)$/.test(reqUrl.split("?", 1)[0]!);
 }
 
 const MAX_USAGE_TAP_BYTES = 4 * 1024 * 1024;
@@ -282,45 +294,79 @@ function inspectSummaryError(
   });
 }
 
+function failRequest(res: http.ServerResponse, code: string) {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ error: "Bridge could not reach the configured upstream", code }));
+}
+
 /**
  * Dual-Protocol Local Loopback Bridge (`127.0.0.1:18765`):
  * 1. Google Subscription (`Code Assist v1internal`):
  *    - Intercepts ONLY `POST /v1internal:streamGenerateContent` & `/v1internal:generateContent` (`payload.request.contents`)
  *      to apply `dsh-live-compact` v1.2.4 `localCut` + `stageFold` replacement + ephemeral `<live_compact_notice>`,
  *      and passively taps response `usageMetadata` with zero streaming buffering delay.
- *    - Passes ALL control-plane endpoints (`loadCodeAssist`, `fetchAvailableModels`, `fetchUserInfo`, `fetchAdminControls`,
- *      `listExperiments`, `recordCodeAssistMetrics`, `recordTrajectoryAnalytics`) 100% untouched with `Accept-Encoding: gzip`
- *      and all OAuth headers preserved verbatim!
- *    - Fails over automatically from `daily-cloudcode-pa.googleapis.com` to `cloudcode-pa.googleapis.com` on DNS/connect errors.
+ *    - Passes through control-plane bodies and preserves origin authorization.
+ *    - Only the direct built-in origin can retry another official origin before connecting.
  * 2. Standard Gemini API (`GOOGLE_GEMINI_BASE_URL` `/v1beta/models/*`):
  *    - Intercepts `POST *:streamGenerateContent` & `*:generateContent` (`payload.contents`).
  */
 export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<SpineBridgeServer> {
-  const initialSettings = loadSettings();
+  const initialSettings = loadSettings(process.env, true);
   const port = opts.port ?? initialSettings.gatewayPort;
-  const host = opts.host ?? "127.0.0.1";
+  const host = opts.host === "localhost" ? "127.0.0.1" : opts.host ?? "127.0.0.1";
+  if (!(net.isIPv4(host) && isLocalHost(host) && host !== "0.0.0.0") && host !== "::1") {
+    throw Error("Bridge requires a loopback listen address");
+  }
   const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
 
   ensureSecureSpineDir(initialSettings.shadowDir);
-  const pidFile = path.join(initialSettings.shadowDir, "bridge.pid");
+  const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : undefined);
 
-  const keepAliveHttpsAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 32,
-    timeout: 120_000,
-  });
-  const keepAliveHttpAgent = new http.Agent({
-    keepAlive: true,
-    maxSockets: 32,
-    timeout: 120_000,
-  });
+  const instance = opts.instance ?? randomUUID();
+  const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : undefined;
+  const transport = new BridgeTransport();
+  const resolver = new ProxyResolver();
+  const leases = new Map<string, number>();
+  let lastSweep = Date.now();
+  function rememberLease(session: string, until: number) {
+    const now = Date.now();
+    if (now - lastSweep > 60_000) {
+      for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
+      lastSweep = now;
+    }
+    leases.set(session, until);
+    try {
+      opts.onLease?.(session, until);
+    } catch {
+      // The owner may already be closing. Local cleanup and the TTL still apply.
+    }
+  }
+  let lastRoute: string | undefined;
+  let listenPort = port;
+
+  function currentSettings() {
+    const cur = loadSettings(process.env, true);
+    cur.codeAssistUpstream = upstreamBase(opts.codeAssistUpstream ?? cur.codeAssistUpstream);
+    cur.geminiApiUpstream = upstreamBase(opts.geminiApiUpstream ?? cur.geminiApiUpstream);
+    return cur;
+  }
 
   let lastActivityMs = Date.now();
+  let activeRequests = 0;
+  let generationRequests = 0;
+  let successfulGenerations = 0;
+  let shortenedGenerations = 0;
+  let shuttingDown = false;
   let idleTimer: NodeJS.Timeout | undefined;
   if (opts.idleExitMinutes && opts.idleExitMinutes > 0) {
     const maxIdleMs = opts.idleExitMinutes * 60_000;
     idleTimer = setInterval(() => {
-      if (Date.now() - lastActivityMs > maxIdleMs) {
+      if (!activeRequests && Date.now() - lastActivityMs > maxIdleMs) {
         shutdownCleanly();
       }
     }, 30_000);
@@ -328,38 +374,36 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   }
 
   const forwardUpstream = (params: {
-    upstreamBases: string[];
-    attemptIdx: number;
+    target: URL;
+    route: OutboundRoute;
+    slot: string;
+    fallback?: URL;
     req: http.IncomingMessage;
     res: http.ServerResponse;
-    reqUrl: string;
     forwardBody: Buffer;
     bodyWasRewritten: boolean;
+    generation: boolean;
+    originalJsonBytes?: number;
     extraRespHeaders: Record<string, string>;
     usageTapContext?: GenerationContext;
     retrySummary?: LocalCutOutcome["retrySummary"];
   }) => {
     const {
-      upstreamBases,
-      attemptIdx,
+      target: targetUrl,
+      route,
       req,
       res,
-      reqUrl,
       forwardBody,
       bodyWasRewritten,
       extraRespHeaders,
       usageTapContext,
     } = params;
-    const base = upstreamBases[attemptIdx]!;
-    const joined = reqUrl.startsWith("/") ? `${base}${reqUrl}` : `${base}/${reqUrl}`;
-    const targetUrl = new URL(joined);
-    const isHttps = targetUrl.protocol === "https:";
-    const transport = isHttps ? https : http;
-
+    if (res.destroyed || res.writableEnded) return;
     const outHeaders: http.OutgoingHttpHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const lk = k.toLowerCase();
-      if (lk === "host" || lk === "content-length" || lk === "connection" || lk === "transfer-encoding") {
+      if (["host", "content-length", "connection", "transfer-encoding", "proxy-authorization",
+           "proxy-connection", "proxy-authenticate", "keep-alive", "upgrade", "trailer", "te"].includes(lk)) {
         continue;
       }
       if (bodyWasRewritten && lk === "content-encoding") {
@@ -371,14 +415,17 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     outHeaders["host"] = targetUrl.host;
     outHeaders["content-length"] = Buffer.byteLength(forwardBody);
 
+    let connected = false;
+    let sent = false;
     const upstreamReq = transport.request(
-      targetUrl,
-      {
-        method: req.method,
-        headers: outHeaders,
-        agent: isHttps ? keepAliveHttpsAgent : undefined,
-      },
+      params.slot, targetUrl, route, req.method ?? "GET", outHeaders,
       (upstreamRes) => {
+        connected = true;
+        upstreamRes.once("error", () => res.destroy());
+        if (res.destroyed) {
+          upstreamRes.destroy();
+          return;
+        }
         const respHeaders: http.OutgoingHttpHeaders = {
           ...upstreamRes.headers,
           ...extraRespHeaders,
@@ -404,11 +451,23 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           respHeaders["x-accel-buffering"] = "no";
           respHeaders["cache-control"] = "no-cache, no-transform";
         }
-        res.writeHead(upstreamRes.statusCode ?? 200, respHeaders);
+        const status = upstreamRes.statusCode ?? 200;
+        const success = status >= 200 && status < 300;
+        if (params.generation && success) {
+          res.once("finish", () => {
+            if (!sent || !upstreamRes.complete) return;
+            successfulGenerations++;
+            if (bodyWasRewritten && params.originalJsonBytes !== undefined &&
+                forwardBody.length < params.originalJsonBytes) {
+              shortenedGenerations++;
+            }
+          });
+        }
+        res.writeHead(status, respHeaders);
         res.socket?.setNoDelay(true);
 
         // Zero-latency passive `usageMetadata` side tap: never delays `upstreamRes.pipe(res)`!
-        if (usageTapContext && (upstreamRes.statusCode ?? 200) >= 200 && (upstreamRes.statusCode ?? 200) < 300) {
+        if (usageTapContext && success) {
           const tapChunks: Buffer[] = [];
           let tapBytes = 0;
           let tapOverflow = false;
@@ -445,18 +504,32 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       }
     );
 
+    // Count each flushed upload, including a summary retry, but not a failed dial.
+    if (params.generation) {
+      upstreamReq.once("finish", () => {
+        sent = true;
+        generationRequests++;
+      });
+    }
+    const cancel = () => {
+      if (!res.writableEnded) upstreamReq.destroy();
+    };
+    res.once("close", cancel);
+    upstreamReq.once("close", () => res.off("close", cancel));
+    upstreamReq.once("socket", socket => {
+      if (!socket.connecting) connected = true;
+      else socket.once("connect", () => { connected = true; });
+    });
     upstreamReq.on("error", (err: NodeJS.ErrnoException) => {
-      if (!res.headersSent && attemptIdx + 1 < upstreamBases.length) {
-        forwardUpstream({
-          ...params,
-          attemptIdx: attemptIdx + 1,
-        });
+      if (res.destroyed) return;
+      // Only a failed initial dial of the built-in direct route is safe to replay.
+      if (params.fallback && !connected && !res.headersSent &&
+          ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "")) {
+        forwardUpstream({ ...params, target: params.fallback, fallback: undefined, slot: "official-fallback" });
         return;
       }
-      if (!res.headersSent) {
-        res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
-      }
-      res.end(JSON.stringify({ error: `Bridge upstream connection failed: ${err.message}` }));
+      const code = /^[A-Z][A-Z0-9_]{1,60}$/.test(err.code ?? "") ? err.code! : "UPSTREAM_ERROR";
+      failRequest(res, code);
     });
 
     if (forwardBody.length > 0) {
@@ -466,16 +539,36 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   };
 
   const server = http.createServer((req, res) => {
-    lastActivityMs = Date.now();
+    if (shuttingDown) {
+      res.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     const reqUrl = req.url || "/";
 
     if (req.method === "GET" && reqUrl === "/healthz") {
-      const cur = loadSettings();
+      let cur: LiveCompactSettings;
+      try {
+        cur = currentSettings();
+      } catch {
+        // Keep the management channel usable so a broken setting can be
+        // diagnosed and the daemon can still be stopped by its owner.
+        cur = initialSettings;
+        lastRoute = "blocked: invalid Bridge settings";
+      }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(
         JSON.stringify({
           ok: true,
           service: "agy-live-compact-bridge",
+          owner: opts.hosted ? (opts.scoped ? "client" : "mcp") : "daemon",
+          instance,
+          bundleDigest,
+          activeRequests,
+          generationRequests,
+          successfulGenerations,
+          shortenedGenerations,
+          idleMs: activeRequests ? 0 : Math.max(0, Date.now() - lastActivityMs),
+          proxyRoute: lastRoute ?? (cur.upstreamProxy === "auto" ? "auto (idle)" : "configured (idle)"),
           version: ENGINE_VERSION,
           pid: process.pid,
           backend: store.backend,
@@ -486,8 +579,9 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
             stageFold: cur.stageFold,
             midTurnCut: cur.midTurnCut,
           },
-          codeAssistUpstream: opts.codeAssistUpstream ?? cur.codeAssistUpstream,
-          geminiApiUpstream: opts.geminiApiUpstream ?? cur.geminiApiUpstream,
+          codeAssistUpstream: safeOrigin(cur.codeAssistUpstream),
+          upstreamDigest: createHash("sha256").update(cur.codeAssistUpstream).digest("hex"),
+          geminiApiUpstream: safeOrigin(cur.geminiApiUpstream),
         })
       );
       return;
@@ -500,13 +594,32 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       return;
     }
 
-    if (req.method === "POST" && reqUrl === "/__shutdown" && isLoopbackAddress(req.socket.remoteAddress)) {
+    if (reqUrl === "/__shutdown") {
+      if (opts.hosted) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (opts.scoped || req.method !== "POST" || !isLoopbackAddress(req.socket.remoteAddress) ||
+          req.headers["x-spine-instance"] !== instance) {
+        res.writeHead(403).end();
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true, stoppingPid: process.pid }));
-      setImmediate(shutdownCleanly);
+      shutdownCleanly();
       return;
     }
 
+    if (!reqUrl.startsWith("/") || reqUrl.startsWith("//") || req.method === "CONNECT") {
+      res.writeHead(400).end();
+      return;
+    }
+    activeRequests++;
+    res.once("close", () => {
+      activeRequests--;
+      lastActivityMs = Date.now();
+      if (shuttingDown) server.closeIdleConnections();
+    });
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("error", (err) => {
@@ -514,23 +627,43 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       res.end(JSON.stringify({ error: err.message }));
     });
 
-    req.on("end", () => {
+    req.on("end", async () => {
+      if (res.destroyed) return;
       const rawBody = Buffer.concat(chunks);
-      const curSettings = loadSettings();
+      const codeAssist = isCodeAssistRoute(reqUrl);
+      let curSettings: LiveCompactSettings;
+      let target: URL;
+      let route: OutboundRoute;
+      try {
+        curSettings = currentSettings();
+        const base = codeAssist ? curSettings.codeAssistUpstream : curSettings.geminiApiUpstream;
+        target = new URL(base + reqUrl);
+        route = await resolver.select(target, curSettings, listenPort);
+        lastRoute = describeRoute(route);
+      } catch {
+        lastRoute = "blocked: invalid proxy or upstream configuration";
+        failRequest(res, "INVALID_BRIDGE_ROUTE");
+        return;
+      }
+      if (res.destroyed || cleanupDone) return;
       let forwardBody = rawBody;
       let bodyWasRewritten = false;
       let extraRespHeaders: Record<string, string> = {};
       let usageTapContext: GenerationContext | undefined;
       let retrySummary: LocalCutOutcome["retrySummary"];
 
-      if (isGenerateModelCall(req.method, reqUrl) && rawBody.length > 0) {
+      const generation = isGenerateModelCall(req.method, reqUrl);
+      let originalJsonBytes: number | undefined;
+      if (generation && rawBody.length > 0) {
         try {
           const decodedBuf = decodeCompressedBuffer(
             rawBody,
             typeof req.headers["content-encoding"] === "string" ? req.headers["content-encoding"] : undefined
           );
           const parsed = JSON.parse(decodedBuf.toString("utf8")) as DualProtocolGeminiPayload;
-          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl);
+          // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
+          originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
+          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease);
           forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
           retrySummary = outcome.retrySummary;
           bodyWasRewritten = true;
@@ -562,44 +695,48 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         }
       }
 
-      const codeAssistPrimary = (opts.codeAssistUpstream ?? curSettings.codeAssistUpstream).replace(/\/+$/, "");
-      const codeAssistFallback = curSettings.codeAssistFallbackUpstream.replace(/\/+$/, "");
-      const geminiBase = (opts.geminiApiUpstream ?? curSettings.geminiApiUpstream).replace(/\/+$/, "");
-
-      const upstreamBases = isCodeAssistRoute(reqUrl)
-        ? codeAssistPrimary !== codeAssistFallback
-          ? [codeAssistPrimary, codeAssistFallback]
-          : [codeAssistPrimary]
-        : [geminiBase];
-
-      forwardUpstream({
-        upstreamBases,
-        attemptIdx: 0,
-        req,
-        res,
-        reqUrl,
-        forwardBody,
-        bodyWasRewritten,
-        extraRespHeaders,
-        usageTapContext,
-        retrySummary,
-      });
+      const fallback = codeAssist && curSettings.codeAssistUpstream === DEFAULT_CODE_ASSIST &&
+        route.source === "direct" ? new URL(curSettings.codeAssistFallbackUpstream + reqUrl) : undefined;
+      try {
+        forwardUpstream({
+          target, route, slot: codeAssist ? "code-assist" : "gemini", fallback,
+          req, res, forwardBody, bodyWasRewritten, generation, originalJsonBytes,
+          extraRespHeaders, usageTapContext, retrySummary,
+        });
+      } catch {
+        failRequest(res, "INVALID_BRIDGE_ROUTE");
+      }
     });
   });
 
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => resolve());
-  });
-
   try {
-    fs.writeFileSync(
-      pidFile,
-      JSON.stringify({ pid: process.pid, port, host, startedAt: new Date().toISOString() }) + "\n",
-      { encoding: "utf8", mode: 0o600 }
-    );
-  } catch {
-    // Non-fatal pid file write
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      const ready = () => {
+        server.off("error", reject);
+        resolve();
+      };
+      if (opts.scoped && opts.socketPath) server.listen(opts.socketPath, ready);
+      else server.listen(port, host, ready);
+    });
+    const address = server.address();
+    if (address && typeof address !== "string") listenPort = address.port;
+    if (port !== 0 && (!opts.scoped || opts.hosted)) {
+      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: new Date().toISOString() };
+      const pending = pidFile + "." + instance + ".tmp";
+      try {
+        fs.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+        fs.renameSync(pending, pidFile);
+      } finally {
+        fs.rmSync(pending, { force: true });
+      }
+    }
+  } catch (error) {
+    if (idleTimer) clearInterval(idleTimer);
+    if (server.listening) server.close();
+    transport.close();
+    store.close();
+    throw error;
   }
 
   const sockets = new Set<net.Socket>();
@@ -615,51 +752,51 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     process.off("SIGINT", shutdownCleanly);
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
-    keepAliveHttpAgent.destroy();
-    keepAliveHttpsAgent.destroy();
-    try {
-      if (fs.existsSync(pidFile)) {
-        const info = JSON.parse(fs.readFileSync(pidFile, "utf8")) as { pid?: number };
-        if (info.pid === process.pid) fs.unlinkSync(pidFile);
+    transport.close();
+    if (port !== 0) removeListenerRecord(pidFile, instance);
+    for (const [key, expiry] of leases) {
+      try {
+        store.releaseGatewayLease(key, expiry);
+      } catch {
+        // If storage is unavailable the existing TTL still bounds the lease.
       }
-    } catch {
-      // Ignore pid cleanup error
     }
     store.close();
   };
 
   const bridgeServer = server as SpineBridgeServer;
-  bridgeServer.closeAll = () =>
-    new Promise<void>((resolve) => {
-      if (idleTimer) clearInterval(idleTimer);
-      keepAliveHttpAgent.destroy();
-      keepAliveHttpsAgent.destroy();
-      for (const socket of sockets) socket.destroy();
-      sockets.clear();
-      if (!server.listening) {
-        releaseResources();
-        resolve();
-        return;
-      }
+  bridgeServer.instance = instance;
+  let closing: Promise<void> | undefined;
+  bridgeServer.closeAll = (graceMs = 0) => {
+    if (closing) return closing;
+    shuttingDown = true;
+    if (idleTimer) clearInterval(idleTimer);
+    // Stop accepting new work first. Keep the transport, leases and usage
+    // tap alive until the last accepted response finishes or time runs out.
+    closing = new Promise<void>(resolve => {
+      const abortRemaining = () => {
+        for (const socket of sockets) socket.destroy();
+      };
+      const timer = graceMs > 0 ? setTimeout(abortRemaining, graceMs) : undefined;
       server.close(() => {
+        clearTimeout(timer);
         releaseResources();
         resolve();
       });
+      if (!timer) abortRemaining();
     });
+    return closing;
+  };
 
-  let shuttingDown = false;
   function shutdownCleanly() {
     if (shuttingDown) return;
-    shuttingDown = true;
-    void bridgeServer.closeAll().then(() => process.exit(0));
-    setTimeout(() => {
-      releaseResources();
-      process.exit(0);
-    }, 1500).unref();
+    void bridgeServer.closeAll(BRIDGE_DRAIN_MS).then(() => process.exit(0));
   }
 
-  process.on("SIGINT", shutdownCleanly);
-  process.on("SIGTERM", shutdownCleanly);
+  if (!opts.scoped && !opts.hosted) {
+    process.on("SIGINT", shutdownCleanly);
+    process.on("SIGTERM", shutdownCleanly);
+  }
   server.once("close", releaseResources);
 
   return bridgeServer;

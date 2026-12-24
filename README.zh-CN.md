@@ -20,12 +20,15 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。
 
-在 Windows 上，从已安装的插件目录运行 `cli setup`，配置本地端点、开发环境设置和启动项。需要恢复直连时，使用同一归档目录运行 `cli teardown`。每次更改后都要重启受影响的客户端。
+这个版本由 MCP 服务管理监听进程。正常启动时，客户端可能沿用原有的模型地址。实测中曾出现监听正常而生成请求数为零的情况。要对比经过 Bridge 的请求，请彻底退出客户端，在已安装的插件目录启动新进程。
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli setup
-node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs launch cli
 ```
+
+启动桌面应用或开发环境时，把 `cli` 换成 `app` 或 `ide`。客户端参数放在 `--` 之后。临时地址只传给新进程及其子进程。各项实测的适用范围见[启动对照记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)。
+
+在目标会话中，于一轮对话前后分别运行 `/live-compact-doctor`，比较同一监听实例和工作进程的计数。`successfulGenerations` 增长说明已收到完整的成功响应。`shortenedGenerations` 增长说明成功请求的正文实际缩短。词元用量和缓存命中率另行计量。
 
 ## 压缩原理
 

@@ -20,12 +20,15 @@ To install a specific version, check out its tag and run `agy plugin install .` 
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
 
-On Windows, run `cli setup` from the installed plugin directory to configure the local endpoint, IDE setting and startup entry. Use `cli teardown` with the same archive directory to restore direct routing. Restart the affected clients after either change.
+In this revision the MCP server manages the listener. A normal launch can leave the client on its original model route. During the normal-launch tests a healthy listener received zero generation requests. For a routed comparison, fully exit the client and start a fresh process from the installed plugin directory.
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli setup
-node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs launch cli
 ```
+
+Substitute `app` or `ide` for `cli`. Pass client arguments after `--`. The temporary address applies to the new process and its descendants. See the [launch comparisons](docs/BEHAVIOR-ACCEPTANCE.md) for the scope of each result.
+
+To check one conversation, run `/live-compact-doctor` before and after a turn. Compare the same listener instance and worker. An increase in `successfulGenerations` shows a completed response. An increase in `shortenedGenerations` shows that a successful request carried fewer JSON bytes. Token estimates and cache hit rates use separate measurements.
 
 ## How compression works
 

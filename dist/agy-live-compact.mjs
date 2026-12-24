@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
 // src/index.ts
-import fs11 from "node:fs";
-import path9 from "node:path";
-import { fileURLToPath as fileURLToPath2 } from "node:url";
+import fs13 from "node:fs";
+import os5 from "node:os";
+import path13 from "node:path";
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+import { isMainThread as isMainThread2, workerData as workerData3 } from "node:worker_threads";
 
 // src/config/settings.ts
 import fs from "node:fs";
@@ -1004,23 +1006,23 @@ function spanJobRange(spans) {
   return range;
 }
 function midTurnTarget(span, cwd) {
-  let path10 = span.filePath;
-  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path10 !== "string") return "";
-  if (typeof cwd === "string" && cwd && path10.startsWith(cwd)) {
+  let path14 = span.filePath;
+  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path14 !== "string") return "";
+  if (typeof cwd === "string" && cwd && path14.startsWith(cwd)) {
     const windows = /^[a-z]:\\/i.test(cwd);
     const sep2 = windows ? "\\" : "/";
-    if ((windows || cwd.startsWith("/")) && path10[cwd.length] === sep2) {
+    if ((windows || cwd.startsWith("/")) && path14[cwd.length] === sep2) {
       const root = cwd.slice(windows ? 3 : 1);
       if (/[\x00-\x1f\x7f]/.test(cwd) || root.includes(windows ? "/" : "\\") || root.split(sep2).some((part) => !part || part === "." || part === "..")) return "";
-      path10 = path10.slice(cwd.length + 1);
+      path14 = path14.slice(cwd.length + 1);
       if (windows) {
-        if (path10.includes("/")) return "";
-        path10 = path10.replaceAll("\\", "/");
+        if (path14.includes("/")) return "";
+        path14 = path14.replaceAll("\\", "/");
       }
     }
   }
-  if (path10.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path10) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path10)) return "";
-  return path10;
+  if (path14.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path14) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path14)) return "";
+  return path14;
 }
 function midTurnEvidence(claims, ids, cwd) {
   const evidence = [];
@@ -1731,8 +1733,8 @@ function accessIdentity(info) {
   if (info.ino <= 0n) return "";
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
-function accessEntry(path10, kind) {
-  const absolute = resolve(path10);
+function accessEntry(path14, kind) {
+  const absolute = resolve(path14);
   const canonical = kind === "dir" ? realDirectory(absolute) : join(realDirectory(dirname(absolute)), basename(absolute));
   const info = lstatSync(canonical, { bigint: true });
   if (kind === "dir" ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) {
@@ -1750,8 +1752,8 @@ function lockedDirectory(entry) {
   rememberLockedEntry(lockedDirs, entry.absolute, previous);
   return true;
 }
-function shadowDirLocked(path10) {
-  return lockedDirectory(accessEntry(path10, "dir"));
+function shadowDirLocked(path14) {
+  return lockedDirectory(accessEntry(path14, "dir"));
 }
 function processAlive(pid) {
   try {
@@ -2233,17 +2235,17 @@ function verifyPosixShadowMode(mode, expected, kind) {
   }
 }
 function defaultShadowAccessRunner({
-  path: path10,
+  path: path14,
   kind,
   platform,
-  execFile = execFileSync,
+  execFile: execFile2 = execFileSync,
   env = process.env,
   allowSharedFileDisplacement = false
 } = {}) {
   if (platform !== "win32") {
     const plan = shadowAccessPlan(platform);
     const expected = kind === "dir" ? plan.dirMode : plan.fileMode;
-    const before = accessEntry(path10, kind);
+    const before = accessEntry(path14, kind);
     const displaced = () => {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -2252,7 +2254,7 @@ function defaultShadowAccessRunner({
       return err;
     };
     if ((before.mode & 0o7777n) === BigInt(expected)) {
-      const after = accessEntry(path10, kind);
+      const after = accessEntry(path14, kind);
       if (!sameAccessEntry(before, after)) throw displaced();
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -2269,7 +2271,7 @@ function defaultShadowAccessRunner({
       };
       const mode = assertBound(before);
       if ((mode & 0o7777n) !== BigInt(expected)) fchmodSync(fd, expected);
-      const after = accessEntry(path10, kind);
+      const after = accessEntry(path14, kind);
       verifyPosixShadowMode(assertBound(after), expected, kind);
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -2295,7 +2297,7 @@ function defaultShadowAccessRunner({
   if (!sid) {
     let identity = "";
     try {
-      identity = execFile(whoamiPath, ["/user", "/fo", "csv", "/nh"], {
+      identity = execFile2(whoamiPath, ["/user", "/fo", "csv", "/nh"], {
         encoding: "utf8",
         windowsHide: true,
         timeout: 1e4,
@@ -2319,8 +2321,8 @@ function defaultShadowAccessRunner({
   }
   try {
     shadowAccessPlan("win32", sid, kind);
-    const before = accessEntry(path10, kind);
-    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path10), "dir"));
+    const before = accessEntry(path14, kind);
+    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path14), "dir"));
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DSH_SHADOW_ACL_(PATH|KIND|SID)$/i.test(key)));
     Object.assign(childEnv, {
       DSH_SHADOW_ACL_PATH: before.canonical,
@@ -2329,7 +2331,7 @@ function defaultShadowAccessRunner({
     });
     let result;
     try {
-      result = execFile(
+      result = execFile2(
         powershellPath,
         // Issue #67 reported a build that rejects -EncodedCommand after whoami.
         ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_SCRIPT],
@@ -2340,7 +2342,7 @@ function defaultShadowAccessRunner({
       throw execError;
     }
     if (String(result).trim() !== "DSH_SHADOW_ACL_OK") throw new Error("spine: shadow DACL verification not confirmed");
-    const after = accessEntry(path10, kind);
+    const after = accessEntry(path14, kind);
     if (!sameAccessEntry(before, after)) {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -2361,7 +2363,7 @@ function defaultShadowAccessRunner({
   }
   return true;
 }
-function tightenShadow(path10, kind = "dir", access = {}) {
+function tightenShadow(path14, kind = "dir", access = {}) {
   const platform = access.platform ?? process.platform;
   const windows = platform === "win32" && !access.runner;
   if (windows && shadowAccessFused()) {
@@ -2377,15 +2379,15 @@ function tightenShadow(path10, kind = "dir", access = {}) {
   }));
   try {
     if (windows) {
-      if (kind === "dir" && shadowDirLocked(path10)) return;
+      if (kind === "dir" && shadowDirLocked(path14)) return;
       if (kind === "file") {
-        const parentLocked = shadowDirLocked(dirname(path10));
-        const current = accessEntry(path10, kind);
+        const parentLocked = shadowDirLocked(dirname(path14));
+        const current = accessEntry(path14, kind);
         const previous = lockedFiles.get(current.canonical);
         if (previous && sameAccessEntry(previous, current) && parentLocked) return;
       }
     }
-    if (runner({ path: path10, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
+    if (runner({ path: path14, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
       throw new Error("permission runner did not confirm success");
     }
   } catch (cause) {
@@ -2422,6 +2424,8 @@ function shadowMaxBytes(env = process.env) {
 }
 
 // src/config/settings.ts
+var DEFAULT_CODE_ASSIST = "https://daily-cloudcode-pa.googleapis.com";
+var DEFAULT_GEMINI = "https://generativelanguage.googleapis.com";
 function nonEmptyString(val) {
   if (typeof val !== "string") return void 0;
   const t = val.trim();
@@ -2483,7 +2487,7 @@ function ensureSecureSpineDir(dirPath) {
     return false;
   }
 }
-function loadSettings(env = process.env) {
+function loadSettings(env = process.env, strict = false) {
   const shadowDir = resolveSpineHome(env);
   const settingsFile = path.join(shadowDir, "settings.json");
   let fileCfg = {};
@@ -2491,11 +2495,12 @@ function loadSettings(env = process.env) {
     try {
       if (!fs.lstatSync(settingsFile).isSymbolicLink()) {
         const parsed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-        if (parsed && typeof parsed === "object") {
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           fileCfg = parsed;
-        }
-      }
+        } else if (strict) throw Error("Invalid settings");
+      } else if (strict) throw Error("Invalid settings path");
     } catch {
+      if (strict) throw Error("Cannot read Bridge settings");
       fileCfg = {};
     }
   }
@@ -2537,8 +2542,31 @@ function loadSettings(env = process.env) {
   const chunkMaxTokens = Math.max(1, Math.floor(upstreamSpine.chunkMax));
   const chunkMinTokens = Math.min(Math.max(0, Math.floor(upstreamSpine.chunkMin)), chunkMaxTokens);
   const pointerTokens = upstreamSpine.pointerTokens > 0 ? Math.floor(upstreamSpine.pointerTokens) : chunkMaxTokens;
-  const codeAssistUpstream = (nonEmptyString(fileCfg.codeAssistUpstream) || nonEmptyString(env.SPINE_CODE_ASSIST_UPSTREAM) || "https://daily-cloudcode-pa.googleapis.com").replace(/\/+$/, "");
-  const geminiApiUpstream = (nonEmptyString(fileCfg.geminiApiUpstream) || nonEmptyString(env.SPINE_UPSTREAM_BASE_URL) || "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
+  const backupFile = path.join(shadowDir, "bridge-setup-backup.json");
+  let inheritedUpstream;
+  let installedPort;
+  if (fs.existsSync(backupFile)) {
+    try {
+      const backup = JSON.parse(fs.readFileSync(backupFile, "utf8"));
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(backup.bridgeUrl) || !Array.isArray(backup.ideBackups)) {
+        throw Error("Invalid routing backup");
+      }
+      installedPort = Number(new URL(backup.bridgeUrl).port || 80);
+      inheritedUpstream = nonEmptyString(backup.inheritedUpstream);
+      if (!backup.generated && !inheritedUpstream) {
+        const original = nonEmptyString(backup.prevWinUserCloudCodeUrl) ?? DEFAULT_CODE_ASSIST;
+        for (const item of backup.ideBackups) {
+          const ide = nonEmptyString(item.prevJetskiUrl);
+          if (ide && ide !== original) throw Error("Legacy clients had different upstreams");
+        }
+        inheritedUpstream = original;
+      }
+    } catch {
+      if (strict) throw Error("Cannot read saved Bridge routing");
+    }
+  }
+  const codeAssistUpstream = (nonEmptyString(fileCfg.codeAssistUpstream) || nonEmptyString(env.SPINE_CODE_ASSIST_UPSTREAM) || inheritedUpstream || DEFAULT_CODE_ASSIST).replace(/\/+$/, "");
+  const geminiApiUpstream = (nonEmptyString(fileCfg.geminiApiUpstream) || nonEmptyString(env.SPINE_UPSTREAM_BASE_URL) || DEFAULT_GEMINI).replace(/\/+$/, "");
   const route = routeSettings({ ...fileCfg, engineMode: fileCfg.engineMode ?? fileCfg.engine }, env);
   const { engine, source } = resolveEngine({
     engineMode: route.engineMode,
@@ -2547,7 +2575,17 @@ function loadSettings(env = process.env) {
     env
   });
   const cardUsage = typeof fileCfg.cardUsage === "boolean" ? fileCfg.cardUsage : parseBoolEnv(env.SPINE_CARD_USAGE) ?? false;
-  const autoStartBridge = typeof fileCfg.autoStartBridge === "boolean" ? fileCfg.autoStartBridge : parseBoolEnv(env.SPINE_AUTO_BRIDGE) ?? true;
+  if (strict) {
+    for (const name of ["upstreamProxy", "codeAssistUpstream", "geminiApiUpstream"]) {
+      if (fileCfg[name] !== void 0 && !nonEmptyString(fileCfg[name])) throw Error("Invalid setting: " + name);
+    }
+    if (fileCfg.noProxy !== void 0 && typeof fileCfg.noProxy !== "string" && !(Array.isArray(fileCfg.noProxy) && fileCfg.noProxy.every((item) => typeof item === "string"))) {
+      throw Error("Invalid noProxy setting");
+    }
+  }
+  const upstreamProxy = nonEmptyString(fileCfg.upstreamProxy) ?? nonEmptyString(env.SPINE_UPSTREAM_PROXY) ?? "auto";
+  const noProxy = Array.isArray(fileCfg.noProxy) ? fileCfg.noProxy.filter((item) => typeof item === "string").join(",") : nonEmptyString(fileCfg.noProxy) ?? "";
+  const proxyRefreshIntervalMs = typeof fileCfg.proxyRefreshIntervalMs === "number" ? Math.max(250, Math.min(6e4, Math.floor(fileCfg.proxyRefreshIntervalMs))) : 2e3;
   const cooldownMs = typeof fileCfg.cooldownMs === "number" && fileCfg.cooldownMs >= 0 ? Math.floor(fileCfg.cooldownMs) : resolveCooldownMs(env);
   const stopCutCeiling = explicitFileBigGate !== void 0 ? Math.max(1, Math.floor(upstreamSpine.bigGate)) : parseIntEnv(env.SPINE_BIG_GATE, 1) ?? parseIntEnv(env.SPINE_STOP_CEILING, 1) ?? upstreamSpine.bigGate ?? DEFAULTS.bigGate;
   return {
@@ -2579,11 +2617,13 @@ function loadSettings(env = process.env) {
     retainTokens: engineSettings.retainTokens ?? ENGINE_DEFAULTS.retainTokens,
     shadowDir,
     shadowMaxBytes: shadowMaxBytes2,
-    gatewayPort: (typeof fileCfg.gatewayPort === "number" && fileCfg.gatewayPort >= 1024 ? Math.floor(fileCfg.gatewayPort) : void 0) ?? parseIntEnv(env.SPINE_GATEWAY_PORT, 1024) ?? 18765,
+    gatewayPort: (env.SPINE_SCOPED_BRIDGE ? parseIntEnv(env.SPINE_GATEWAY_PORT, 1) : void 0) ?? (typeof fileCfg.gatewayPort === "number" && fileCfg.gatewayPort >= 1024 ? Math.floor(fileCfg.gatewayPort) : void 0) ?? parseIntEnv(env.SPINE_GATEWAY_PORT, 1024) ?? installedPort ?? 18765,
     codeAssistUpstream,
     codeAssistFallbackUpstream: "https://cloudcode-pa.googleapis.com",
     geminiApiUpstream,
-    autoStartBridge,
+    upstreamProxy,
+    noProxy,
+    proxyRefreshIntervalMs,
     activeModel: nonEmptyString(fileCfg.activeModel) || nonEmptyString(env.SPINE_MODEL) || "gemini-2.5-pro",
     contextWindow: (typeof fileCfg.contextWindow === "number" && fileCfg.contextWindow >= 1e3 ? Math.floor(fileCfg.contextWindow) : void 0) ?? parseIntEnv(env.SPINE_CONTEXT_WINDOW, 1e3) ?? 0
   };
@@ -2594,11 +2634,9 @@ function saveModeSetting(mode, env = process.env) {
   const settingsFile = path.join(shadowDir, "settings.json");
   let current = {};
   if (fs.existsSync(settingsFile)) {
-    try {
-      current = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-    } catch {
-      current = {};
-    }
+    if (fs.lstatSync(settingsFile).isSymbolicLink()) throw Error("Unsafe settings path");
+    current = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
+    if (!current || typeof current !== "object" || Array.isArray(current)) throw Error("Invalid settings file");
   }
   current.mode = mode;
   delete current.localCut;
@@ -4137,11 +4175,11 @@ var PolicyController = class {
             gross += protectedNodes[peel].tokens;
             peel++;
           }
-          const net = Math.max(0, gross - this.est.expectedSummaryOut(gross));
-          if (net > 0) {
+          const net6 = Math.max(0, gross - this.est.expectedSummaryOut(gross));
+          if (net6 > 0) {
             emergencyPool = pool;
             emergencyTailStart = protectedNodes[peel]?.id;
-            emergencyNet = net;
+            emergencyNet = net6;
           }
         }
         if (inv.summaryCount >= 2 && netFold >= neededRelief && netFold > Math.max(emergencyNet, netDoneAndOlder)) {
@@ -4186,9 +4224,9 @@ var PolicyController = class {
     }
     if (mode === "none" && cliffEligible && cliff !== void 0) {
       const cliffDeltaPerTurn = latestTokens * (cliffMult - 1);
-      const tryCliff = (net, cost) => {
-        if (net <= 0) return false;
-        const subCliffSaved = Math.max(0, Math.min(net, cliff - (latestTokens - net)));
+      const tryCliff = (net6, cost) => {
+        if (net6 <= 0) return false;
+        const subCliffSaved = Math.max(0, Math.min(net6, cliff - (latestTokens - net6)));
         return subCliffSaved > 0 && subCliffSaved / Math.max(1, gMean) * cliffDeltaPerTurn >= cost;
       };
       if (tryCliff(netDone, lambda * cFixDone)) {
@@ -4358,22 +4396,22 @@ function inputOf(call) {
 function stepFiles(message) {
   const paths = /* @__PURE__ */ new Set();
   const root = shadowDirectory2().replace(/\\+/g, "/").toLowerCase();
-  const isVault = (path10) => path10.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path10);
+  const isVault = (path14) => path14.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path14);
   const add2 = (value) => {
     if (typeof value !== "string" || !value || value.length > 4096) return;
-    const path10 = value.replace(/\\+/g, "/");
-    if (!isVault(path10)) paths.add(path10);
+    const path14 = value.replace(/\\+/g, "/");
+    if (!isVault(path14)) paths.add(path14);
   };
   const vaultRoot = new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
   const scan = (raw, shell = false) => {
     const normalized = raw.replace(/\\+/g, "/").replace(vaultRoot, "spine-shadow");
     const rest = !shell ? normalized : normalized.replace(/"([^"\r\n]+)"|'([^'\r\n]+)'/g, (whole, double, single) => {
-      const path10 = double ?? single;
-      if (!/\.[^./\s]+$/.test(path10)) return whole;
-      add2(path10);
+      const path14 = double ?? single;
+      if (!/\.[^./\s]+$/.test(path14)) return whole;
+      add2(path14);
       return " ";
     });
-    for (const path10 of rest.match(FILE_REF_RE) ?? []) add2(path10);
+    for (const path14 of rest.match(FILE_REF_RE) ?? []) add2(path14);
   };
   for (const call of calls(message)) {
     if (call.name === "live_compact_context") continue;
@@ -4382,8 +4420,8 @@ function stepFiles(message) {
       scan(typeof call.arguments === "string" ? call.arguments : JSON.stringify(input ?? {}));
       continue;
     }
-    const { path: path10, file_path, filePath, command, ...other } = input;
-    for (const direct of [path10, file_path, filePath]) add2(direct);
+    const { path: path14, file_path, filePath, command, ...other } = input;
+    for (const direct of [path14, file_path, filePath]) add2(direct);
     if (typeof command === "string") scan(command, true);
     else if (command != null) scan(JSON.stringify(command));
     if (Object.keys(other).length) scan(JSON.stringify(other));
@@ -4668,12 +4706,12 @@ var PenroSessionController = class {
       }
     }
     this.steps++;
-    for (const path10 of stepFiles(event.data.message)) {
-      const previous = this.lastRead.get(path10);
+    for (const path14 of stepFiles(event.data.message)) {
+      const previous = this.lastRead.get(path14);
       if (previous !== void 0) this.policy.onReuseObserved(this.steps - previous, false);
-      this.lastRead.delete(path10);
+      this.lastRead.delete(path14);
       if (this.lastRead.size >= 1024) this.lastRead.delete(this.lastRead.keys().next().value);
-      this.lastRead.set(path10, this.steps);
+      this.lastRead.set(path14, this.steps);
     }
     this.expireOffloads();
   }
@@ -5435,10 +5473,10 @@ function canonicalToolName(name) {
 function canonicalToolArgs(args) {
   if (!args) return {};
   const out = { ...args };
-  const path10 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
+  const path14 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
   const command = args.command ?? args.CommandLine ?? args.cmd;
-  if (out.file_path === void 0 && path10 !== void 0) out.file_path = path10;
-  if (out.path === void 0 && path10 !== void 0) out.path = path10;
+  if (out.file_path === void 0 && path14 !== void 0) out.file_path = path14;
+  if (out.path === void 0 && path14 !== void 0) out.path = path14;
   if (out.command === void 0 && command !== void 0) out.command = command;
   return out;
 }
@@ -7534,9 +7572,9 @@ function touchesVault(args) {
   const input = JSON.stringify(args ?? {}).replaceAll("\\\\", "/").toLowerCase();
   if (input.includes(root.replaceAll("\\", "/").toLowerCase()) || /compaction-spine[\\/]shadow|spine-shadow/.test(input))
     return true;
-  for (const path10 of [args?.path, args?.file_path, args?.file, args?.directory]) {
-    if (typeof path10 !== "string") continue;
-    let full = resolve2(path10);
+  for (const path14 of [args?.path, args?.file_path, args?.file, args?.directory]) {
+    if (typeof path14 !== "string") continue;
+    let full = resolve2(path14);
     try {
       full = realpathSync3(full);
     } catch {
@@ -8768,8 +8806,8 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, shadowD
     }
     const body = reply.response ?? {};
     const raw = JSON.stringify(body);
-    const failure = isToolFailure(formatGeminiToolResponseText(body), Boolean(body.error || body.isError));
-    if (failure || receiptCallId && receiptCallId !== reply.id || !plans.every((plan) => raw.includes(plan.target))) {
+    const failure2 = isToolFailure(formatGeminiToolResponseText(body), Boolean(body.error || body.isError));
+    if (failure2 || receiptCallId && receiptCallId !== reply.id || !plans.every((plan) => raw.includes(plan.target))) {
       store.markStageFoldBound(pending.foldId);
       continue;
     }
@@ -8991,7 +9029,7 @@ function readSettingsForPlanner(settings) {
     {}
   );
 }
-function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now()) {
+function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now(), onGatewayLease) {
   const env = extractProtocolEnvelope(payload, urlPath);
   const origContents = env.contents;
   const activeModel = env.activeModel || settings.activeModel;
@@ -9044,6 +9082,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     };
   }
   const sess = store.touchGatewayLease(conversationKey, 6e5, settings.mode);
+  onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
   const penro = hydratePenroRuntime(
     settings,
     activeModel,
@@ -9710,7 +9749,7 @@ async function tryOpenNodeSqlite(dbPath) {
       db.close();
       const code = error.errcode;
       if (code !== 5 && code !== 6 || Date.now() >= deadline) throw error;
-      await new Promise((resolve3) => setTimeout(resolve3, 30));
+      await new Promise((resolve4) => setTimeout(resolve4, 30));
     }
   }
 }
@@ -9850,7 +9889,7 @@ function isValidForkRefId(refId) {
 }
 function createForkCanonicalResolver(store) {
   const cache = /* @__PURE__ */ new Map();
-  const resolve3 = (rawId) => {
+  const resolve4 = (rawId) => {
     if (!isValidForkSessionId(rawId)) return void 0;
     if (cache.has(rawId)) return cache.get(rawId);
     const resolved = store.resolveCanonicalSessionId(rawId);
@@ -9858,7 +9897,7 @@ function createForkCanonicalResolver(store) {
     cache.set(rawId, result);
     return result;
   };
-  return { resolve: resolve3, isSelfCanonical: (id) => resolve3(id) === id };
+  return { resolve: resolve4, isSelfCanonical: (id) => resolve4(id) === id };
 }
 function normalizeForkLineage(childId, value) {
   if (!childId || !value || typeof value !== "object" || Array.isArray(value)) return void 0;
@@ -9914,7 +9953,7 @@ function sameForkLineage(a, b) {
   const keys = (l) => l.grants.map((g) => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}`).sort();
   return JSON.stringify([a.parentId, a.boundary, keys(a)]) === JSON.stringify([b.parentId, b.boundary, keys(b)]);
 }
-function validateForkLineageAuthorization(childId, lineage, lookup, isSelfCanonical) {
+function validateForkLineageAuthorization(childId, lineage, lookup2, isSelfCanonical) {
   if (!isSelfCanonical(childId) || lineage.parentId === childId || !isSelfCanonical(lineage.parentId)) return false;
   const visited = /* @__PURE__ */ new Set([childId]);
   const ancestors = /* @__PURE__ */ new Set();
@@ -9923,11 +9962,11 @@ function validateForkLineageAuthorization(childId, lineage, lookup, isSelfCanoni
     if (visited.has(cursor) || !isSelfCanonical(cursor)) return false;
     visited.add(cursor);
     ancestors.add(cursor);
-    const link = lookup(cursor);
+    const link = lookup2(cursor);
     if (!link) break;
     cursor = link.parentId;
   }
-  const directParentLineage = lookup(lineage.parentId);
+  const directParentLineage = lookup2(lineage.parentId);
   let parentGrantsByRef;
   for (const grant of lineage.grants) {
     if (!ancestors.has(grant.ownerId)) return false;
@@ -10393,9 +10432,9 @@ var SqliteSpineStore = class {
       const canonicalizer = createForkCanonicalResolver(this);
       const canonicalChild = canonicalizer.resolve(childId);
       if (!canonicalChild) return void 0;
-      const lookup = this.forkLineageLookup();
-      const lineage = lookup(canonicalChild);
-      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      const lookup2 = this.forkLineageLookup();
+      const lineage = lookup2(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup2, canonicalizer.isSelfCanonical)) return void 0;
       if (!lineage) return void 0;
       return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map((g) => ({ ...g })) };
     } catch {
@@ -10418,8 +10457,8 @@ var SqliteSpineStore = class {
           });
           return Boolean(existing && sameForkLineage(existing, normalized));
         }
-        const lookup = this.forkLineageLookup();
-        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        const lookup2 = this.forkLineageLookup();
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup2, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
           if (!verifiedForkGrantBlob(this, grant)) return false;
         }
@@ -10444,9 +10483,9 @@ var SqliteSpineStore = class {
       const canonicalizer = createForkCanonicalResolver(this);
       const canonicalChild = canonicalizer.resolve(childId);
       if (!canonicalChild) return void 0;
-      const lookup = this.forkLineageLookup();
-      const lineage = lookup(canonicalChild);
-      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      const lookup2 = this.forkLineageLookup();
+      const lineage = lookup2(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup2, canonicalizer.isSelfCanonical)) return void 0;
       if (!lineage) return void 0;
       const grant = lineage.grants.find((g) => g.refId === refId);
       if (!grant) return void 0;
@@ -11047,6 +11086,9 @@ var SqliteSpineStore = class {
     this.upsertSessionState(s);
     return s;
   }
+  releaseGatewayLease(conversationId, expectedUntil) {
+    this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?").run(conversationId, BigInt(expectedUntil));
+  }
   /**
    * Exact `#114` atomic shadow capacity admission & rotation (`test/penro-hybrid.mjs` lines 1328–1432):
    * - Accounts for both body and metadata bytes (`total_bytes`).
@@ -11348,9 +11390,9 @@ var FileSpineStore = class {
       const canonicalChild = canonicalizer.resolve(childId);
       if (!canonicalChild) return void 0;
       const state = this.readState();
-      const lookup = this.forkLineageLookupFromState(state.forkLineages);
-      const lineage = lookup(canonicalChild);
-      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      const lookup2 = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup2(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup2, canonicalizer.isSelfCanonical)) return void 0;
       if (!lineage) return void 0;
       return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map((g) => ({ ...g })) };
     } catch {
@@ -11377,8 +11419,8 @@ var FileSpineStore = class {
           const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
           return Boolean(existing && sameForkLineage(existing, normalized));
         }
-        const lookup = this.forkLineageLookupFromState(state.forkLineages);
-        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        const lookup2 = this.forkLineageLookupFromState(state.forkLineages);
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup2, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
           if (!verifiedForkGrantBlob(this, grant)) return false;
         }
@@ -11397,9 +11439,9 @@ var FileSpineStore = class {
       const canonicalChild = canonicalizer.resolve(childId);
       if (!canonicalChild) return void 0;
       const state = this.readState();
-      const lookup = this.forkLineageLookupFromState(state.forkLineages);
-      const lineage = lookup(canonicalChild);
-      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      const lookup2 = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup2(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup2, canonicalizer.isSelfCanonical)) return void 0;
       if (!lineage) return void 0;
       const grant = lineage.grants.find((g) => g.refId === refId);
       if (!grant) return void 0;
@@ -11758,6 +11800,15 @@ var FileSpineStore = class {
     this.upsertSessionState(s);
     return s;
   }
+  releaseGatewayLease(conversationId, expectedUntil) {
+    this.withFileLock(() => {
+      const state = this.readState();
+      const session = state.sessions[conversationId];
+      if (session?.gatewayActiveUntil !== expectedUntil) return;
+      session.gatewayActiveUntil = 0;
+      this.writeState(state);
+    });
+  }
   evictToBudget(targetBytes, protectedConversationId) {
     return this.withFileLock(() => this.evictToBudgetLocked(targetBytes, protectedConversationId));
   }
@@ -11896,461 +11947,592 @@ function createSqliteSpineStoreWithDriver(shadowDir, dbPath, db, hasFts5, maxByt
 }
 
 // src/surfaces/bridge-manager.ts
-import { spawn, spawnSync } from "node:child_process";
-import fs5 from "node:fs";
+import { spawnSync } from "node:child_process";
+import { randomUUID as randomUUID3 } from "node:crypto";
+import fs7 from "node:fs";
 import http from "node:http";
-import os2 from "node:os";
+import os3 from "node:os";
+import path7 from "node:path";
+
+// src/bridge/lifecycle.ts
+import { createHash as createHash4 } from "node:crypto";
+import fs5 from "node:fs";
 import path4 from "node:path";
 import { fileURLToPath } from "node:url";
-function probeBridgeHealth(port, timeoutMs = 450) {
-  return new Promise((resolve3) => {
-    const req = http.get(`http://127.0.0.1:${port}/healthz`, { timeout: timeoutMs }, (res) => {
-      const chunks = [];
-      res.on("data", (c) => chunks.push(c));
-      res.on("end", () => {
-        if (res.statusCode !== 200) {
-          resolve3({ alive: false, port });
-          return;
-        }
-        try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          resolve3({
-            alive: Boolean(parsed.ok),
-            port,
-            pid: typeof parsed.pid === "number" ? parsed.pid : void 0,
-            version: typeof parsed.version === "string" ? parsed.version : void 0,
-            mode: typeof parsed.mode === "string" ? parsed.mode : void 0,
-            codeAssistUpstream: typeof parsed.codeAssistUpstream === "string" ? parsed.codeAssistUpstream : void 0
-          });
-        } catch {
-          resolve3({ alive: true, port });
-        }
-      });
-    });
-    req.on("error", () => resolve3({ alive: false, port }));
-    req.on("timeout", () => {
-      req.destroy();
-      resolve3({ alive: false, port });
-    });
-  });
+var BRIDGE_DRAIN_MS = 1e4;
+function clientScope() {
+  const marker = /^([1-9]\d*):([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(process.env.SPINE_SCOPED_BRIDGE ?? "");
+  const port = Number(process.env.SPINE_GATEWAY_PORT);
+  if (!marker || !Number.isInteger(port) || port < 1 || port > 65535) return;
+  if (process.env.CLOUD_CODE_URL !== "http://127.0.0.1:" + port) return;
+  return { pid: Number(marker[1]), instance: marker[2], port };
+}
+function listenerRecord(dir, clientPort) {
+  return path4.join(dir, clientPort ? `bridge-client-${clientPort}.pid` : "bridge.pid");
+}
+function removeListenerRecord(file, instance) {
+  try {
+    const info = JSON.parse(fs5.readFileSync(file, "utf8"));
+    if (info.pid === process.pid && info.instance === instance) fs5.unlinkSync(file);
+  } catch {
+  }
 }
 function resolveInstalledBundlePath() {
-  const selfPath = fileURLToPath(import.meta.url);
-  if (selfPath.endsWith(".mjs") || selfPath.endsWith(".js")) {
-    return selfPath;
-  }
-  return path4.resolve(path4.dirname(selfPath), "..", "..", "dist", "agy-live-compact.mjs");
+  const self = fileURLToPath(import.meta.url);
+  if (self.endsWith(".mjs") || self.endsWith(".js")) return self;
+  return path4.resolve(path4.dirname(self), "..", "..", "dist", "agy-live-compact.mjs");
 }
-async function ensureBridgeDaemonRunning(settings, persistent = true) {
-  const existing = await probeBridgeHealth(settings.gatewayPort, 300);
-  if (existing.alive) return existing;
-  const bundlePath = resolveInstalledBundlePath();
-  if (!fs5.existsSync(bundlePath)) {
-    return { alive: false, port: settings.gatewayPort };
+function bridgeBundleDigest() {
+  try {
+    return createHash4("sha256").update(fs5.readFileSync(resolveInstalledBundlePath())).digest("hex");
+  } catch {
+    return void 0;
+  }
+}
+function processExists(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+async function withProfileLock(dir, work) {
+  if (!ensureSecureSpineDir(dir)) throw Error("Bridge configuration directory unavailable");
+  const lock = path4.join(dir, "bridge-wiring.lock");
+  const owner = String(process.pid);
+  try {
+    fs5.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const previous = Number(fs5.readFileSync(lock, "utf8"));
+    if (!Number.isSafeInteger(previous) || previous < 1) throw Error("Invalid Bridge lock");
+    if (processExists(previous)) throw Error("Another Bridge restoration is running");
+    if (fs5.readFileSync(lock, "utf8") !== String(previous)) throw Error("Bridge lock changed");
+    fs5.unlinkSync(lock);
+    fs5.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
   }
   try {
-    const args = [
-      "--no-warnings",
-      bundlePath,
-      "gateway",
-      "--port",
-      String(settings.gatewayPort)
-    ];
-    if (!persistent) {
-      args.push("--idle-exit-minutes", "180");
-    }
-    const child = spawn(process.execPath, args, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: { ...process.env }
-    });
-    child.unref();
-  } catch {
-    return { alive: false, port: settings.gatewayPort };
+    return await work();
+  } finally {
+    if (fs5.existsSync(lock) && fs5.readFileSync(lock, "utf8") === owner) fs5.unlinkSync(lock);
   }
-  for (let i = 0; i < 8; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    const check = await probeBridgeHealth(settings.gatewayPort, 250);
-    if (check.alive) return check;
-  }
-  return probeBridgeHealth(settings.gatewayPort, 400);
 }
-async function stopBridgeDaemon(port, shadowDir) {
-  const status = await probeBridgeHealth(port, 350);
-  if (status.alive) {
-    await new Promise((resolve3) => {
-      const req = http.request(
-        `http://127.0.0.1:${port}/__shutdown`,
-        { method: "POST", timeout: 800 },
-        (res) => {
-          res.resume();
-          resolve3();
+
+// src/bridge/ide-settings.ts
+import fs6 from "node:fs";
+import os2 from "node:os";
+import path5 from "node:path";
+function ideSettingsPaths() {
+  const home = os2.homedir();
+  const root = process.platform === "win32" ? process.env.APPDATA || path5.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path5.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path5.join(home, ".config");
+  return ["Antigravity IDE", "Antigravity", path5.join("Google", "Antigravity")].map((name) => path5.join(root, name, "User", "settings.json"));
+}
+var endpointKey = "jetski.cloudCodeUrl";
+function parseIdeSettings(text) {
+  const stripped = text.replace(/^\uFEFF/, " ").replace(
+    /"(?:[^"\\]|\\.)*"|\/\/[^\n\r]*|\/\*[\s\S]*?\*\//g,
+    (token) => token.startsWith('"') ? token : " ".repeat(token.length)
+  );
+  const clean2 = stripped.replace(/"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])/g, (token) => token === "," ? " " : token);
+  const settings = JSON.parse(clean2);
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw Error("Invalid IDE settings");
+  const endpoint = settings[endpointKey];
+  if (endpoint !== void 0 && typeof endpoint !== "string") throw Error("Invalid IDE endpoint");
+  function changeEndpoint(value) {
+    const tokens = [...stripped.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\],:]/g)];
+    let depth = 0;
+    let at = -1;
+    for (const [i, token] of tokens.entries()) {
+      if (token[0] === "{" || token[0] === "[") depth++;
+      if (token[0] === "}" || token[0] === "]") depth--;
+      if (depth === 1 && token[0].startsWith('"') && tokens[i + 1]?.[0] === ":" && JSON.parse(token[0]) === endpointKey) {
+        if (at >= 0) throw Error("Duplicate IDE endpoint");
+        at = i;
+      }
+    }
+    if (at < 0) {
+      if (value === null) return text;
+      const index = clean2.indexOf("{") + 1;
+      const eol = text.includes("\r\n") ? "\r\n" : "\n";
+      const prop = JSON.stringify(endpointKey) + ": " + JSON.stringify(value);
+      return text.slice(0, index) + eol + "  " + prop + (Object.keys(settings).length ? "," : "") + text.slice(index);
+    }
+    const key = tokens[at];
+    const field = tokens[at + 2];
+    const end = field.index + field[0].length;
+    if (value !== null) return text.slice(0, field.index) + JSON.stringify(value) + text.slice(end);
+    const next = tokens[at + 3];
+    if (next[0] === ",") return text.slice(0, key.index) + text.slice(end, next.index) + text.slice(next.index + 1);
+    const prev = tokens[at - 1];
+    const prefix = prev[0] === "," ? text.slice(0, prev.index) + text.slice(prev.index + 1, key.index) : text.slice(0, key.index);
+    return prefix + text.slice(end);
+  }
+  return { settings, endpoint, changeEndpoint };
+}
+function readIdeProxy() {
+  const proxies = /* @__PURE__ */ new Map();
+  for (const file of ideSettingsPaths()) {
+    if (!fs6.existsSync(file)) continue;
+    const { settings } = parseIdeSettings(fs6.readFileSync(file, "utf8"));
+    const address = settings["http.proxy"];
+    if (typeof address !== "string" || !address.trim()) continue;
+    const rules = settings["http.noProxy"];
+    const bypass = Array.isArray(rules) ? rules.join(",") : typeof rules === "string" ? rules : "";
+    proxies.set(JSON.stringify([address, bypass]), { address: address.trim(), bypass });
+  }
+  if (proxies.size !== 1) throw Error("IDE proxy missing or ambiguous");
+  return [...proxies.values()][0];
+}
+
+// src/bridge/proxy.ts
+import { execFile } from "node:child_process";
+import net from "node:net";
+import path6 from "node:path";
+import { promisify } from "node:util";
+function hostname(url) {
+  return url.hostname.replace(/^\[|\]$/g, "");
+}
+function upstreamBase(value) {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash || url.search || url.port === "0") {
+    throw Error("Expected an HTTP(S) upstream base without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+function safeOrigin(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "http:" || url.protocol === "https:") return url.origin;
+  } catch {
+  }
+  return "(invalid endpoint)";
+}
+function portOf(url) {
+  return Number(url.port || (url.protocol === "https:" ? 443 : url.protocol === "http:" ? 80 : 1080));
+}
+function isLocalHost2(host) {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  return name === "localhost" || name.endsWith(".localhost") || name === "::1" || name === "::" || name === "0.0.0.0" || net.isIPv4(name) && name.startsWith("127.") || /^::ffff:7f[0-9a-f]{2}:/.test(name);
+}
+function matchesSubnet(host, pattern) {
+  const [address, bits] = pattern.split("/");
+  const family = net.isIP(host);
+  if (!address || !bits || !family || net.isIP(address) !== family || !/^\d+$/.test(bits)) return false;
+  if (Number(bits) > (family === 4 ? 32 : 128)) return false;
+  const type = family === 4 ? "ipv4" : "ipv6";
+  const block = new net.BlockList();
+  block.addSubnet(address, Number(bits), type);
+  return block.check(host, type);
+}
+function bypassesProxy(target, list, windows = false) {
+  const host = hostname(target).toLowerCase().replace(/\.$/, "");
+  for (const token of list.toLowerCase().split(/[,;\s]+/)) {
+    if (!token) continue;
+    if (token === "*") return true;
+    if (token === "<local>" && !host.includes(".") && !net.isIP(host)) return true;
+    const endpoint = net.isIP(token) ? null : /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(token);
+    if (endpoint && Number(endpoint[2]) !== portOf(target)) continue;
+    const pattern = (endpoint?.[1] ?? token).replace(/^\[|\]$/g, "").replace(/\.$/, "");
+    if (host === pattern) return true;
+    if (pattern.includes("/") && matchesSubnet(host, pattern)) return true;
+    if (pattern.includes("*") || pattern.includes("?")) {
+      const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+      if (new RegExp("^" + escaped + "$").test(host)) return true;
+    } else if (!windows && !net.isIP(host)) {
+      const suffix = pattern.replace(/^\./, "");
+      if (host === suffix || host.endsWith("." + suffix)) return true;
+    }
+  }
+  return false;
+}
+function parseProxy(raw) {
+  if (!raw.includes("://") && !/^(?:\[[^\]]+\]|[^/:@\s]+):\d+$/.test(raw)) {
+    throw Error("Expected a proxy URL or host:port");
+  }
+  const url = new URL(raw.includes("://") ? raw : "http://" + raw);
+  if (!["http:", "https:", "socks5:", "socks5h:"].includes(url.protocol) || !url.hostname || !portOf(url) || url.pathname && url.pathname !== "/" || url.search || url.hash) {
+    throw Error("Unsupported proxy URL");
+  }
+  if (url.protocol.startsWith("socks") && /[^\x21-\x7e]/.test(url.hostname)) throw Error("Invalid SOCKS address");
+  if (url.username || url.password) {
+    const user = decodeURIComponent(url.username);
+    const secret = decodeURIComponent(url.password);
+    if (!user || user.includes(":") || url.protocol.startsWith("socks") && (!secret || Buffer.byteLength(secret) > 255 || Buffer.byteLength(user) > 255)) {
+      throw Error("Invalid proxy authentication settings");
+    }
+  }
+  return url;
+}
+function selectWindowsProxy(config, target) {
+  if (config.pac) throw Error("PAC requires an explicit proxy selection");
+  if (!config.enabled) return { source: "direct" };
+  if (bypassesProxy(target, config.bypass ?? "", true)) return { source: "bypass" };
+  const server = config.server?.trim();
+  if (!server) throw Error("Windows proxy enabled without a server");
+  if (!/^\w+\s*=/.test(server)) return { source: "windows", proxy: parseProxy(server) };
+  const entries = /* @__PURE__ */ new Map();
+  for (const item of server.split(";")) {
+    if (!item.trim()) continue;
+    const [name, ...value2] = item.split("=");
+    entries.set(name.trim().toLowerCase(), value2.join("=").trim());
+  }
+  const value = entries.get(target.protocol.slice(0, -1));
+  if (value !== void 0) {
+    if (!value) throw Error("Empty Windows proxy");
+    return { source: "windows", proxy: parseProxy(value) };
+  }
+  if (entries.has("socks")) {
+    const socks = entries.get("socks");
+    if (!/^socks5h?:\/\//i.test(socks)) throw Error("Specify the SOCKS version explicitly");
+    return { source: "windows", proxy: parseProxy(socks) };
+  }
+  if (!entries.has("http") && !entries.has("https")) throw Error("Invalid Windows proxy");
+  return { source: "direct" };
+}
+var run = promisify(execFile);
+async function readWindowsProxy() {
+  const registry = path6.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+  const { stdout } = await run(registry, [
+    "query",
+    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
+  ], { windowsHide: true, timeout: 2500, maxBuffer: 256 * 1024 });
+  const fields = /* @__PURE__ */ new Map();
+  for (const line of stdout.split(/\r?\n/)) {
+    const entry = /^\s*(ProxyEnable|ProxyServer|ProxyOverride|AutoConfigURL)\s+REG_\w+\s+(.+)$/i.exec(line);
+    if (entry) fields.set(entry[1].toLowerCase(), entry[2].trim());
+  }
+  return {
+    enabled: Number(fields.get("proxyenable") ?? 0) !== 0,
+    server: fields.get("proxyserver"),
+    bypass: fields.get("proxyoverride"),
+    pac: Boolean(fields.get("autoconfigurl"))
+  };
+}
+var ProxyResolver = class {
+  constructor(readSystem = process.platform === "win32" ? readWindowsProxy : void 0) {
+    this.readSystem = readSystem;
+  }
+  snapshot;
+  refreshedAt = 0;
+  async select(target, settings, listenPort) {
+    const host = hostname(target);
+    if (isLocalHost2(host)) {
+      if (portOf(target) === listenPort) throw Error("Upstream points back to the Bridge");
+      return { source: "bypass" };
+    }
+    const configured = settings.upstreamProxy;
+    if (configured === "direct") return { source: "direct" };
+    const env = process.env;
+    if (bypassesProxy(target, settings.noProxy) || bypassesProxy(target, env.no_proxy ?? env.NO_PROXY ?? "")) return { source: "bypass" };
+    let route;
+    if (configured === "ide") {
+      const ide = readIdeProxy();
+      if (bypassesProxy(target, ide.bypass)) return { source: "bypass" };
+      route = { source: "settings", proxy: parseProxy(ide.address) };
+    } else if (configured !== "auto") {
+      route = { source: "settings", proxy: parseProxy(configured) };
+    } else {
+      const scheme = target.protocol === "https:" ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY;
+      const value = scheme || env.all_proxy || env.ALL_PROXY;
+      if (value) {
+        route = { source: "environment", proxy: parseProxy(value.trim()) };
+      } else if (this.readSystem) {
+        const now = Date.now();
+        if (!this.snapshot || now - this.refreshedAt >= settings.proxyRefreshIntervalMs) {
+          this.refreshedAt = now;
+          this.snapshot = this.readSystem();
         }
-      );
-      req.on("error", () => resolve3());
-      req.on("timeout", () => {
-        req.destroy();
-        resolve3();
+        route = selectWindowsProxy(await this.snapshot, target);
+      } else {
+        route = { source: "direct" };
+      }
+    }
+    if (route.proxy && isLocalHost2(hostname(route.proxy)) && portOf(route.proxy) === listenPort) {
+      throw Error("Proxy points back to the Bridge");
+    }
+    return route;
+  }
+};
+function describeRoute(route) {
+  if (!route.proxy) return route.source;
+  return route.source + " " + route.proxy.protocol + "//" + route.proxy.host;
+}
+
+// src/surfaces/bridge-manager.ts
+async function probeBridgeHealth(port, timeoutMs = 450, shadowDir = resolveSpineHome()) {
+  return probeListener(port, timeoutMs, shadowDir);
+}
+async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
+  const offline = { alive: false, port };
+  let record;
+  try {
+    const scoped = clientScope();
+    record = JSON.parse(fs7.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
+    if (scoped && (record.instance !== scoped.instance || legacyAgent)) return offline;
+    if (record.port !== port || !processExists(record.pid)) return offline;
+    if (legacyAgent && (scoped || record.pid === process.pid || record.instance !== void 0 || record.host !== "127.0.0.1" || !validTimestamp(record.startedAt))) return offline;
+  } catch {
+    return offline;
+  }
+  return new Promise((resolve4) => {
+    const req = http.get({
+      host: "127.0.0.1",
+      port,
+      path: "/healthz",
+      agent: legacyAgent ?? false,
+      signal: AbortSignal.timeout(timeoutMs)
+    }, (res) => {
+      const chunks = [];
+      let size = 0;
+      res.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > 16384) {
+          res.destroy();
+          resolve4(offline);
+        } else chunks.push(chunk);
       });
+      res.on("error", () => resolve4(offline));
+      res.on("end", () => {
+        try {
+          const info = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (res.statusCode !== 200 || info.ok !== true || info.service !== "agy-live-compact-bridge" || info.pid !== record.pid || typeof info.version !== "string" || info.instance !== record.instance) {
+            resolve4(offline);
+            return;
+          }
+          if (legacyAgent && (info.owner !== void 0 || info.supervised !== void 0 || info.version !== "1.2.4" || info.generationRequests !== void 0)) {
+            resolve4(offline);
+            return;
+          }
+          resolve4({
+            alive: true,
+            port,
+            pid: info.pid,
+            version: info.version,
+            instance: info.instance,
+            owner: info.owner === "mcp" || info.owner === "client" ? info.owner : "daemon",
+            activeRequests: Number.isSafeInteger(info.activeRequests) ? info.activeRequests : void 0,
+            generationRequests: Number.isSafeInteger(info.generationRequests) ? info.generationRequests : void 0,
+            successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : void 0,
+            shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : void 0,
+            idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : void 0,
+            updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
+            upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : void 0,
+            mode: typeof info.mode === "string" ? info.mode : void 0,
+            codeAssistUpstream: typeof info.codeAssistUpstream === "string" ? safeOrigin(info.codeAssistUpstream) : void 0,
+            proxyRoute: typeof info.proxyRoute === "string" ? info.proxyRoute : void 0
+          });
+        } catch {
+          resolve4(offline);
+        }
+      });
+    });
+    req.on("error", () => resolve4(offline));
+  });
+}
+function validTimestamp(value) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+function regularFile(file) {
+  const stat = fs7.lstatSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() && stat.nlink === 1;
+}
+function readBackup(dir) {
+  const file = path7.join(dir, "bridge-setup-backup.json");
+  if (!regularFile(file)) return void 0;
+  const data = JSON.parse(fs7.readFileSync(file, "utf8"));
+  const match = typeof data?.bridgeUrl === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(data.bridgeUrl);
+  const paths = ideSettingsPaths().filter((file2) => path7.basename(path7.dirname(path7.dirname(file2))) === "Antigravity");
+  const savedValue = (value) => value === null || typeof value === "string" && !value.includes("\0");
+  if (!match || Number(match[1]) > 65535 || !validTimestamp(data.installedAt) || !savedValue(data.prevWinUserCloudCodeUrl) || !Array.isArray(data.ideBackups) || data.ideBackups.some((item) => !item || !paths.includes(item.path) || typeof item.existedBefore !== "boolean" || !savedValue(item.prevJetskiUrl) || !item.existedBefore && item.prevJetskiUrl !== null) || new Set(data.ideBackups.map((item) => item.path)).size !== data.ideBackups.length || data.autostartFile !== void 0 && typeof data.autostartFile !== "string" || data.desktopLauncherFile !== void 0 && typeof data.desktopLauncherFile !== "string" || "recovery" in data || "generated" in data) {
+    throw Error("Invalid legacy Bridge backup");
+  }
+  return data;
+}
+function managedBridgeUrl(dir) {
+  return readBackup(dir)?.bridgeUrl;
+}
+function restoreWindowsEndpoint(backup) {
+  if (process.platform !== "win32") return false;
+  const exe = path7.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$old = [Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')",
+    "if (![string]::Equals($old, $env:SPINE_EXPECTED_ENDPOINT, [StringComparison]::Ordinal)) { exit 2 }",
+    "[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $env:SPINE_NEW_ENDPOINT, 'User')"
+  ].join("\n");
+  const result = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    stdio: "ignore",
+    timeout: 6e3,
+    windowsHide: true,
+    env: { ...process.env, SPINE_EXPECTED_ENDPOINT: backup.bridgeUrl, SPINE_NEW_ENDPOINT: backup.prevWinUserCloudCodeUrl ?? "" }
+  });
+  if (result.status === 2) return false;
+  if (result.status !== 0) throw Error("Cannot restore the previous Windows user endpoint");
+  return true;
+}
+function restoreIde(backup) {
+  const restored = [];
+  const original = JSON.stringify({ "jetski.cloudCodeUrl": backup.bridgeUrl }, null, 2) + "\n";
+  for (const item of backup.ideBackups) {
+    const file = item.path;
+    if (!regularFile(file)) continue;
+    const source = fs7.readFileSync(file, "utf8");
+    const ide = parseIdeSettings(source);
+    if (ide.endpoint !== backup.bridgeUrl) continue;
+    if (!item.existedBefore && source === original) {
+      fs7.unlinkSync(file);
+    } else {
+      const text = ide.changeEndpoint(item.prevJetskiUrl);
+      const temp = file + "." + randomUUID3() + ".tmp";
+      try {
+        fs7.writeFileSync(temp, text, { flag: "wx", mode: fs7.statSync(file).mode });
+        if (!regularFile(file) || fs7.readFileSync(file, "utf8") !== source) continue;
+        fs7.renameSync(temp, file);
+      } finally {
+        fs7.rmSync(temp, { force: true });
+      }
+    }
+    restored.push(file);
+  }
+  return restored;
+}
+function removeExact(file, expected) {
+  if (!regularFile(file) || !fs7.readFileSync(file).equals(Buffer.from(expected))) return false;
+  fs7.unlinkSync(file);
+  return true;
+}
+function removeLegacyFiles(dir, backup) {
+  const { bridgeUrl } = backup;
+  const port = bridgeUrl.slice(bridgeUrl.lastIndexOf(":") + 1);
+  const bundle = resolveInstalledBundlePath();
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path7.join(os3.homedir(), "AppData", "Local");
+    const exe = path7.join(local, "Programs", "Antigravity", "Antigravity.exe");
+    const desktop2 = path7.join(dir, "launch-antigravity-desktop.cmd");
+    if (backup.desktopLauncherFile === desktop2) {
+      removeExact(desktop2, [
+        "@echo off",
+        `set CLOUD_CODE_URL=${bridgeUrl}`,
+        `start "" /B "${process.execPath}" --no-warnings "${bundle}" gateway --port ${port}`,
+        `if exist "${exe}" (`,
+        `  start "" "${exe}" --cloud_code_endpoint=${bridgeUrl} %*`,
+        ") else (",
+        `  antigravity --cloud_code_endpoint=${bridgeUrl} %*`,
+        ")",
+        ""
+      ].join("\r\n"));
+    }
+    const root = process.env.APPDATA || path7.join(os3.homedir(), "AppData", "Roaming");
+    const startup = path7.join(root, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
+    return backup.autostartFile === startup && removeExact(startup, [
+      'Set WshShell = CreateObject("WScript.Shell")',
+      `WshShell.Run """${process.execPath}"" --no-warnings ""${bundle}"" gateway --port ${port}", 0, False`,
+      ""
+    ].join("\r\n"));
+  }
+  const endpoint = `export CLOUD_CODE_URL="${bridgeUrl}"`;
+  removeExact(path7.join(dir, "env.sh"), [
+    "# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:",
+    endpoint,
+    ""
+  ].join("\n"));
+  const desktop = path7.join(dir, "launch-antigravity-desktop.sh");
+  if (backup.desktopLauncherFile === desktop) {
+    removeExact(desktop, [
+      "#!/usr/bin/env bash",
+      endpoint,
+      `"${process.execPath}" --no-warnings "${bundle}" gateway --port ${port} >/dev/null 2>&1 &`,
+      `exec antigravity --cloud_code_endpoint="${bridgeUrl}" "$@"`,
+      ""
+    ].join("\n"));
+  }
+  if (process.platform !== "darwin") return false;
+  const plist = path7.join(os3.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
+  return backup.autostartFile === plist && removeExact(plist, [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    "  <key>Label</key><string>com.agy.live-compact.bridge</string>",
+    "  <key>ProgramArguments</key><array>",
+    ...[process.execPath, "--no-warnings", bundle, "gateway", "--port", port].map((v) => `    <string>${v}</string>`),
+    "  </array>",
+    "  <key>RunAtLoad</key><true/>",
+    "  <key>KeepAlive</key><true/>",
+    "</dict></plist>"
+  ].join("\n"));
+}
+async function stopLegacyListener(dir, port) {
+  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path7.join(dir, "bridge.pid"))) return false;
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const status = await probeListener(port, 450, dir, agent);
+    if (!status.alive) return false;
+    return await new Promise((resolve4) => {
+      const req = http.request({
+        host: "127.0.0.1",
+        port,
+        path: "/__shutdown",
+        method: "POST",
+        agent,
+        signal: AbortSignal.timeout(800)
+      }, (res) => {
+        res.resume();
+        res.once("error", () => resolve4(false));
+        res.once("end", () => resolve4(res.complete && res.statusCode === 200));
+      });
+      req.on("error", () => resolve4(false));
+      if (!req.reusedSocket) {
+        req.destroy();
+        resolve4(false);
+        return;
+      }
       req.end();
     });
-    await new Promise((r) => setTimeout(r, 200));
+  } finally {
+    agent.destroy();
   }
-  const pidFile = path4.join(shadowDir, "bridge.pid");
-  if (fs5.existsSync(pidFile)) {
-    try {
-      const info = JSON.parse(fs5.readFileSync(pidFile, "utf8"));
-      if (info.pid && info.pid !== process.pid) {
-        try {
-          process.kill(info.pid, "SIGTERM");
-        } catch {
-        }
-      }
-      fs5.unlinkSync(pidFile);
-    } catch {
-    }
-  }
-  const after = await probeBridgeHealth(port, 250);
-  return !after.alive;
-}
-function getCandidateIdeSettingsPaths() {
-  const home = os2.homedir();
-  const candidates = [];
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path4.join(home, "AppData", "Roaming");
-    candidates.push(
-      path4.join(appData, "Antigravity", "User", "settings.json"),
-      path4.join(appData, "Google", "Antigravity", "User", "settings.json")
-    );
-  } else if (process.platform === "darwin") {
-    candidates.push(
-      path4.join(home, "Library", "Application Support", "Antigravity", "User", "settings.json"),
-      path4.join(home, "Library", "Application Support", "Google", "Antigravity", "User", "settings.json")
-    );
-  } else {
-    const xdg = process.env.XDG_CONFIG_HOME || path4.join(home, ".config");
-    candidates.push(
-      path4.join(xdg, "Antigravity", "User", "settings.json"),
-      path4.join(xdg, "Google", "Antigravity", "User", "settings.json")
-    );
-  }
-  return candidates;
-}
-function inspectBridgeWiring(shadowDir) {
-  const envCloudCodeUrl = process.env.CLOUD_CODE_URL;
-  let winUserCloudCodeUrl;
-  if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path4.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs5.existsSync(psExe)) {
-        const r = spawnSync(
-          psExe,
-          ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')"],
-          { encoding: "utf8", timeout: 2500, windowsHide: true }
-        );
-        if (r.status === 0 && typeof r.stdout === "string" && r.stdout.trim()) {
-          winUserCloudCodeUrl = r.stdout.trim();
-        }
-      }
-    } catch {
-    }
-  }
-  const ideSettingsConfigured = [];
-  for (const sp of getCandidateIdeSettingsPaths()) {
-    if (!fs5.existsSync(sp)) continue;
-    try {
-      const parsed = JSON.parse(fs5.readFileSync(sp, "utf8"));
-      if (typeof parsed["jetski.cloudCodeUrl"] === "string" && parsed["jetski.cloudCodeUrl"]) {
-        ideSettingsConfigured.push(`${sp} (${parsed["jetski.cloudCodeUrl"]})`);
-      }
-    } catch {
-    }
-  }
-  let autostartPath;
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path4.join(os2.homedir(), "AppData", "Roaming");
-    const vbs = path4.join(
-      appData,
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      "Startup",
-      "agy-live-compact-bridge.vbs"
-    );
-    if (fs5.existsSync(vbs)) autostartPath = vbs;
-  } else if (process.platform === "darwin") {
-    const plist = path4.join(os2.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
-    if (fs5.existsSync(plist)) autostartPath = plist;
-  } else {
-    const envSh = path4.join(shadowDir, "env.sh");
-    if (fs5.existsSync(envSh)) autostartPath = envSh;
-  }
-  const launcher = path4.join(
-    shadowDir,
-    process.platform === "win32" ? "launch-antigravity-desktop.cmd" : "launch-antigravity-desktop.sh"
-  );
-  return {
-    envCloudCodeUrl,
-    winUserCloudCodeUrl,
-    ideSettingsConfigured,
-    autostartPath,
-    desktopLauncherPath: fs5.existsSync(launcher) ? launcher : void 0
-  };
-}
-async function setupBridgeEnvironment(settings) {
-  ensureSecureSpineDir(settings.shadowDir);
-  const bridgeUrl = `http://127.0.0.1:${settings.gatewayPort}`;
-  const backupFile = path4.join(settings.shadowDir, "bridge-setup-backup.json");
-  const bundlePath = resolveInstalledBundlePath();
-  let prevBackup = null;
-  if (fs5.existsSync(backupFile)) {
-    try {
-      prevBackup = JSON.parse(fs5.readFileSync(backupFile, "utf8"));
-    } catch {
-      prevBackup = null;
-    }
-  }
-  const backup = {
-    installedAt: (/* @__PURE__ */ new Date()).toISOString(),
-    bridgeUrl,
-    prevWinUserCloudCodeUrl: prevBackup?.prevWinUserCloudCodeUrl ?? null,
-    ideBackups: prevBackup?.ideBackups ?? []
-  };
-  let winUserEnvConfigured = false;
-  let posixEnvFile;
-  if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path4.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs5.existsSync(psExe)) {
-        if (!prevBackup) {
-          const curRes = spawnSync(
-            psExe,
-            ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')"],
-            { encoding: "utf8", timeout: 2500, windowsHide: true }
-          );
-          const curVal = curRes.status === 0 && typeof curRes.stdout === "string" ? curRes.stdout.trim() : "";
-          backup.prevWinUserCloudCodeUrl = curVal && curVal !== bridgeUrl ? curVal : null;
-        }
-        const setRes = spawnSync(
-          psExe,
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', '${bridgeUrl}', 'User')`
-          ],
-          { stdio: "ignore", timeout: 3500, windowsHide: true }
-        );
-        winUserEnvConfigured = setRes.status === 0;
-      }
-    } catch {
-      winUserEnvConfigured = false;
-    }
-  } else {
-    posixEnvFile = path4.join(settings.shadowDir, "env.sh");
-    const shContent = [
-      `# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:`,
-      `export CLOUD_CODE_URL="${bridgeUrl}"`,
-      ``
-    ].join("\n");
-    fs5.writeFileSync(posixEnvFile, shContent, { encoding: "utf8", mode: 384 });
-  }
-  const updatedIdeSettings = [];
-  for (const settingsPath of getCandidateIdeSettingsPaths()) {
-    const userDir = path4.dirname(settingsPath);
-    if (!fs5.existsSync(userDir)) continue;
-    let obj = {};
-    const existed = fs5.existsSync(settingsPath);
-    if (existed) {
-      try {
-        const raw = fs5.readFileSync(settingsPath, "utf8");
-        obj = JSON.parse(raw);
-      } catch {
-        continue;
-      }
-    }
-    if (!backup.ideBackups.some((b) => b.path === settingsPath)) {
-      const prevVal = typeof obj["jetski.cloudCodeUrl"] === "string" ? String(obj["jetski.cloudCodeUrl"]) : null;
-      backup.ideBackups.push({
-        path: settingsPath,
-        existedBefore: existed,
-        prevJetskiUrl: prevVal !== bridgeUrl ? prevVal : null
-      });
-    }
-    obj["jetski.cloudCodeUrl"] = bridgeUrl;
-    fs5.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
-    updatedIdeSettings.push(settingsPath);
-  }
-  let autostartInstalled;
-  if (process.platform === "win32") {
-    try {
-      const appData = process.env.APPDATA || path4.join(os2.homedir(), "AppData", "Roaming");
-      const startupDir = path4.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
-      if (fs5.existsSync(startupDir)) {
-        const vbsPath = path4.join(startupDir, "agy-live-compact-bridge.vbs");
-        const nodeEsc = process.execPath.replace(/"/g, '""');
-        const bundleEsc = bundlePath.replace(/"/g, '""');
-        const vbsContent = [
-          `Set WshShell = CreateObject("WScript.Shell")`,
-          `WshShell.Run """${nodeEsc}"" --no-warnings ""${bundleEsc}"" gateway --port ${settings.gatewayPort}", 0, False`,
-          ``
-        ].join("\r\n");
-        fs5.writeFileSync(vbsPath, vbsContent, "utf8");
-        autostartInstalled = vbsPath;
-        backup.autostartFile = vbsPath;
-      }
-    } catch {
-    }
-  } else if (process.platform === "darwin") {
-    try {
-      const agentsDir = path4.join(os2.homedir(), "Library", "LaunchAgents");
-      fs5.mkdirSync(agentsDir, { recursive: true });
-      const plistPath = path4.join(agentsDir, "com.agy.live-compact.bridge.plist");
-      const plist = [
-        `<?xml version="1.0" encoding="UTF-8"?>`,
-        `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
-        `<plist version="1.0"><dict>`,
-        `  <key>Label</key><string>com.agy.live-compact.bridge</string>`,
-        `  <key>ProgramArguments</key><array>`,
-        `    <string>${process.execPath}</string>`,
-        `    <string>--no-warnings</string>`,
-        `    <string>${bundlePath}</string>`,
-        `    <string>gateway</string>`,
-        `    <string>--port</string>`,
-        `    <string>${settings.gatewayPort}</string>`,
-        `  </array>`,
-        `  <key>RunAtLoad</key><true/>`,
-        `  <key>KeepAlive</key><true/>`,
-        `</dict></plist>`
-      ].join("\n");
-      fs5.writeFileSync(plistPath, plist, "utf8");
-      autostartInstalled = plistPath;
-      backup.autostartFile = plistPath;
-    } catch {
-    }
-  }
-  const desktopLauncherCreated = path4.join(
-    settings.shadowDir,
-    process.platform === "win32" ? "launch-antigravity-desktop.cmd" : "launch-antigravity-desktop.sh"
-  );
-  if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA || path4.join(os2.homedir(), "AppData", "Local");
-    const defaultExe = path4.join(localAppData, "Programs", "Antigravity", "Antigravity.exe");
-    const cmdText = [
-      `@echo off`,
-      `set CLOUD_CODE_URL=${bridgeUrl}`,
-      `start "" /B "${process.execPath}" --no-warnings "${bundlePath}" gateway --port ${settings.gatewayPort}`,
-      `if exist "${defaultExe}" (`,
-      `  start "" "${defaultExe}" --cloud_code_endpoint=${bridgeUrl} %*`,
-      `) else (`,
-      `  antigravity --cloud_code_endpoint=${bridgeUrl} %*`,
-      `)`,
-      ``
-    ].join("\r\n");
-    fs5.writeFileSync(desktopLauncherCreated, cmdText, "utf8");
-  } else {
-    const shText = [
-      `#!/usr/bin/env bash`,
-      `export CLOUD_CODE_URL="${bridgeUrl}"`,
-      `"${process.execPath}" --no-warnings "${bundlePath}" gateway --port ${settings.gatewayPort} >/dev/null 2>&1 &`,
-      `exec antigravity --cloud_code_endpoint="${bridgeUrl}" "$@"`,
-      ``
-    ].join("\n");
-    fs5.writeFileSync(desktopLauncherCreated, shText, { encoding: "utf8", mode: 493 });
-  }
-  backup.desktopLauncherFile = desktopLauncherCreated;
-  fs5.writeFileSync(backupFile, JSON.stringify(backup, null, 2) + "\n", { encoding: "utf8", mode: 384 });
-  const daemon = await ensureBridgeDaemonRunning(settings, true);
-  return {
-    bridgeUrl,
-    daemonAlive: daemon.alive,
-    daemonPid: daemon.pid,
-    winUserEnvConfigured,
-    posixEnvFile,
-    updatedIdeSettings,
-    autostartInstalled,
-    desktopLauncherCreated
-  };
 }
 async function teardownBridgeEnvironment(settings) {
-  const backupFile = path4.join(settings.shadowDir, "bridge-setup-backup.json");
-  let backup = null;
-  if (fs5.existsSync(backupFile)) {
-    try {
-      backup = JSON.parse(fs5.readFileSync(backupFile, "utf8"));
-    } catch {
-      backup = null;
+  const dir = settings.shadowDir;
+  return withProfileLock(dir, async () => {
+    const backup = readBackup(dir);
+    if (!backup) {
+      return { daemonStopped: false, restoredIdeSettings: [], winUserEnvRestored: false, autostartRemoved: false };
     }
-  }
-  const daemonStopped = await stopBridgeDaemon(settings.gatewayPort, settings.shadowDir);
-  let winUserEnvRestored = false;
-  if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path4.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs5.existsSync(psExe)) {
-        const restoreVal = backup?.prevWinUserCloudCodeUrl;
-        const psCmd = restoreVal ? `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', '${restoreVal.replace(/'/g, "''")}', 'User')` : `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $null, 'User')`;
-        const r = spawnSync(psExe, ["-NoProfile", "-NonInteractive", "-Command", psCmd], {
-          stdio: "ignore",
-          timeout: 3500,
-          windowsHide: true
-        });
-        winUserEnvRestored = r.status === 0;
-      }
-    } catch {
-      winUserEnvRestored = false;
-    }
-  }
-  const restoredIdeSettings = [];
-  for (const item of backup?.ideBackups ?? []) {
-    if (!fs5.existsSync(item.path)) continue;
-    try {
-      const obj = JSON.parse(fs5.readFileSync(item.path, "utf8"));
-      if (item.prevJetskiUrl) {
-        obj["jetski.cloudCodeUrl"] = item.prevJetskiUrl;
-      } else {
-        delete obj["jetski.cloudCodeUrl"];
-      }
-      fs5.writeFileSync(item.path, JSON.stringify(obj, null, 2) + "\n", "utf8");
-      restoredIdeSettings.push(item.path);
-    } catch {
-    }
-  }
-  let autostartRemoved = false;
-  if (backup?.autostartFile && fs5.existsSync(backup.autostartFile)) {
-    try {
-      fs5.unlinkSync(backup.autostartFile);
-      autostartRemoved = true;
-    } catch {
-      autostartRemoved = false;
-    }
-  }
-  if (backup?.desktopLauncherFile && fs5.existsSync(backup.desktopLauncherFile)) {
-    try {
-      fs5.unlinkSync(backup.desktopLauncherFile);
-    } catch {
-    }
-  }
-  if (fs5.existsSync(backupFile)) {
-    try {
-      fs5.unlinkSync(backupFile);
-    } catch {
-    }
-  }
-  return {
-    daemonStopped,
-    restoredIdeSettings,
-    winUserEnvRestored,
-    autostartRemoved
-  };
+    const restoredIdeSettings = restoreIde(backup);
+    const winUserEnvRestored = restoreWindowsEndpoint(backup);
+    const autostartRemoved = removeLegacyFiles(dir, backup);
+    const daemonStopped = await stopLegacyListener(dir, Number(new URL(backup.bridgeUrl).port || 80));
+    const file = path7.join(dir, "bridge-setup-backup.json");
+    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs7.unlinkSync(file);
+    return { daemonStopped, restoredIdeSettings, winUserEnvRestored, autostartRemoved };
+  });
 }
 
 // src/surfaces/cli.ts
+function bridgeHost(bridge) {
+  if (!bridge.alive) return "unavailable";
+  switch (bridge.owner) {
+    case "mcp":
+      return "AGY-managed (MCP)";
+    case "client":
+      return "AGY-managed (client)";
+    case "daemon":
+      return "legacy daemon";
+    default:
+      return "unknown";
+  }
+}
+function listenerSummary(bridge) {
+  if (!bridge.alive) return `Bridge unavailable on port ${bridge.port}`;
+  return `Listening on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"}, mode=${bridge.mode ?? "unknown"}, host=${bridgeHost(bridge)})`;
+}
+function generationSummary(bridge) {
+  if (!bridge.alive) return "Generation traffic unverified";
+  return `This instance: sent=${bridge.generationRequests ?? "unknown"}, successful=${bridge.successfulGenerations ?? "unknown"}, shortened=${bridge.shortenedGenerations ?? "unknown"}`;
+}
 function isUnsafeCrossOsMount(p) {
   const norm = p.replace(/\\/g, "/").toLowerCase();
   if (process.platform !== "win32" && /^\/mnt\/[a-z]\//.test(norm)) return true;
@@ -12360,33 +12542,21 @@ function isUnsafeCrossOsMount(p) {
 async function runCliCommand(args) {
   const sub = (args[0] || "stats").trim().toLowerCase();
   const asJson = args.includes("--json");
+  const action = sub === "bridge" ? args[1]?.trim().toLowerCase() : void 0;
+  if (sub === "setup" || action === "start" || action === "stop") {
+    const message = "AGY manages the Bridge lifecycle. This command has no effect.";
+    console.log(asJson ? JSON.stringify({ changed: false, message }) : message);
+    return;
+  }
+  if (sub === "bridge" && args.slice(1).some((arg) => arg !== "--json" && arg.trim().toLowerCase() !== "status")) {
+    console.error("Usage: agy-live-compact cli bridge status [--json]");
+    process.exitCode = 1;
+    return;
+  }
   const settings = loadSettings();
   if (sub === "economics" || sub === "stats" && args.includes("--review")) {
     const report = sub === "economics" ? economics(settings.shadowDir, args.slice(1)) : reviewCutBatches(settings.shadowDir);
     console.log(JSON.stringify(report, null, asJson ? void 0 : 2));
-    return;
-  }
-  if (sub === "setup") {
-    const res = await setupBridgeEnvironment(settings);
-    if (asJson) {
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    console.log(`=== agy-live-compact v${ENGINE_VERSION} \u2014 Google Subscription Bridge Setup ===`);
-    console.log(`Bridge Endpoint     : ${res.bridgeUrl} (${res.daemonAlive ? `RUNNING, pid=${res.daemonPid ?? "?"}` : "NOT RUNNING"})`);
-    if (process.platform === "win32") {
-      console.log(`User Env (CLI/VSCode): CLOUD_CODE_URL=${res.bridgeUrl} (${res.winUserEnvConfigured ? "configured" : "manual set needed"})`);
-    } else if (res.posixEnvFile) {
-      console.log(`POSIX Env File      : source "${res.posixEnvFile}"`);
-    }
-    console.log(
-      `Antigravity IDE     : ${res.updatedIdeSettings.length > 0 ? `jetski.cloudCodeUrl configured in ${res.updatedIdeSettings.join(", ")}` : "no existing Antigravity IDE User/settings.json found (will use CLOUD_CODE_URL)"}`
-    );
-    if (res.autostartInstalled) {
-      console.log(`Reboot Autostart    : ${res.autostartInstalled}`);
-    }
-    console.log(`Desktop App Launcher: ${res.desktopLauncherCreated}`);
-    console.log(`Note: Restart open Antigravity IDE / VS Code / terminal windows once so the new CLOUD_CODE_URL takes effect.`);
     return;
   }
   if (sub === "teardown") {
@@ -12395,8 +12565,8 @@ async function runCliCommand(args) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(`=== agy-live-compact v${ENGINE_VERSION} \u2014 Bridge Teardown Complete ===`);
-    console.log(`Bridge Daemon Stopped : ${res.daemonStopped}`);
+    console.log(`=== agy-live-compact v${ENGINE_VERSION} \u2014 Legacy Bridge restoration ===`);
+    console.log(`Legacy daemon stopped : ${res.daemonStopped}`);
     if (process.platform === "win32") {
       console.log(`User CLOUD_CODE_URL   : ${res.winUserEnvRestored ? "restored/cleared" : "unchanged"}`);
     }
@@ -12405,26 +12575,12 @@ async function runCliCommand(args) {
     return;
   }
   if (sub === "bridge") {
-    const action = (args[1] || "status").trim().toLowerCase();
-    if (action === "start") {
-      const st2 = await ensureBridgeDaemonRunning(settings, true);
-      console.log(asJson ? JSON.stringify(st2) : `Bridge ${st2.alive ? `running on http://127.0.0.1:${st2.port} (pid=${st2.pid ?? "?"})` : "failed to start"}`);
-      if (!st2.alive) process.exit(1);
-      return;
-    }
-    if (action === "stop") {
-      const stopped = await stopBridgeDaemon(settings.gatewayPort, settings.shadowDir);
-      console.log(asJson ? JSON.stringify({ stopped }) : `Bridge stopped=${stopped}`);
-      return;
-    }
-    const st = await probeBridgeHealth(settings.gatewayPort);
-    const wiring = inspectBridgeWiring(settings.shadowDir);
+    const bridge = await probeBridgeHealth(settings.gatewayPort, void 0, settings.shadowDir);
     console.log(
-      asJson ? JSON.stringify({ bridge: st, wiring }, null, 2) : [
-        `Bridge Daemon : ${st.alive ? `ALIVE (http://127.0.0.1:${st.port}, pid=${st.pid ?? "?"}, mode=${st.mode ?? settings.mode})` : `OFFLINE (port ${st.port})`}`,
-        `Process Env   : CLOUD_CODE_URL=${wiring.envCloudCodeUrl ?? "(unset)"}`,
-        ...process.platform === "win32" ? [`Win User Env  : CLOUD_CODE_URL=${wiring.winUserCloudCodeUrl ?? "(unset)"}`] : [],
-        `IDE Settings  : ${wiring.ideSettingsConfigured.length > 0 ? wiring.ideSettingsConfigured.join("; ") : "(not set)"}`
+      asJson ? JSON.stringify({ bridge }, null, 2) : [
+        `Listener      : ${listenerSummary(bridge)}`,
+        `Generations   : ${generationSummary(bridge)}`,
+        `Last outbound : ${bridge.proxyRoute ?? "unavailable"}`
       ].join("\n")
     );
     return;
@@ -12458,7 +12614,7 @@ async function runCliCommand(args) {
   try {
     if (sub === "stats") {
       const stats = store.getStats(settings);
-      const bridge = await probeBridgeHealth(settings.gatewayPort);
+      const bridge = await probeBridgeHealth(settings.gatewayPort, void 0, settings.shadowDir);
       if (asJson) {
         console.log(JSON.stringify({ ...stats, bridge }, null, 2));
         return;
@@ -12469,9 +12625,8 @@ async function runCliCommand(args) {
       console.log(
         `Mode             : ${stats.mode} (localCut=${stats.layers.localCut}, ingressOffload=${stats.layers.ingressOffload}, stageFold=${stats.layers.stageFold}, midTurn=${stats.layers.midTurnCut})`
       );
-      console.log(
-        `Bridge           : ${bridge.alive ? `ACTIVE on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"})` : `INACTIVE (run 'cli setup' to activate localCut & ephemeral stageFold)`}`
-      );
+      console.log(`Bridge           : ${listenerSummary(bridge)}`);
+      console.log(`Generations      : ${generationSummary(bridge)}`);
       console.log(`Storage Backend  : ${stats.backend} (${stats.dbPath})`);
       console.log(`Shadow storage   : ${mbUsed} MiB / ${mbCap} MiB (${stats.totalBlobs} blobs)`);
       console.log(`  - L1 Ingress archival : ${stats.byKind.ingress.count} entries (~${stats.byKind.ingress.tokens} tokens archived)`);
@@ -12483,7 +12638,7 @@ async function runCliCommand(args) {
       console.log(
         `Token estimates  : ~${stats.cuts.savedTokens} cut-saved tokens | ~${stats.cuts.rewriteTokens} rewrite tokens | ~${stats.totalSavedTokensEst} cumulative saved`
       );
-      console.log(`Sessions Tracked : ${stats.activeSessions} total (${stats.bridgeActiveSessions} active on Bridge)`);
+      console.log(`Sessions Tracked : ${stats.activeSessions} total (${stats.bridgeActiveSessions} with active Bridge leases)`);
       return;
     }
     if (sub === "search") {
@@ -12530,11 +12685,9 @@ async function runCliCommand(args) {
       });
       const hit = store.findMatches(["SUBSTRING_CHECK"], "__doctor__", 5);
       store.deleteBlob(probeRef, "__doctor__");
-      const bridge = await probeBridgeHealth(settings.gatewayPort);
-      const wiring = inspectBridgeWiring(settings.shadowDir);
-      const hasAnyWiring = Boolean(
-        wiring.envCloudCodeUrl || wiring.winUserCloudCodeUrl || wiring.ideSettingsConfigured.length > 0
-      );
+      const bridge = await probeBridgeHealth(settings.gatewayPort, void 0, settings.shadowDir);
+      const hosted = bridge.owner === "mcp" || bridge.owner === "client";
+      const generationPassed = bridge.alive && (bridge.generationRequests ?? 0) > 0 && (bridge.successfulGenerations ?? 0) > 0;
       const checks = [
         {
           check: "node_runtime",
@@ -12563,12 +12716,17 @@ async function runCliCommand(args) {
         },
         {
           check: "spine_bridge_and_wiring",
-          status: bridge.alive && hasAnyWiring ? "PASS" : bridge.alive || hasAnyWiring ? "WARN" : "WARN",
-          detail: bridge.alive ? `Bridge ALIVE on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"}) | CLOUD_CODE_URL=${wiring.winUserCloudCodeUrl ?? wiring.envCloudCodeUrl ?? "unset"} | IDE=${wiring.ideSettingsConfigured.length > 0 ? "configured" : "unset"}` : `Bridge not yet configured/running on port ${settings.gatewayPort} \u2014 run 'cli setup' once to activate Google Subscription localCut & ephemeral stageFold`
+          status: bridge.alive && hosted ? "PASS" : "WARN",
+          detail: listenerSummary(bridge)
+        },
+        {
+          check: "spine_bridge_generations",
+          status: generationPassed ? "PASS" : "WARN",
+          detail: generationSummary(bridge)
         }
       ];
       if (asJson) {
-        console.log(JSON.stringify({ ok: checks.every((c) => c.status !== "FAIL"), checks }, null, 2));
+        console.log(JSON.stringify({ ok: checks.every((c) => c.status !== "FAIL"), checks, bridge }, null, 2));
       } else {
         for (const c of checks) {
           console.log(`[${c.status.padEnd(4)}] ${c.check.padEnd(28)} ${c.detail}`);
@@ -12579,7 +12737,7 @@ async function runCliCommand(args) {
       }
       return;
     }
-    console.error(`Unknown cli subcommand "${sub}". Supported: setup | teardown | bridge | stats | doctor | mode | search | gc`);
+    console.error(`Unknown cli subcommand "${sub}". Supported: bridge status | stats | economics | doctor | mode | search | gc | teardown`);
     process.exit(1);
   } finally {
     store.close();
@@ -12587,11 +12745,11 @@ async function runCliCommand(args) {
 }
 
 // src/surfaces/hook-handler.ts
-import fs9 from "node:fs";
+import fs11 from "node:fs";
 
 // src/host/hook-fold.ts
-import fs6 from "node:fs";
-import path5 from "node:path";
+import fs8 from "node:fs";
+import path8 from "node:path";
 var NON_RESULT_TYPES = /* @__PURE__ */ new Set([
   "USER_INPUT",
   "PLANNER_RESPONSE",
@@ -12633,14 +12791,14 @@ var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 function readJsonLines(filePath) {
   let stat;
   try {
-    stat = fs6.statSync(filePath);
+    stat = fs8.statSync(filePath);
   } catch {
     return [];
   }
   if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) return [];
   let text;
   try {
-    text = fs6.readFileSync(filePath, "utf8");
+    text = fs8.readFileSync(filePath, "utf8");
   } catch {
     return [];
   }
@@ -12659,8 +12817,8 @@ function readJsonLines(filePath) {
 function fullIndexFor(transcriptPath) {
   const map = /* @__PURE__ */ new Map();
   for (const name of ["transcript_full.jsonl"]) {
-    const fullPath = path5.join(path5.dirname(transcriptPath), name);
-    if (path5.resolve(fullPath) === path5.resolve(transcriptPath)) continue;
+    const fullPath = path8.join(path8.dirname(transcriptPath), name);
+    if (path8.resolve(fullPath) === path8.resolve(transcriptPath)) continue;
     for (const s of readJsonLines(fullPath)) {
       const key = stepIndexOf(s, -1);
       if (key >= 0) map.set(key, map.has(key) ? null : s);
@@ -12967,7 +13125,7 @@ function evaluateHookFoldNotice(params) {
   if (isRecallTool(toolName, input?.toolCall?.args)) {
     return { text: cleanOutput, attachedNotice: false };
   }
-  if (!transcriptPath || !fs6.existsSync(transcriptPath)) {
+  if (!transcriptPath || !fs8.existsSync(transcriptPath)) {
     return { text: cleanOutput, attachedNotice: false };
   }
   try {
@@ -13033,8 +13191,8 @@ ${notice}`,
 
 // src/host/mcp-binding.ts
 import crypto4 from "node:crypto";
-import fs7 from "node:fs";
-import path6 from "node:path";
+import fs9 from "node:fs";
+import path9 from "node:path";
 var BINDING_TTL_MS = 12e4;
 var BINDINGS_SUBDIR = "mcp-bindings";
 var CONTEXT_ACTIONS = /* @__PURE__ */ new Set(["context", "live_compact_context", "read", "find", "fold", "replace"]);
@@ -13128,7 +13286,7 @@ function extractContextArgs(nameRaw, args) {
   return isContextToolName(name) ? args : void 0;
 }
 function bindingsDir(shadowDir) {
-  return path6.join(shadowDir, BINDINGS_SUBDIR);
+  return path9.join(shadowDir, BINDINGS_SUBDIR);
 }
 function isBindingRecord(value) {
   if (!isRecord3(value)) return false;
@@ -13136,7 +13294,7 @@ function isBindingRecord(value) {
 }
 function removeQuietly(file) {
   try {
-    fs7.rmSync(file, { force: true });
+    fs9.rmSync(file, { force: true });
   } catch {
   }
 }
@@ -13144,17 +13302,17 @@ function loadActiveBindings(shadowDir) {
   const dir = bindingsDir(shadowDir);
   let names;
   try {
-    names = fs7.readdirSync(dir);
+    names = fs9.readdirSync(dir);
   } catch {
     return [];
   }
   const now = Date.now();
   const active = [];
   for (const name of names) {
-    const file = path6.join(dir, name);
+    const file = path9.join(dir, name);
     if (name.includes(".tmp") || name.includes(".claim.")) {
       try {
-        if (now - fs7.statSync(file).mtimeMs > BINDING_TTL_MS * 2) removeQuietly(file);
+        if (now - fs9.statSync(file).mtimeMs > BINDING_TTL_MS * 2) removeQuietly(file);
       } catch {
       }
       continue;
@@ -13162,7 +13320,7 @@ function loadActiveBindings(shadowDir) {
     if (!name.endsWith(".json")) continue;
     let record;
     try {
-      record = JSON.parse(fs7.readFileSync(file, "utf8"));
+      record = JSON.parse(fs9.readFileSync(file, "utf8"));
     } catch {
       removeQuietly(file);
       continue;
@@ -13198,7 +13356,7 @@ function recordMcpBinding(shadowDir, input) {
     const fingerprint = mcpBindingFingerprint(innerArgs);
     if (!fingerprint) return;
     const dir = bindingsDir(shadowDir);
-    fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+    fs9.mkdirSync(dir, { recursive: true, mode: 448 });
     const now = Date.now();
     const id = sha256(callId ? `call:${conversationId}:${callId}` : `fp:${fingerprint}:${conversationId}:${crypto4.randomUUID()}`);
     const record = {
@@ -13210,11 +13368,11 @@ function recordMcpBinding(shadowDir, input) {
       createdAt: now,
       expiresAt: now + BINDING_TTL_MS
     };
-    const target = path6.join(dir, `${id}.json`);
+    const target = path9.join(dir, `${id}.json`);
     const tmp = `${target}.${process.pid}.${crypto4.randomUUID()}.tmp`;
     try {
-      fs7.writeFileSync(tmp, JSON.stringify(record), { encoding: "utf8", mode: 384, flag: "wx" });
-      fs7.renameSync(tmp, target);
+      fs9.writeFileSync(tmp, JSON.stringify(record), { encoding: "utf8", mode: 384, flag: "wx" });
+      fs9.renameSync(tmp, target);
     } finally {
       removeQuietly(tmp);
     }
@@ -13224,12 +13382,12 @@ function recordMcpBinding(shadowDir, input) {
 function consumeBinding(file) {
   const claim = `${file}.claim.${process.pid}.${crypto4.randomUUID()}`;
   try {
-    fs7.renameSync(file, claim);
+    fs9.renameSync(file, claim);
   } catch {
     return void 0;
   }
   try {
-    const parsed = JSON.parse(fs7.readFileSync(claim, "utf8"));
+    const parsed = JSON.parse(fs9.readFileSync(claim, "utf8"));
     return isBindingRecord(parsed) ? parsed : void 0;
   } catch {
     return void 0;
@@ -13281,8 +13439,8 @@ function resolveMcpBinding(shadowDir, args, meta) {
 }
 
 // src/host/fork-lineage.ts
-import fs8 from "node:fs";
-import path7 from "node:path";
+import fs10 from "node:fs";
+import path10 from "node:path";
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var SHA256_RE = /^[0-9a-f]{64}$/;
 var MAX_INHERITED_STEPS = 1e5;
@@ -13349,8 +13507,8 @@ function sameFilePath(a, b) {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 function isInside(parentDir, candidate) {
-  const rel = path7.relative(parentDir, candidate);
-  return rel !== "" && !rel.startsWith("..") && !path7.isAbsolute(rel);
+  const rel = path10.relative(parentDir, candidate);
+  return rel !== "" && !rel.startsWith("..") && !path10.isAbsolute(rel);
 }
 function resolveConversationLayout(store, input) {
   const transcriptPath = input.transcriptPath;
@@ -13358,18 +13516,18 @@ function resolveConversationLayout(store, input) {
     return void 0;
   }
   try {
-    const requested = path7.resolve(transcriptPath);
-    const base = path7.basename(requested).toLowerCase();
+    const requested = path10.resolve(transcriptPath);
+    const base = path10.basename(requested).toLowerCase();
     if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
-    const logsDir = path7.dirname(requested);
-    const systemDir = path7.dirname(logsDir);
-    const sessionDir2 = path7.dirname(systemDir);
-    const brainDir = path7.dirname(sessionDir2);
-    const profileRoot = path7.dirname(brainDir);
-    if (path7.basename(logsDir).toLowerCase() !== "logs" || path7.basename(systemDir) !== ".system_generated" || path7.basename(brainDir).toLowerCase() !== "brain") {
+    const logsDir = path10.dirname(requested);
+    const systemDir = path10.dirname(logsDir);
+    const sessionDir2 = path10.dirname(systemDir);
+    const brainDir = path10.dirname(sessionDir2);
+    const profileRoot = path10.dirname(brainDir);
+    if (path10.basename(logsDir).toLowerCase() !== "logs" || path10.basename(systemDir) !== ".system_generated" || path10.basename(brainDir).toLowerCase() !== "brain") {
       return void 0;
     }
-    const childDirId = path7.basename(sessionDir2);
+    const childDirId = path10.basename(sessionDir2);
     const childCanonical = canonicalSessionId(store, childDirId);
     if (!childCanonical) return void 0;
     const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
@@ -13377,17 +13535,17 @@ function resolveConversationLayout(store, input) {
     for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
       if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
     }
-    const realProfileRoot = fs8.realpathSync(profileRoot);
-    const realBrainDir = fs8.realpathSync(brainDir);
-    const realTranscript = fs8.realpathSync(requested);
-    const expectedTranscript = path7.join(realBrainDir, path7.basename(sessionDir2), ".system_generated", "logs", path7.basename(requested));
+    const realProfileRoot = fs10.realpathSync(profileRoot);
+    const realBrainDir = fs10.realpathSync(brainDir);
+    const realTranscript = fs10.realpathSync(requested);
+    const expectedTranscript = path10.join(realBrainDir, path10.basename(sessionDir2), ".system_generated", "logs", path10.basename(requested));
     if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
     if (!isInside(realProfileRoot, realTranscript)) return void 0;
-    const conversationsDir = path7.join(realProfileRoot, "conversations");
-    const realConversationsDir = fs8.realpathSync(conversationsDir);
-    const childDbPath = path7.join(realConversationsDir, childDirId.toLowerCase() + ".db");
-    if (!sameFilePath(fs8.realpathSync(childDbPath), childDbPath)) return void 0;
-    const stat = fs8.lstatSync(childDbPath);
+    const conversationsDir = path10.join(realProfileRoot, "conversations");
+    const realConversationsDir = fs10.realpathSync(conversationsDir);
+    const childDbPath = path10.join(realConversationsDir, childDirId.toLowerCase() + ".db");
+    if (!sameFilePath(fs10.realpathSync(childDbPath), childDbPath)) return void 0;
+    const stat = fs10.lstatSync(childDbPath);
     if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
     return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
   } catch {
@@ -13548,10 +13706,10 @@ function verifyForkBoundary(store, layout) {
     if (!ref) return void 0;
     const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
     if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
-    const conversationsDir = fs8.realpathSync(path7.join(layout.profileRoot, "conversations"));
-    const parentDbPath = path7.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
-    if (!sameFilePath(fs8.realpathSync(parentDbPath), parentDbPath)) return void 0;
-    const parentStat = fs8.lstatSync(parentDbPath);
+    const conversationsDir = fs10.realpathSync(path10.join(layout.profileRoot, "conversations"));
+    const parentDbPath = path10.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
+    if (!sameFilePath(fs10.realpathSync(parentDbPath), parentDbPath)) return void 0;
+    const parentStat = fs10.lstatSync(parentDbPath);
     if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
     parentDb = openReadonlyConversationDb(parentDbPath);
     const parentMeta = readTrajectoryMeta(parentDb);
@@ -13877,9 +14035,6 @@ async function dispatchHook(event, input) {
       }
     }
     if (event === "pre-tool-use") return {};
-    if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
-      await ensureBridgeDaemonRunning(settings, true);
-    }
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);
@@ -13912,7 +14067,7 @@ async function dispatchHook(event, input) {
 async function runHookCommand(eventArg) {
   let output = {};
   try {
-    const input = JSON.parse(decodeToolBuffer(fs9.readFileSync(0)));
+    const input = JSON.parse(decodeToolBuffer(fs11.readFileSync(0)));
     output = await dispatchHook((eventArg ?? "").trim().toLowerCase(), input);
   } catch {
   }
@@ -14462,7 +14617,7 @@ ${json}`);
     });
   }
 }
-async function runMcpServer() {
+async function runMcpServer(bridge) {
   const settings = loadSettings();
   let storeInstance = null;
   const inFlight = /* @__PURE__ */ new Map();
@@ -14506,25 +14661,328 @@ async function runMcpServer() {
       }
     }
   });
-  const cleanup = () => {
+  let closed = false;
+  const cleanup = async () => {
+    if (closed) return;
+    closed = true;
+    process.stdin.pause();
     for (const controller of inFlight.values()) controller.abort();
     inFlight.clear();
-    if (storeInstance) {
-      storeInstance.close();
-      storeInstance = null;
+    let exitCode = 0;
+    try {
+      storeInstance?.close();
+    } catch {
+      exitCode = 1;
     }
-    process.exit(0);
+    storeInstance = null;
+    try {
+      await bridge?.close();
+    } catch {
+      exitCode = 1;
+    }
+    process.exit(exitCode);
   };
+  bridge?.signal.addEventListener("abort", cleanup, { once: true });
   process.stdin.on("end", cleanup);
+  process.stdin.on("close", cleanup);
+  process.stdin.on("error", cleanup);
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
+  if (bridge?.signal.aborted) await cleanup();
 }
 
 // src/surfaces/spine-bridge.ts
-import fs10 from "node:fs";
+import fs12 from "node:fs";
+import http4 from "node:http";
+import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
+
+// src/bridge/transport.ts
+import http3 from "node:http";
+import https2 from "node:https";
+import net3 from "node:net";
+
+// src/bridge/tunnel.ts
+import { lookup } from "node:dns/promises";
 import http2 from "node:http";
 import https from "node:https";
-import path8 from "node:path";
+import net2 from "node:net";
+import tls from "node:tls";
+function failure(code) {
+  return Object.assign(new Error(code), { code });
+}
+function waitConnected(socket, event) {
+  return new Promise((resolve4, reject) => {
+    function finish() {
+      socket.off(event, ready);
+      socket.off("error", fail);
+      socket.off("close", fail);
+    }
+    function ready() {
+      finish();
+      resolve4();
+    }
+    function fail(error) {
+      finish();
+      reject(error instanceof Error ? error : failure("EPROXYCLOSED"));
+    }
+    socket.once(event, ready);
+    socket.once("error", fail);
+    socket.once("close", fail);
+  });
+}
+function proxyAuthorization(proxy) {
+  if (!proxy.username && !proxy.password) return void 0;
+  const user = decodeURIComponent(proxy.username);
+  const password = decodeURIComponent(proxy.password);
+  return "Basic " + Buffer.from(user + ":" + password).toString("base64");
+}
+function connectViaHttp(proxy, target, signal) {
+  const authority = target.hostname + ":" + portOf(target);
+  const headers = { host: authority };
+  const auth = proxyAuthorization(proxy);
+  if (auth) headers["proxy-authorization"] = auth;
+  const transport = proxy.protocol === "https:" ? https : http2;
+  return new Promise((resolve4, reject) => {
+    const req = transport.request({
+      hostname: hostname(proxy),
+      port: portOf(proxy),
+      method: "CONNECT",
+      path: authority,
+      headers,
+      agent: false,
+      signal,
+      servername: net2.isIP(hostname(proxy)) ? "" : hostname(proxy)
+    });
+    req.once("error", reject);
+    req.once("connect", (res, socket, head) => {
+      if (res.statusCode !== 200 || signal.aborted) {
+        socket.destroy();
+        reject(failure(res.statusCode === 407 ? "EPROXYAUTH" : "EPROXYCONNECT"));
+        return;
+      }
+      if (head.length) socket.unshift(head);
+      resolve4(socket);
+    });
+    req.end();
+  });
+}
+function readBytes(socket, count2) {
+  return new Promise((resolve4, reject) => {
+    function finish() {
+      socket.off("readable", receive);
+      socket.off("close", closed);
+      socket.off("end", closed);
+      socket.off("error", closed);
+    }
+    function closed() {
+      finish();
+      reject(failure("EPROXYCLOSED"));
+    }
+    function receive() {
+      const bytes = socket.read(count2);
+      if (bytes) {
+        finish();
+        resolve4(bytes);
+      } else if (socket.destroyed || socket.readableEnded) {
+        closed();
+      }
+    }
+    socket.on("readable", receive);
+    socket.once("close", closed);
+    socket.once("end", closed);
+    socket.once("error", closed);
+    receive();
+  });
+}
+function sized(value) {
+  const bytes = Buffer.from(value);
+  if (!bytes.length || bytes.length > 255) throw failure("EPROXYFORMAT");
+  return Buffer.concat([Buffer.from([bytes.length]), bytes]);
+}
+function socksAddress(host) {
+  if (net2.isIPv4(host)) return Buffer.from([1, ...host.split(".").map(Number)]);
+  if (!net2.isIPv6(host)) return Buffer.concat([Buffer.from([3]), sized(host)]);
+  const normalized = hostname(new URL("http://[" + host + "]"));
+  const [front, back] = normalized.split("::");
+  const left = front ? front.split(":") : [];
+  const right = back ? back.split(":") : [];
+  const words = [...left, ...Array(8 - left.length - right.length).fill("0"), ...right];
+  const address = Buffer.alloc(17);
+  address[0] = 4;
+  words.forEach((v, idx) => address.writeUInt16BE(parseInt(v, 16), 1 + idx * 2));
+  return address;
+}
+async function connectViaSocks(proxy, target, signal) {
+  const host = hostname(target);
+  const address = proxy.protocol === "socks5:" && !net2.isIP(host) ? (await lookup(host)).address : host;
+  signal.throwIfAborted();
+  const socket = net2.connect({ host: hostname(proxy), port: portOf(proxy) });
+  const abort = () => socket.destroy();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await waitConnected(socket, "connect");
+    const method = proxy.username || proxy.password ? 2 : 0;
+    socket.write(Buffer.from([5, 1, method]));
+    const hello = await readBytes(socket, 2);
+    if (hello[0] !== 5 || hello[1] !== method) throw failure("EPROXYAUTH");
+    if (method === 2) {
+      const username = sized(decodeURIComponent(proxy.username));
+      const password = sized(decodeURIComponent(proxy.password));
+      socket.write(Buffer.concat([Buffer.from([1]), username, password]));
+      const ack = await readBytes(socket, 2);
+      if (ack[0] !== 1 || ack[1] !== 0) throw failure("EPROXYAUTH");
+    }
+    const port = Buffer.alloc(2);
+    port.writeUInt16BE(portOf(target));
+    socket.write(Buffer.concat([Buffer.from([5, 1, 0]), socksAddress(address), port]));
+    const response = await readBytes(socket, 4);
+    if (response[0] !== 5 || response[1] !== 0 || response[2] !== 0) throw failure("EPROXYCONNECT");
+    let length;
+    switch (response[3]) {
+      case 1:
+        length = 4;
+        break;
+      case 4:
+        length = 16;
+        break;
+      case 3:
+        length = (await readBytes(socket, 1))[0];
+        break;
+      default:
+        throw failure("EPROXYFORMAT");
+    }
+    await readBytes(socket, length + 2);
+    return socket;
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+async function openTunnel(proxy, target, signal) {
+  const socket = proxy.protocol.startsWith("socks") ? await connectViaSocks(proxy, target, signal) : await connectViaHttp(proxy, target, signal);
+  try {
+    signal.throwIfAborted();
+    if (target.protocol === "http:") return socket;
+    const host = hostname(target);
+    const secure = tls.connect({
+      socket,
+      host,
+      servername: net2.isIP(host) ? void 0 : host,
+      ALPNProtocols: ["http/1.1"]
+    });
+    const abort = () => secure.destroy();
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await waitConnected(secure, "secureConnect");
+      return secure;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  } catch (error) {
+    socket.destroy();
+    throw error;
+  }
+}
+
+// src/bridge/transport.ts
+var RoutePool = class {
+  constructor(origin, proxy) {
+    this.origin = origin;
+    this.proxy = proxy;
+    const target = new URL(origin);
+    this.forward = target.protocol === "http:" && !!proxy && proxy.protocol.startsWith("http");
+    const transport = (this.forward ? proxy : target).protocol === "https:" ? https2 : http3;
+    this.agent = new transport.Agent({ keepAlive: true, maxSockets: 32, maxFreeSockets: 8, timeout: 12e4 });
+    if (proxy && !this.forward) {
+      Object.assign(this.agent, {
+        createConnection: (_options, done) => this.connect(proxy, target, done)
+      });
+    }
+  }
+  agent;
+  forward;
+  pending = /* @__PURE__ */ new Set();
+  inFlight = 0;
+  onDrained;
+  connect(proxy, target, done) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3e4);
+    this.pending.add(controller);
+    const finish = () => {
+      clearTimeout(timer);
+      this.pending.delete(controller);
+    };
+    openTunnel(proxy, target, controller.signal).then((socket) => {
+      finish();
+      done(null, socket);
+    }, (error) => {
+      finish();
+      done(controller.signal.aborted ? Object.assign(Error("Proxy handshake timed out"), { code: "ETIMEDOUT" }) : error);
+    });
+  }
+  request(target, method, headers, onResponse) {
+    const endpoint = this.forward ? this.proxy : target;
+    const host = hostname(endpoint);
+    if (this.forward) {
+      const auth = proxyAuthorization(endpoint);
+      if (auth) headers["proxy-authorization"] = auth;
+    }
+    const transport = endpoint.protocol === "https:" ? https2 : http3;
+    const req = transport.request({
+      hostname: host,
+      port: portOf(endpoint),
+      method,
+      path: this.forward ? target.href : target.pathname + target.search,
+      servername: net3.isIP(host) ? "" : host,
+      agent: this.agent,
+      headers
+    }, onResponse);
+    this.inFlight++;
+    req.once("close", () => {
+      this.inFlight--;
+      if (this.onDrained && !this.inFlight) this.destroy();
+    });
+    return req;
+  }
+  retire(onDrained) {
+    this.onDrained = onDrained;
+    if (this.inFlight === 0) this.destroy();
+  }
+  destroy() {
+    for (const attempt of this.pending) attempt.abort();
+    this.agent.destroy();
+    this.onDrained?.();
+    this.onDrained = void 0;
+  }
+};
+var BridgeTransport = class {
+  active = /* @__PURE__ */ new Map();
+  draining = /* @__PURE__ */ new Set();
+  request(slot, target, route, method, headers, onResponse) {
+    let pool = this.active.get(slot);
+    if (!pool || pool.origin !== target.origin || pool.proxy?.href !== route.proxy?.href) {
+      if (pool) {
+        const previous = pool;
+        this.draining.add(previous);
+        previous.retire(() => this.draining.delete(previous));
+      }
+      pool = new RoutePool(target.origin, route.proxy);
+      this.active.set(slot, pool);
+    }
+    return pool.request(target, method, headers, onResponse);
+  }
+  close() {
+    for (const pool of this.active.values()) pool.destroy();
+    for (const pool of this.draining) pool.destroy();
+    this.active.clear();
+    this.draining.clear();
+  }
+};
+
+// src/surfaces/spine-bridge.ts
+import net4 from "node:net";
 import { URL as URL2 } from "node:url";
 import zlib from "node:zlib";
 function decodeCompressedBuffer(raw, contentEncoding) {
@@ -14692,7 +15150,7 @@ function isCodeAssistRoute(reqUrl) {
 }
 function isGenerateModelCall(method, reqUrl) {
   if (method !== "POST") return false;
-  return reqUrl.includes(":generateContent") || reqUrl.includes(":streamGenerateContent");
+  return /:(?:generateContent|streamGenerateContent)$/.test(reqUrl.split("?", 1)[0]);
 }
 var MAX_USAGE_TAP_BYTES = 4 * 1024 * 1024;
 function inspectSummaryError(upstream, response, headers, retry) {
@@ -14726,29 +15184,62 @@ function inspectSummaryError(upstream, response, headers, retry) {
     response.end(raw);
   });
 }
+function failRequest(res, code) {
+  if (res.destroyed || res.writableEnded) return;
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify({ error: "Bridge could not reach the configured upstream", code }));
+}
 async function startSpineBridge(opts = {}) {
-  const initialSettings = loadSettings();
+  const initialSettings = loadSettings(process.env, true);
   const port = opts.port ?? initialSettings.gatewayPort;
-  const host = opts.host ?? "127.0.0.1";
+  const host = opts.host === "localhost" ? "127.0.0.1" : opts.host ?? "127.0.0.1";
+  if (!(net4.isIPv4(host) && isLocalHost2(host) && host !== "0.0.0.0") && host !== "::1") {
+    throw Error("Bridge requires a loopback listen address");
+  }
   const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
   ensureSecureSpineDir(initialSettings.shadowDir);
-  const pidFile = path8.join(initialSettings.shadowDir, "bridge.pid");
-  const keepAliveHttpsAgent = new https.Agent({
-    keepAlive: true,
-    maxSockets: 32,
-    timeout: 12e4
-  });
-  const keepAliveHttpAgent = new http2.Agent({
-    keepAlive: true,
-    maxSockets: 32,
-    timeout: 12e4
-  });
+  const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : void 0);
+  const instance = opts.instance ?? randomUUID4();
+  const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : void 0;
+  const transport = new BridgeTransport();
+  const resolver = new ProxyResolver();
+  const leases = /* @__PURE__ */ new Map();
+  let lastSweep = Date.now();
+  function rememberLease(session, until) {
+    const now = Date.now();
+    if (now - lastSweep > 6e4) {
+      for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
+      lastSweep = now;
+    }
+    leases.set(session, until);
+    try {
+      opts.onLease?.(session, until);
+    } catch {
+    }
+  }
+  let lastRoute;
+  let listenPort = port;
+  function currentSettings() {
+    const cur = loadSettings(process.env, true);
+    cur.codeAssistUpstream = upstreamBase(opts.codeAssistUpstream ?? cur.codeAssistUpstream);
+    cur.geminiApiUpstream = upstreamBase(opts.geminiApiUpstream ?? cur.geminiApiUpstream);
+    return cur;
+  }
   let lastActivityMs = Date.now();
+  let activeRequests = 0;
+  let generationRequests = 0;
+  let successfulGenerations = 0;
+  let shortenedGenerations = 0;
+  let shuttingDown = false;
   let idleTimer;
   if (opts.idleExitMinutes && opts.idleExitMinutes > 0) {
     const maxIdleMs = opts.idleExitMinutes * 6e4;
     idleTimer = setInterval(() => {
-      if (Date.now() - lastActivityMs > maxIdleMs) {
+      if (!activeRequests && Date.now() - lastActivityMs > maxIdleMs) {
         shutdownCleanly();
       }
     }, 3e4);
@@ -14756,25 +15247,32 @@ async function startSpineBridge(opts = {}) {
   }
   const forwardUpstream = (params) => {
     const {
-      upstreamBases,
-      attemptIdx,
+      target: targetUrl,
+      route,
       req,
       res,
-      reqUrl,
       forwardBody,
       bodyWasRewritten,
       extraRespHeaders,
       usageTapContext
     } = params;
-    const base = upstreamBases[attemptIdx];
-    const joined = reqUrl.startsWith("/") ? `${base}${reqUrl}` : `${base}/${reqUrl}`;
-    const targetUrl = new URL2(joined);
-    const isHttps = targetUrl.protocol === "https:";
-    const transport = isHttps ? https : http2;
+    if (res.destroyed || res.writableEnded) return;
     const outHeaders = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const lk = k.toLowerCase();
-      if (lk === "host" || lk === "content-length" || lk === "connection" || lk === "transfer-encoding") {
+      if ([
+        "host",
+        "content-length",
+        "connection",
+        "transfer-encoding",
+        "proxy-authorization",
+        "proxy-connection",
+        "proxy-authenticate",
+        "keep-alive",
+        "upgrade",
+        "trailer",
+        "te"
+      ].includes(lk)) {
         continue;
       }
       if (bodyWasRewritten && lk === "content-encoding") {
@@ -14784,14 +15282,21 @@ async function startSpineBridge(opts = {}) {
     }
     outHeaders["host"] = targetUrl.host;
     outHeaders["content-length"] = Buffer.byteLength(forwardBody);
+    let connected = false;
+    let sent = false;
     const upstreamReq = transport.request(
+      params.slot,
       targetUrl,
-      {
-        method: req.method,
-        headers: outHeaders,
-        agent: isHttps ? keepAliveHttpsAgent : void 0
-      },
+      route,
+      req.method ?? "GET",
+      outHeaders,
       (upstreamRes) => {
+        connected = true;
+        upstreamRes.once("error", () => res.destroy());
+        if (res.destroyed) {
+          upstreamRes.destroy();
+          return;
+        }
         const respHeaders = {
           ...upstreamRes.headers,
           ...extraRespHeaders
@@ -14819,9 +15324,20 @@ async function startSpineBridge(opts = {}) {
           respHeaders["x-accel-buffering"] = "no";
           respHeaders["cache-control"] = "no-cache, no-transform";
         }
-        res.writeHead(upstreamRes.statusCode ?? 200, respHeaders);
+        const status = upstreamRes.statusCode ?? 200;
+        const success = status >= 200 && status < 300;
+        if (params.generation && success) {
+          res.once("finish", () => {
+            if (!sent || !upstreamRes.complete) return;
+            successfulGenerations++;
+            if (bodyWasRewritten && params.originalJsonBytes !== void 0 && forwardBody.length < params.originalJsonBytes) {
+              shortenedGenerations++;
+            }
+          });
+        }
+        res.writeHead(status, respHeaders);
         res.socket?.setNoDelay(true);
-        if (usageTapContext && (upstreamRes.statusCode ?? 200) >= 200 && (upstreamRes.statusCode ?? 200) < 300) {
+        if (usageTapContext && success) {
           const tapChunks = [];
           let tapBytes = 0;
           let tapOverflow = false;
@@ -14852,34 +15368,65 @@ async function startSpineBridge(opts = {}) {
         upstreamRes.pipe(res);
       }
     );
+    if (params.generation) {
+      upstreamReq.once("finish", () => {
+        sent = true;
+        generationRequests++;
+      });
+    }
+    const cancel = () => {
+      if (!res.writableEnded) upstreamReq.destroy();
+    };
+    res.once("close", cancel);
+    upstreamReq.once("close", () => res.off("close", cancel));
+    upstreamReq.once("socket", (socket) => {
+      if (!socket.connecting) connected = true;
+      else socket.once("connect", () => {
+        connected = true;
+      });
+    });
     upstreamReq.on("error", (err) => {
-      if (!res.headersSent && attemptIdx + 1 < upstreamBases.length) {
-        forwardUpstream({
-          ...params,
-          attemptIdx: attemptIdx + 1
-        });
+      if (res.destroyed) return;
+      if (params.fallback && !connected && !res.headersSent && ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "")) {
+        forwardUpstream({ ...params, target: params.fallback, fallback: void 0, slot: "official-fallback" });
         return;
       }
-      if (!res.headersSent) {
-        res.writeHead(502, { "content-type": "application/json; charset=utf-8" });
-      }
-      res.end(JSON.stringify({ error: `Bridge upstream connection failed: ${err.message}` }));
+      const code = /^[A-Z][A-Z0-9_]{1,60}$/.test(err.code ?? "") ? err.code : "UPSTREAM_ERROR";
+      failRequest(res, code);
     });
     if (forwardBody.length > 0) {
       upstreamReq.write(forwardBody);
     }
     upstreamReq.end();
   };
-  const server = http2.createServer((req, res) => {
-    lastActivityMs = Date.now();
+  const server = http4.createServer((req, res) => {
+    if (shuttingDown) {
+      res.writeHead(503, { connection: "close" }).end();
+      return;
+    }
     const reqUrl = req.url || "/";
     if (req.method === "GET" && reqUrl === "/healthz") {
-      const cur = loadSettings();
+      let cur;
+      try {
+        cur = currentSettings();
+      } catch {
+        cur = initialSettings;
+        lastRoute = "blocked: invalid Bridge settings";
+      }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(
         JSON.stringify({
           ok: true,
           service: "agy-live-compact-bridge",
+          owner: opts.hosted ? opts.scoped ? "client" : "mcp" : "daemon",
+          instance,
+          bundleDigest,
+          activeRequests,
+          generationRequests,
+          successfulGenerations,
+          shortenedGenerations,
+          idleMs: activeRequests ? 0 : Math.max(0, Date.now() - lastActivityMs),
+          proxyRoute: lastRoute ?? (cur.upstreamProxy === "auto" ? "auto (idle)" : "configured (idle)"),
           version: ENGINE_VERSION,
           pid: process.pid,
           backend: store.backend,
@@ -14890,8 +15437,9 @@ async function startSpineBridge(opts = {}) {
             stageFold: cur.stageFold,
             midTurnCut: cur.midTurnCut
           },
-          codeAssistUpstream: opts.codeAssistUpstream ?? cur.codeAssistUpstream,
-          geminiApiUpstream: opts.geminiApiUpstream ?? cur.geminiApiUpstream
+          codeAssistUpstream: safeOrigin(cur.codeAssistUpstream),
+          upstreamDigest: createHash5("sha256").update(cur.codeAssistUpstream).digest("hex"),
+          geminiApiUpstream: safeOrigin(cur.geminiApiUpstream)
         })
       );
       return;
@@ -14902,34 +15450,71 @@ async function startSpineBridge(opts = {}) {
       res.end(JSON.stringify(store.getStats(cur), null, 2));
       return;
     }
-    if (req.method === "POST" && reqUrl === "/__shutdown" && isLoopbackAddress(req.socket.remoteAddress)) {
+    if (reqUrl === "/__shutdown") {
+      if (opts.hosted) {
+        res.writeHead(404).end();
+        return;
+      }
+      if (opts.scoped || req.method !== "POST" || !isLoopbackAddress(req.socket.remoteAddress) || req.headers["x-spine-instance"] !== instance) {
+        res.writeHead(403).end();
+        return;
+      }
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ ok: true, stoppingPid: process.pid }));
-      setImmediate(shutdownCleanly);
+      shutdownCleanly();
       return;
     }
+    if (!reqUrl.startsWith("/") || reqUrl.startsWith("//") || req.method === "CONNECT") {
+      res.writeHead(400).end();
+      return;
+    }
+    activeRequests++;
+    res.once("close", () => {
+      activeRequests--;
+      lastActivityMs = Date.now();
+      if (shuttingDown) server.closeIdleConnections();
+    });
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("error", (err) => {
       if (!res.headersSent) res.writeHead(502, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: err.message }));
     });
-    req.on("end", () => {
+    req.on("end", async () => {
+      if (res.destroyed) return;
       const rawBody = Buffer.concat(chunks);
-      const curSettings = loadSettings();
+      const codeAssist = isCodeAssistRoute(reqUrl);
+      let curSettings;
+      let target;
+      let route;
+      try {
+        curSettings = currentSettings();
+        const base = codeAssist ? curSettings.codeAssistUpstream : curSettings.geminiApiUpstream;
+        target = new URL2(base + reqUrl);
+        route = await resolver.select(target, curSettings, listenPort);
+        lastRoute = describeRoute(route);
+      } catch {
+        lastRoute = "blocked: invalid proxy or upstream configuration";
+        failRequest(res, "INVALID_BRIDGE_ROUTE");
+        return;
+      }
+      if (res.destroyed || cleanupDone) return;
       let forwardBody = rawBody;
       let bodyWasRewritten = false;
       let extraRespHeaders = {};
       let usageTapContext;
       let retrySummary;
-      if (isGenerateModelCall(req.method, reqUrl) && rawBody.length > 0) {
+      const generation = isGenerateModelCall(req.method, reqUrl);
+      let originalJsonBytes;
+      if (generation && rawBody.length > 0) {
         try {
           const decodedBuf = decodeCompressedBuffer(
             rawBody,
             typeof req.headers["content-encoding"] === "string" ? req.headers["content-encoding"] : void 0
           );
           const parsed = JSON.parse(decodedBuf.toString("utf8"));
-          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl);
+          originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
+          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease);
           forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
           retrySummary = outcome.retrySummary;
           bodyWasRewritten = true;
@@ -14960,35 +15545,56 @@ async function startSpineBridge(opts = {}) {
           bodyWasRewritten = false;
         }
       }
-      const codeAssistPrimary = (opts.codeAssistUpstream ?? curSettings.codeAssistUpstream).replace(/\/+$/, "");
-      const codeAssistFallback = curSettings.codeAssistFallbackUpstream.replace(/\/+$/, "");
-      const geminiBase = (opts.geminiApiUpstream ?? curSettings.geminiApiUpstream).replace(/\/+$/, "");
-      const upstreamBases = isCodeAssistRoute(reqUrl) ? codeAssistPrimary !== codeAssistFallback ? [codeAssistPrimary, codeAssistFallback] : [codeAssistPrimary] : [geminiBase];
-      forwardUpstream({
-        upstreamBases,
-        attemptIdx: 0,
-        req,
-        res,
-        reqUrl,
-        forwardBody,
-        bodyWasRewritten,
-        extraRespHeaders,
-        usageTapContext,
-        retrySummary
-      });
+      const fallback = codeAssist && curSettings.codeAssistUpstream === DEFAULT_CODE_ASSIST && route.source === "direct" ? new URL2(curSettings.codeAssistFallbackUpstream + reqUrl) : void 0;
+      try {
+        forwardUpstream({
+          target,
+          route,
+          slot: codeAssist ? "code-assist" : "gemini",
+          fallback,
+          req,
+          res,
+          forwardBody,
+          bodyWasRewritten,
+          generation,
+          originalJsonBytes,
+          extraRespHeaders,
+          usageTapContext,
+          retrySummary
+        });
+      } catch {
+        failRequest(res, "INVALID_BRIDGE_ROUTE");
+      }
     });
   });
-  await new Promise((resolve3, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => resolve3());
-  });
   try {
-    fs10.writeFileSync(
-      pidFile,
-      JSON.stringify({ pid: process.pid, port, host, startedAt: (/* @__PURE__ */ new Date()).toISOString() }) + "\n",
-      { encoding: "utf8", mode: 384 }
-    );
-  } catch {
+    await new Promise((resolve4, reject) => {
+      server.once("error", reject);
+      const ready = () => {
+        server.off("error", reject);
+        resolve4();
+      };
+      if (opts.scoped && opts.socketPath) server.listen(opts.socketPath, ready);
+      else server.listen(port, host, ready);
+    });
+    const address = server.address();
+    if (address && typeof address !== "string") listenPort = address.port;
+    if (port !== 0 && (!opts.scoped || opts.hosted)) {
+      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      const pending = pidFile + "." + instance + ".tmp";
+      try {
+        fs12.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
+        fs12.renameSync(pending, pidFile);
+      } finally {
+        fs12.rmSync(pending, { force: true });
+      }
+    }
+  } catch (error) {
+    if (idleTimer) clearInterval(idleTimer);
+    if (server.listening) server.close();
+    transport.close();
+    store.close();
+    throw error;
   }
   const sockets = /* @__PURE__ */ new Set();
   server.on("connection", (socket) => {
@@ -15002,66 +15608,755 @@ async function startSpineBridge(opts = {}) {
     process.off("SIGINT", shutdownCleanly);
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
-    keepAliveHttpAgent.destroy();
-    keepAliveHttpsAgent.destroy();
-    try {
-      if (fs10.existsSync(pidFile)) {
-        const info = JSON.parse(fs10.readFileSync(pidFile, "utf8"));
-        if (info.pid === process.pid) fs10.unlinkSync(pidFile);
+    transport.close();
+    if (port !== 0) removeListenerRecord(pidFile, instance);
+    for (const [key, expiry] of leases) {
+      try {
+        store.releaseGatewayLease(key, expiry);
+      } catch {
       }
-    } catch {
     }
     store.close();
   };
   const bridgeServer = server;
-  bridgeServer.closeAll = () => new Promise((resolve3) => {
+  bridgeServer.instance = instance;
+  let closing;
+  bridgeServer.closeAll = (graceMs = 0) => {
+    if (closing) return closing;
+    shuttingDown = true;
     if (idleTimer) clearInterval(idleTimer);
-    keepAliveHttpAgent.destroy();
-    keepAliveHttpsAgent.destroy();
-    for (const socket of sockets) socket.destroy();
-    sockets.clear();
-    if (!server.listening) {
-      releaseResources();
-      resolve3();
-      return;
-    }
-    server.close(() => {
-      releaseResources();
-      resolve3();
+    closing = new Promise((resolve4) => {
+      const abortRemaining = () => {
+        for (const socket of sockets) socket.destroy();
+      };
+      const timer = graceMs > 0 ? setTimeout(abortRemaining, graceMs) : void 0;
+      server.close(() => {
+        clearTimeout(timer);
+        releaseResources();
+        resolve4();
+      });
+      if (!timer) abortRemaining();
     });
-  });
-  let shuttingDown = false;
+    return closing;
+  };
   function shutdownCleanly() {
     if (shuttingDown) return;
-    shuttingDown = true;
-    void bridgeServer.closeAll().then(() => process.exit(0));
-    setTimeout(() => {
-      releaseResources();
-      process.exit(0);
-    }, 1500).unref();
+    void bridgeServer.closeAll(BRIDGE_DRAIN_MS).then(() => process.exit(0));
   }
-  process.on("SIGINT", shutdownCleanly);
-  process.on("SIGTERM", shutdownCleanly);
+  if (!opts.scoped && !opts.hosted) {
+    process.on("SIGINT", shutdownCleanly);
+    process.on("SIGTERM", shutdownCleanly);
+  }
   server.once("close", releaseResources);
   return bridgeServer;
 }
 
+// src/bridge/scoped.ts
+import { spawn } from "node:child_process";
+import { readFileSync as readFileSync4 } from "node:fs";
+import { setTimeout as delay2 } from "node:timers/promises";
+
+// src/bridge/clients.ts
+import { accessSync, constants, realpathSync as realpathSync4, statSync as statSync3 } from "node:fs";
+import { homedir } from "node:os";
+import path11 from "node:path";
+function clientLocations(client) {
+  const home = homedir();
+  const name = client === "ide" ? "Antigravity IDE" : "Antigravity";
+  if (process.platform === "win32") {
+    const local = process.env.LOCALAPPDATA || path11.join(home, "AppData", "Local");
+    const roots = [
+      path11.join(local, "Programs"),
+      process.env.ProgramW6432,
+      process.env.ProgramFiles,
+      process.env["ProgramFiles(x86)"]
+    ].filter((root) => !!root && path11.isAbsolute(root));
+    if (client === "cli") {
+      return [
+        path11.join(home, ".gemini", "bin", "agy.exe"),
+        ...roots.map((root) => path11.join(root, "Antigravity", "bin", "agy.exe"))
+      ];
+    }
+    return roots.map((root) => path11.join(root, name, name + ".exe"));
+  }
+  if (client === "cli") {
+    return [
+      path11.join(home, ".gemini", "bin", "agy"),
+      path11.join(home, ".local", "bin", "agy"),
+      "/opt/homebrew/bin/agy",
+      "/usr/local/bin/agy",
+      "/usr/bin/agy"
+    ];
+  }
+  if (process.platform === "darwin") {
+    return ["/Applications", path11.join(home, "Applications")].flatMap((root) => {
+      const bin = path11.join(root, name + ".app", "Contents", "MacOS");
+      return [path11.join(bin, name), path11.join(bin, "Electron")];
+    });
+  }
+  const executable = client === "ide" ? "antigravity-ide" : "antigravity";
+  return [
+    path11.join("/usr/share", executable, executable),
+    path11.join("/opt", executable, executable),
+    path11.join("/usr/local/bin", executable),
+    path11.join("/usr/bin", executable)
+  ];
+}
+function* executableCandidates(client, cwd) {
+  yield* clientLocations(client);
+  const windows = process.platform === "win32";
+  const names = {
+    cli: ["agy"],
+    app: ["antigravity"],
+    ide: ["antigravity-ide", "Antigravity IDE"]
+  }[client];
+  for (const entry of (process.env.PATH ?? "").split(path11.delimiter)) {
+    const directory2 = windows ? entry.replace(/^"(.*)"$/, "$1") : entry;
+    if (!path11.isAbsolute(directory2) || windows && !/^[A-Za-z]:[\\/]/.test(directory2)) continue;
+    try {
+      if (path11.relative(cwd, realpathSync4(directory2)) === "") continue;
+    } catch {
+      continue;
+    }
+    for (const name of names) yield path11.join(directory2, windows ? name + ".exe" : name);
+  }
+}
+function resolveAgyClient(client) {
+  const cwd = realpathSync4(process.cwd());
+  const excluded2 = [process.execPath];
+  if (process.argv[1]) {
+    const bin = path11.resolve(path11.dirname(process.argv[1]), "..", "bin");
+    excluded2.push(process.argv[1], path11.join(bin, "agy-spine.sh"), path11.join(bin, "agy-spine.ps1"));
+  }
+  const launchers = excluded2.flatMap((file) => {
+    try {
+      return [statSync3(file)];
+    } catch {
+      return [];
+    }
+  });
+  for (const location of executableCandidates(client, cwd)) {
+    try {
+      const program = realpathSync4(location);
+      if (/^agy-spine(?:\.|$)/i.test(path11.basename(program))) continue;
+      if (path11.relative(cwd, path11.dirname(program)) === "") continue;
+      const file = statSync3(program);
+      if (!file.isFile() || launchers.some((item) => item.dev === file.dev && item.ino === file.ino)) continue;
+      accessSync(program, constants.X_OK);
+      return program;
+    } catch {
+    }
+  }
+  throw Error(`Could not locate the installed Antigravity ${client} executable.`);
+}
+var cliCommands = /* @__PURE__ */ new Set([
+  "agents",
+  "auth",
+  "completion",
+  "config",
+  "conversations",
+  "doctor",
+  "help",
+  "install",
+  "login",
+  "logout",
+  "mcp",
+  "models",
+  "plugin",
+  "plugins",
+  "remote",
+  "serve",
+  "server",
+  "sessions",
+  "skills",
+  "uninstall",
+  "update",
+  "upgrade",
+  "version"
+]);
+function splitEndpoint(client, args) {
+  const options = [];
+  const acceptsEndpoint = client === "app" || client === "cli" && args[0] === "acp";
+  let upstream;
+  let index = 0;
+  for (; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === "--") break;
+    const match = acceptsEndpoint && /^--cloud[-_]code[-_]endpoint(?:=(.*))?$/.exec(arg);
+    if (!match) {
+      options.push(arg);
+      continue;
+    }
+    upstream = match[1] ?? args[++index];
+    if (!upstream || upstream.startsWith("-")) throw Error("Expected a Cloud Code endpoint URL.");
+  }
+  return { options, literals: args.slice(index), upstream };
+}
+function clientUpstream(client, args) {
+  return splitEndpoint(client, args).upstream;
+}
+function agyClientArgs(client, args, bridgeUrl) {
+  if (client === "ide") return [...args];
+  const { options, literals, upstream } = splitEndpoint(client, args);
+  if (!upstream && options.some((arg) => ["--version", "-v", "-V", "--help", "-h"].includes(arg))) return [...args];
+  const endpoint = `--cloud_code_endpoint=${bridgeUrl}`;
+  if (client === "app") return [endpoint, ...options, ...literals];
+  if (options[0] === "acp") return ["acp", endpoint, ...options.slice(1), ...literals];
+  if (options[0] && cliCommands.has(options[0])) return [...args];
+  if (options.some((arg) => /^--no-server(?:=|$)/.test(arg))) return [...args];
+  return ["--no-server", ...args];
+}
+
+// src/bridge/endpoint.ts
+import { randomInt, randomUUID as randomUUID5 } from "node:crypto";
+import { once } from "node:events";
+import { lstatSync as lstatSync3, mkdtempSync, rmSync, rmdirSync } from "node:fs";
+import net5 from "node:net";
+import os4 from "node:os";
+import path12 from "node:path";
+async function reserveLoopback(server, port) {
+  for (let attempt = 0; ; attempt++) {
+    const candidate = port === 0 ? randomInt(49152, 65536) : port;
+    try {
+      server.listen({ host: "127.0.0.1", port: candidate, exclusive: true });
+      await once(server, "listening");
+      return candidate;
+    } catch (error) {
+      const code = error.code;
+      const unavailable2 = code === "EADDRINUSE" || process.platform === "win32" && code === "EACCES";
+      if (port !== 0 || !unavailable2 || attempt >= 15) throw error;
+    }
+  }
+}
+async function openClientEndpoint(port = 0) {
+  const directory2 = process.platform === "win32" ? void 0 : mkdtempSync(path12.join(os4.tmpdir(), "agy-"));
+  const socketPath = directory2 ? path12.join(directory2, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID5();
+  const pending = /* @__PURE__ */ new Set();
+  const peers = /* @__PURE__ */ new Map();
+  const sockets = /* @__PURE__ */ new Set();
+  let available = false;
+  let closing;
+  function attach(client) {
+    if (client.destroyed || peers.has(client)) return;
+    const worker = net5.connect(socketPath);
+    peers.set(client, worker);
+    worker.once("error", () => {
+      if (peers.get(client) === worker && !pending.has(client)) client.destroy();
+    });
+    worker.once("close", () => {
+      if (peers.get(client) !== worker) return;
+      peers.delete(client);
+      if (client.destroyed || pending.has(client)) return;
+      client.end();
+      client.setTimeout(1e3, () => client.destroy());
+    });
+    worker.once("connect", () => {
+      if (client.destroyed || closing || peers.get(client) !== worker) {
+        worker.destroy();
+        return;
+      }
+      pending.delete(client);
+      client.setTimeout(0);
+      client.pipe(worker);
+      worker.pipe(client);
+    });
+  }
+  const server = net5.createServer({ pauseOnConnect: true }, (client) => {
+    if (closing || pending.size >= 64) {
+      client.destroy();
+      return;
+    }
+    sockets.add(client);
+    client.once("error", () => client.destroy());
+    client.once("close", () => {
+      peers.get(client)?.destroy();
+      peers.delete(client);
+      pending.delete(client);
+      sockets.delete(client);
+    });
+    client.setTimeout(12e3, () => client.destroy());
+    pending.add(client);
+    if (available) attach(client);
+  });
+  function removeSocket() {
+    if (!directory2) return;
+    if (lstatSync3(socketPath, { throwIfNoEntry: false })?.isSocket()) rmSync(socketPath, { force: true });
+  }
+  function removeDirectory() {
+    if (!directory2) return;
+    try {
+      rmdirSync(directory2);
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  let reservedPort;
+  try {
+    reservedPort = await reserveLoopback(server, port);
+  } catch (error) {
+    removeDirectory();
+    throw error;
+  }
+  async function drain(workerClosed) {
+    const stopped = new Promise((resolve4) => server.close(() => resolve4()));
+    for (const client of pending) client.destroy();
+    const timer = setTimeout(() => {
+      for (const client of sockets) client.destroy();
+    }, BRIDGE_DRAIN_MS);
+    try {
+      const [, worker] = await Promise.allSettled([stopped, workerClosed]);
+      if (worker.status === "rejected") throw worker.reason;
+    } finally {
+      clearTimeout(timer);
+      removeSocket();
+      removeDirectory();
+    }
+  }
+  return {
+    port: reservedPort,
+    socketPath,
+    onListening() {
+      if (closing) return;
+      available = true;
+      for (const client of pending) attach(client);
+    },
+    onUnavailable() {
+      available = false;
+      if (closing) return;
+      for (const client of pending) {
+        peers.get(client)?.destroy();
+        peers.delete(client);
+      }
+      removeSocket();
+    },
+    close(workerClosed) {
+      return closing ??= drain(workerClosed);
+    }
+  };
+}
+
+// src/bridge/host.ts
+import { randomUUID as randomUUID6 } from "node:crypto";
+import { once as once2 } from "node:events";
+import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync3, realpathSync as realpathSync5 } from "node:fs";
+import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve3 } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath as fileURLToPath2 } from "node:url";
+import { parentPort, Worker, workerData as workerData2 } from "node:worker_threads";
+function pluginFiles() {
+  if (!process.argv[1]) return;
+  const entry = resolve3(process.argv[1]);
+  const dist = dirname2(entry);
+  if (basename2(dist) !== "dist" || basename2(entry) !== "agy-live-compact.mjs") return;
+  const root = dirname2(dist);
+  const manifest = join2(root, "plugin.json");
+  try {
+    if (realpathSync5(entry) !== realpathSync5(fileURLToPath2(import.meta.url))) return;
+    const name = JSON.parse(readFileSync3(manifest, "utf8")).name;
+    if (typeof name !== "string" || !name) return;
+    const plugins = dirname2(root);
+    const profile = dirname2(plugins);
+    const installed = basename2(root) === name && basename2(plugins) === "plugins" && basename2(profile) === "config";
+    const disabled = installed ? disabledReader(join2(profile, "config.json"), name) : () => false;
+    return { entry, manifest, disabled };
+  } catch {
+    return;
+  }
+}
+function disabledReader(file, name) {
+  let stamp;
+  let disabled = false;
+  return () => {
+    try {
+      const stat = lstatSync4(file, { bigint: true });
+      if (!stat.isFile()) return false;
+      const revision = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+      if (revision !== stamp) {
+        const text = readFileSync3(file, "utf8");
+        stamp = revision;
+        disabled = JSON.parse(text)?.plugins?.[name]?.enabled === false;
+      }
+      return disabled;
+    } catch {
+      disabled = false;
+      return false;
+    }
+  };
+}
+function isPluginDisabled() {
+  return pluginFiles()?.disabled() ?? false;
+}
+function watchPluginRemoval(stop) {
+  if (stop.signal.aborted) return;
+  const files = pluginFiles();
+  if (!files) return;
+  const { entry, manifest, disabled } = files;
+  if (disabled()) {
+    queueMicrotask(() => stop.abort());
+    return;
+  }
+  let missingSince;
+  const timer = setInterval(() => {
+    if (disabled()) {
+      stop.abort();
+      return;
+    }
+    if (existsSync3(entry) && existsSync3(manifest)) {
+      missingSince = void 0;
+      return;
+    }
+    const now = performance.now();
+    missingSince ??= now;
+    if (now - missingSince >= 2e3) stop.abort();
+  }, 500).unref();
+  stop.signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+}
+function liveOwner(dir, port) {
+  try {
+    const info = JSON.parse(readFileSync3(listenerRecord(dir), "utf8"));
+    if (info.port === port && typeof info.instance === "string" && info.instance && processExists(info.pid)) {
+      return info.instance;
+    }
+  } catch {
+  }
+}
+async function runBridgeWorker() {
+  const channel = parentPort;
+  if (!channel) throw Error("Bridge worker requires its host");
+  const { options, shadowDir } = workerData2;
+  const stop = new AbortController();
+  const { signal } = stop;
+  channel.once("message", () => stop.abort());
+  channel.once("close", () => stop.abort());
+  const pulse = setInterval(() => channel.postMessage("heartbeat"), 1e3);
+  let retryMs = 500;
+  try {
+    while (!signal.aborted) {
+      let server;
+      try {
+        server = await startSpineBridge({
+          ...options,
+          hosted: true,
+          onLease: (key, until) => channel.postMessage({ key, until })
+        });
+      } catch (error) {
+        if (error.code !== "EADDRINUSE") throw error;
+        if (options.scoped) return;
+        const owner = liveOwner(shadowDir, options.port);
+        if (owner) {
+          for (let i = 0; i < 12 && !signal.aborted; i++) {
+            await delay(400 + Math.random() * 200, void 0, { signal });
+            if (liveOwner(shadowDir, options.port) !== owner) break;
+          }
+        } else {
+          await delay(retryMs + Math.random() * 200, void 0, { signal });
+          retryMs = Math.min(2500, retryMs * 2);
+        }
+        continue;
+      }
+      try {
+        const address = server.address();
+        if (!address) throw Error("Bridge did not bind a local endpoint");
+        if (!signal.aborted) {
+          channel.postMessage({ port: typeof address === "string" ? options.port : address.port, instance: server.instance });
+          await once2(server, "close", { signal });
+        }
+      } finally {
+        await server.closeAll(BRIDGE_DRAIN_MS);
+        channel.postMessage("drained");
+      }
+      break;
+    }
+  } catch (error) {
+    if (!signal.aborted || error.name !== "AbortError") throw error;
+  } finally {
+    clearInterval(pulse);
+    channel.close();
+  }
+}
+async function recoverLeases(settings, leases) {
+  const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
+  try {
+    for (const [key, until] of leases) {
+      try {
+        store.releaseGatewayLease(key, until);
+      } catch {
+      }
+    }
+  } finally {
+    store.close();
+  }
+}
+async function watchWorker(settings, options, stop, onReady, onUnavailable) {
+  const { signal } = stop;
+  const leases = /* @__PURE__ */ new Map();
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { role: "agy-live-compact-bridge", options, shadowDir: settings.shadowDir },
+    // Do not replay launcher preloads or inherit an eval-only --input-type.
+    execArgv: ["--no-warnings"],
+    stdout: true,
+    stderr: true
+  });
+  worker.stdout.resume();
+  worker.stderr.resume();
+  worker.on("error", () => {
+  });
+  const terminate = () => {
+    void worker.terminate().catch(() => {
+    });
+  };
+  let deadline = setTimeout(terminate, 2e4);
+  function heartbeat() {
+    if (signal.aborted || drained) return;
+    clearTimeout(deadline);
+    deadline = setTimeout(terminate, 5e3);
+  }
+  let lastSweep = Date.now();
+  let drained = false;
+  const close = () => {
+    if (drained) return;
+    clearTimeout(deadline);
+    deadline = setTimeout(terminate, BRIDGE_DRAIN_MS + 1e3);
+    worker.postMessage("close");
+  };
+  signal.addEventListener("abort", close, { once: true });
+  const handleMessage = (event) => {
+    if (event === "drained") {
+      drained = true;
+      clearTimeout(deadline);
+      deadline = setTimeout(terminate, 1e3);
+    } else if (event === "heartbeat") {
+      heartbeat();
+      const now = Date.now();
+      if (now - lastSweep >= 6e4) {
+        for (const [key, until] of leases) if (until <= now) leases.delete(key);
+        lastSweep = now;
+      }
+    } else if ("port" in event) {
+      heartbeat();
+      if (!signal.aborted) onReady(event);
+    } else {
+      leases.set(event.key, event.until);
+    }
+  };
+  worker.on("message", handleMessage);
+  try {
+    await new Promise((resolve4) => worker.once("exit", () => resolve4()));
+  } finally {
+    clearTimeout(deadline);
+    worker.off("message", handleMessage);
+    signal.removeEventListener("abort", close);
+    try {
+      onUnavailable?.();
+    } finally {
+      if (!drained) {
+        removeListenerRecord(listenerRecord(settings.shadowDir, options.scoped ? options.port : void 0), options.instance);
+        if (leases.size) await recoverLeases(settings, leases);
+      }
+    }
+  }
+}
+function startHostedBridge(settings, options = {}) {
+  const stop = new AbortController();
+  const { signal } = stop;
+  const { onListening, onUnavailable, ...serverOptions } = options;
+  const binding = {
+    ...serverOptions,
+    scoped: options.scoped ?? false,
+    port: options.port ?? (options.scoped ? 0 : settings.gatewayPort),
+    instance: options.instance ?? randomUUID6()
+  };
+  const ready = Promise.withResolvers();
+  void ready.promise.catch(() => {
+  });
+  signal.addEventListener("abort", () => ready.reject(signal.reason), { once: true });
+  let bound = false;
+  function onReady(endpoint) {
+    if (endpoint.instance !== binding.instance || binding.port !== 0 && endpoint.port !== binding.port) {
+      stop.abort(Error("Unexpected Bridge endpoint"));
+      return;
+    }
+    binding.port = endpoint.port;
+    try {
+      onListening?.();
+    } catch {
+      stop.abort(Error("Bridge endpoint registration failed"));
+      return;
+    }
+    bound = true;
+    ready.resolve(endpoint);
+  }
+  async function supervise() {
+    let backoff = 150;
+    while (!signal.aborted) {
+      const started = Date.now();
+      try {
+        await watchWorker(settings, binding, stop, onReady, onUnavailable);
+      } catch {
+      }
+      if (signal.aborted) return;
+      if (binding.scoped && !bound) {
+        stop.abort(Error("Scoped Bridge failed to start"));
+        return;
+      }
+      if (!binding.scoped) binding.instance = randomUUID6();
+      if (Date.now() - started > 1e4) backoff = 150;
+      await delay(backoff, void 0, { signal }).catch(() => {
+      });
+      backoff = Math.min(3e3, backoff * 2);
+    }
+  }
+  if (!binding.scoped) watchPluginRemoval(stop);
+  const finished = Promise.resolve().then(supervise);
+  return {
+    ready: ready.promise,
+    signal,
+    close() {
+      stop.abort();
+      return finished;
+    }
+  };
+}
+
+// src/bridge/scoped.ts
+function inherit(configured, standard, original, managed) {
+  if (!original || upstreamBase(original) === managed) return upstreamBase(configured);
+  const base = upstreamBase(original);
+  if (configured !== standard && configured !== base) {
+    throw Error("Conflicting upstream addresses. Select one upstream for this AGY process.");
+  }
+  return base;
+}
+async function startClientBridge(settings, codeAssistUpstream, geminiApiUpstream, scope) {
+  const address = await openClientEndpoint(scope?.port);
+  const worker = startHostedBridge(settings, {
+    scoped: true,
+    port: address.port,
+    instance: scope?.instance,
+    socketPath: address.socketPath,
+    codeAssistUpstream,
+    geminiApiUpstream,
+    onListening: address.onListening,
+    onUnavailable: address.onUnavailable
+  });
+  let closed;
+  const close = () => closed ??= address.close(worker.close());
+  return { port: address.port, ready: worker.ready, close };
+}
+function startMcpBridge(settings) {
+  const scope = clientScope();
+  if (!scope) return startHostedBridge(settings);
+  const stop = new AbortController();
+  const { signal } = stop;
+  watchPluginRemoval(stop);
+  const stopped = new Promise((resolve4) => signal.addEventListener("abort", () => resolve4(), { once: true }));
+  async function standby(client) {
+    const record = listenerRecord(settings.shadowDir, client.port);
+    let owner = client.pid;
+    while (!signal.aborted) {
+      await delay2(400, void 0, { signal }).catch(() => {
+      });
+      if (signal.aborted || processExists(owner)) continue;
+      try {
+        const saved = JSON.parse(readFileSync4(record, "utf8"));
+        if (saved.instance !== client.instance || saved.port !== client.port) return;
+        owner = saved.pid;
+        if (processExists(owner)) continue;
+      } catch {
+        return;
+      }
+      let replacement;
+      try {
+        replacement = await startClientBridge(settings, settings.codeAssistUpstream, settings.geminiApiUpstream, client);
+        await Promise.race([replacement.ready, stopped]);
+        await stopped;
+        return;
+      } catch {
+      } finally {
+        await replacement?.close();
+      }
+    }
+  }
+  const finished = standby(scope);
+  return { signal, close() {
+    stop.abort();
+    return finished;
+  } };
+}
+function runClient(client, argv, env, endpoint) {
+  const program = resolveAgyClient(client);
+  const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;
+  return new Promise((resolve4, reject) => {
+    const child = spawn(program, args, {
+      env,
+      stdio: client === "cli" ? "inherit" : "ignore",
+      windowsHide: client === "cli"
+    });
+    const interrupt = () => {
+    };
+    const stop = () => child.kill("SIGTERM");
+    if (client === "cli") process.on("SIGINT", interrupt);
+    process.once("SIGTERM", stop);
+    function detach() {
+      process.off("SIGTERM", stop);
+      process.off("SIGINT", interrupt);
+    }
+    child.once("error", (error) => {
+      detach();
+      reject(error);
+    });
+    child.once("exit", (code, signal) => {
+      detach();
+      resolve4(code ?? (signal === "SIGINT" ? 130 : 1));
+    });
+  });
+}
+async function runScopedBridge(args, client = "cli") {
+  const argv = args[0] === "--" ? args.slice(1) : args;
+  if (isPluginDisabled()) return runClient(client, argv, process.env);
+  const settings = loadSettings(process.env, true);
+  const upstream = clientUpstream(client, argv);
+  const parent = clientScope();
+  if (parent && !upstream && (await probeBridgeHealth(parent.port, 500, settings.shadowDir)).owner === "client") {
+    return runClient(client, argv, process.env, "http://127.0.0.1:" + parent.port);
+  }
+  const managed = parent ? "http://127.0.0.1:" + parent.port : managedBridgeUrl(settings.shadowDir) ?? "";
+  const codeAssistUpstream = inherit(settings.codeAssistUpstream, DEFAULT_CODE_ASSIST, upstream ?? process.env.CLOUD_CODE_URL, managed);
+  const geminiApiUpstream = inherit(settings.geminiApiUpstream, DEFAULT_GEMINI, process.env.GOOGLE_GEMINI_BASE_URL, managed);
+  const bridge = await startClientBridge(settings, codeAssistUpstream, geminiApiUpstream);
+  const stop = new AbortController();
+  watchPluginRemoval(stop);
+  stop.signal.addEventListener("abort", () => {
+    void bridge.close().catch(() => {
+    });
+  }, { once: true });
+  try {
+    const ready = await bridge.ready;
+    const endpoint = "http://127.0.0.1:" + bridge.port;
+    stop.signal.throwIfAborted();
+    const env = {
+      ...process.env,
+      CLOUD_CODE_URL: endpoint,
+      GOOGLE_GEMINI_BASE_URL: endpoint,
+      SPINE_SCOPED_BRIDGE: process.pid + ":" + ready.instance,
+      SPINE_GATEWAY_PORT: String(bridge.port),
+      SPINE_SHADOW_DIR: settings.shadowDir,
+      SPINE_CODE_ASSIST_UPSTREAM: codeAssistUpstream,
+      SPINE_UPSTREAM_BASE_URL: geminiApiUpstream
+    };
+    const local = "127.0.0.1:" + bridge.port;
+    env.NO_PROXY = [process.env.NO_PROXY || process.env.no_proxy, local].filter(Boolean).join(",");
+    if (process.platform !== "win32") {
+      env.no_proxy = [process.env.no_proxy || process.env.NO_PROXY, local].filter(Boolean).join(",");
+    }
+    return await runClient(client, argv, env, endpoint);
+  } finally {
+    stop.abort();
+    await bridge.close();
+  }
+}
+
 // src/index.ts
-function parseFlagInt(args, flag) {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && args[idx + 1]) {
-    const n = Number.parseInt(args[idx + 1], 10);
-    if (Number.isFinite(n)) return n;
-  }
-  return void 0;
-}
-function parseFlagStr(args, flag) {
-  const idx = args.indexOf(flag);
-  if (idx !== -1 && args[idx + 1]) {
-    return args[idx + 1];
-  }
-  return void 0;
-}
 async function main() {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
@@ -15075,16 +16370,15 @@ async function main() {
         `agy-live-compact v${ENGINE_VERSION} \u2014 Antigravity host adapter for dsh-live-compact`,
         ``,
         `Usage:`,
-        `  agy-live-compact cli setup                              Configure CLOUD_CODE_URL / jetski.cloudCodeUrl & start Bridge`,
-        `  agy-live-compact cli teardown                           Restore direct endpoints & stop Bridge`,
+        `  agy-live-compact launch <cli|app|ide> [-- arguments]    Start Antigravity with a session-owned Bridge`,
+        `  agy-live-compact cli teardown                           Restore routes from a legacy installation`,
         `  agy-live-compact cli stats [--json]                     Show cumulative ingress archival, local cut and stage folding statistics`,
         `  agy-live-compact cli stats --review [--json]            Review recent cut batches and suffix rewrites`,
         `  agy-live-compact cli economics [--prices=i,r,w,o] [--calls=N] [--json]`,
         `  agy-live-compact cli mode [fusion|penro|classic]        View or switch compaction mode`,
         `  agy-live-compact cli doctor [--json]                    Verify SQLite FTS5, DACL, GB18030 & Bridge health`,
-        `  agy-live-compact cli bridge <start|stop|status>         Manage local Bridge daemon`,
-        `  agy-live-compact cli search <query...> [--json]         Search Shadow archives`,
-        `  agy-live-compact gateway [--port 18765]                 Run local Bridge in foreground`,
+        `  agy-live-compact cli bridge run -- [agy arguments]      Start AGY with a process-scoped Bridge`,
+        `  agy-live-compact cli bridge status [--json]             Show AGY Bridge owner and generation traffic`,
         `  agy-live-compact hook <session-start|pre-invocation|post-tool-use|stop>`,
         `  agy-live-compact mcp`
       ].join("\n")
@@ -15096,37 +16390,30 @@ async function main() {
     return;
   }
   if (cmd === "mcp") {
-    await runMcpServer();
-    return;
-  }
-  if (cmd === "gateway" || cmd === "bridge-daemon") {
-    const port = parseFlagInt(args, "--port");
-    const host = parseFlagStr(args, "--host");
-    const idleExitMinutes = parseFlagInt(args, "--idle-exit-minutes");
-    const codeAssistUpstream = parseFlagStr(args, "--code-assist-upstream");
-    const geminiApiUpstream = parseFlagStr(args, "--gemini-upstream");
-    const srv = await startSpineBridge({
-      port,
-      host,
-      idleExitMinutes,
-      codeAssistUpstream,
-      geminiApiUpstream
-    });
-    const addr = srv.address();
-    const boundPort = typeof addr === "object" && addr ? addr.port : port ?? 18765;
-    if (!args.includes("--quiet")) {
-      console.error(
-        `[agy-live-compact] Bridge v${ENGINE_VERSION} listening on http://${host ?? "127.0.0.1"}:${boundPort}`
-      );
+    const settings = loadSettings();
+    const root = path13.dirname(path13.dirname(fileURLToPath3(import.meta.url)));
+    if (process.platform === "win32" && path13.relative(root, process.cwd()) === "") {
+      process.env.SPINE_SHADOW_DIR = path13.resolve(settings.shadowDir);
+      process.chdir(os5.tmpdir());
     }
+    await runMcpServer(startMcpBridge(settings));
     return;
   }
-  if (cmd === "cli") {
-    await runCliCommand(args.slice(1));
+  if (cmd === "launch") {
+    const client = args[1];
+    if (client !== "cli" && client !== "app" && client !== "ide") {
+      throw Error("Expected launch cli, launch app or launch ide");
+    }
+    process.exitCode = await runScopedBridge(args.slice(2), client);
     return;
   }
-  if (["setup", "teardown", "bridge", "stats", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
-    await runCliCommand(args);
+  if (["cli", "setup", "teardown", "bridge", "stats", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
+    const cliArgs = cmd === "cli" ? args.slice(1) : args;
+    if (cliArgs[0] === "bridge" && cliArgs[1] === "run") {
+      process.exitCode = await runScopedBridge(cliArgs.slice(2));
+    } else {
+      await runCliCommand(cliArgs);
+    }
     return;
   }
   console.error(`Unknown command: ${cmd}. Run with --help for usage.`);
@@ -15136,15 +16423,21 @@ var isDirectEntry = (() => {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    const selfPath = fs11.realpathSync(fileURLToPath2(import.meta.url));
-    const entryPath = fs11.realpathSync(path9.resolve(argv1));
+    const selfPath = fs13.realpathSync(fileURLToPath3(import.meta.url));
+    const entryPath = fs13.realpathSync(path13.resolve(argv1));
     return selfPath === entryPath;
   } catch {
-    return path9.resolve(argv1) === path9.resolve(fileURLToPath2(import.meta.url));
+    return path13.resolve(argv1) === path13.resolve(fileURLToPath3(import.meta.url));
   }
 })();
-if (isDirectEntry) {
-  void main();
+if (!isMainThread2 && workerData3?.role === "agy-live-compact-bridge") {
+  await runBridgeWorker();
+} else if (isDirectEntry) {
+  main().catch((error) => {
+    const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL" ? "Check Bridge settings, upstream addresses and routing backup" : error.message;
+    console.error("[agy-live-compact]", message);
+    process.exitCode = 1;
+  });
 }
 export {
   ENGINE_VERSION,

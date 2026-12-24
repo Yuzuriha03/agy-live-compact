@@ -7,6 +7,9 @@ import { resolveEngine } from "../upstream/plan.js";
 import { DEFAULTS, ENGINE_DEFAULTS, engineConfig, hybridSettings, readSettings, routeSettings } from "../upstream/settings.js";
 import { ensureShadowDir, shadowMaxBytes } from "../upstream/shadow.js";
 
+export const DEFAULT_CODE_ASSIST = "https://daily-cloudcode-pa.googleapis.com";
+export const DEFAULT_GEMINI = "https://generativelanguage.googleapis.com";
+
 function nonEmptyString(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const t = val.trim();
@@ -98,7 +101,7 @@ export function ensureSecureSpineDir(dirPath: string): boolean {
   }
 }
 
-export function loadSettings(env: NodeJS.ProcessEnv = process.env): LiveCompactSettings {
+export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = false): LiveCompactSettings {
   const shadowDir = resolveSpineHome(env);
   const settingsFile = path.join(shadowDir, "settings.json");
 
@@ -107,11 +110,12 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): LiveCompactS
     try {
       if (!fs.lstatSync(settingsFile).isSymbolicLink()) {
         const parsed = JSON.parse(fs.readFileSync(settingsFile, "utf8"));
-        if (parsed && typeof parsed === "object") {
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
           fileCfg = parsed as Record<string, unknown>;
-        }
-      }
+        } else if (strict) throw Error("Invalid settings");
+      } else if (strict) throw Error("Invalid settings path");
     } catch {
+      if (strict) throw Error("Cannot read Bridge settings");
       fileCfg = {};
     }
   }
@@ -181,16 +185,41 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): LiveCompactS
   const chunkMinTokens = Math.min(Math.max(0, Math.floor(upstreamSpine.chunkMin)), chunkMaxTokens);
   const pointerTokens = upstreamSpine.pointerTokens > 0 ? Math.floor(upstreamSpine.pointerTokens) : chunkMaxTokens;
 
+  const backupFile = path.join(shadowDir, "bridge-setup-backup.json");
+  let inheritedUpstream: string | undefined;
+  let installedPort: number | undefined;
+  if (fs.existsSync(backupFile)) {
+    try {
+      const backup = JSON.parse(fs.readFileSync(backupFile, "utf8"));
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(backup.bridgeUrl) || !Array.isArray(backup.ideBackups)) {
+        throw Error("Invalid routing backup");
+      }
+      installedPort = Number(new URL(backup.bridgeUrl).port || 80);
+      inheritedUpstream = nonEmptyString(backup.inheritedUpstream);
+      if (!backup.generated && !inheritedUpstream) {
+        // Older installers only recorded the endpoints to restore on teardown.
+        const original = nonEmptyString(backup.prevWinUserCloudCodeUrl) ?? DEFAULT_CODE_ASSIST;
+        for (const item of backup.ideBackups) {
+          const ide = nonEmptyString(item.prevJetskiUrl);
+          if (ide && ide !== original) throw Error("Legacy clients had different upstreams");
+        }
+        inheritedUpstream = original;
+      }
+    } catch {
+      if (strict) throw Error("Cannot read saved Bridge routing");
+    }
+  }
   const codeAssistUpstream = (
     nonEmptyString(fileCfg.codeAssistUpstream) ||
     nonEmptyString(env.SPINE_CODE_ASSIST_UPSTREAM) ||
-    "https://daily-cloudcode-pa.googleapis.com"
+    inheritedUpstream ||
+    DEFAULT_CODE_ASSIST
   ).replace(/\/+$/, "");
 
   const geminiApiUpstream = (
     nonEmptyString(fileCfg.geminiApiUpstream) ||
     nonEmptyString(env.SPINE_UPSTREAM_BASE_URL) ||
-    "https://generativelanguage.googleapis.com"
+    DEFAULT_GEMINI
   ).replace(/\/+$/, "");
 
   const route = routeSettings({ ...fileCfg, engineMode: fileCfg.engineMode ?? fileCfg.engine }, env);
@@ -206,10 +235,21 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): LiveCompactS
       ? fileCfg.cardUsage
       : (parseBoolEnv(env.SPINE_CARD_USAGE) ?? false);
 
-  const autoStartBridge =
-    typeof fileCfg.autoStartBridge === "boolean"
-      ? fileCfg.autoStartBridge
-      : (parseBoolEnv(env.SPINE_AUTO_BRIDGE) ?? true);
+  if (strict) {
+    for (const name of ["upstreamProxy", "codeAssistUpstream", "geminiApiUpstream"]) {
+      if (fileCfg[name] !== undefined && !nonEmptyString(fileCfg[name])) throw Error("Invalid setting: " + name);
+    }
+    if (fileCfg.noProxy !== undefined && typeof fileCfg.noProxy !== "string" &&
+        !(Array.isArray(fileCfg.noProxy) && fileCfg.noProxy.every(item => typeof item === "string"))) {
+      throw Error("Invalid noProxy setting");
+    }
+  }
+  const upstreamProxy = nonEmptyString(fileCfg.upstreamProxy) ?? nonEmptyString(env.SPINE_UPSTREAM_PROXY) ?? "auto";
+  const noProxy = Array.isArray(fileCfg.noProxy)
+    ? fileCfg.noProxy.filter(item => typeof item === "string").join(",")
+    : nonEmptyString(fileCfg.noProxy) ?? "";
+  const proxyRefreshIntervalMs = typeof fileCfg.proxyRefreshIntervalMs === "number"
+    ? Math.max(250, Math.min(60_000, Math.floor(fileCfg.proxyRefreshIntervalMs))) : 2_000;
 
   const cooldownMs =
     typeof fileCfg.cooldownMs === "number" && fileCfg.cooldownMs >= 0
@@ -258,16 +298,19 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env): LiveCompactS
     retainTokens: engineSettings.retainTokens ?? ENGINE_DEFAULTS.retainTokens,
     shadowDir,
     shadowMaxBytes,
-    gatewayPort:
+    gatewayPort: (env.SPINE_SCOPED_BRIDGE ? parseIntEnv(env.SPINE_GATEWAY_PORT, 1) : undefined) ??
       (typeof fileCfg.gatewayPort === "number" && fileCfg.gatewayPort >= 1024
         ? Math.floor(fileCfg.gatewayPort)
         : undefined) ??
       parseIntEnv(env.SPINE_GATEWAY_PORT, 1024) ??
+      installedPort ??
       18_765,
     codeAssistUpstream,
     codeAssistFallbackUpstream: "https://cloudcode-pa.googleapis.com",
     geminiApiUpstream,
-    autoStartBridge,
+    upstreamProxy,
+    noProxy,
+    proxyRefreshIntervalMs,
     activeModel: nonEmptyString(fileCfg.activeModel) || nonEmptyString(env.SPINE_MODEL) || "gemini-2.5-pro",
     contextWindow:
       (typeof fileCfg.contextWindow === "number" && fileCfg.contextWindow >= 1000
@@ -284,11 +327,9 @@ export function saveModeSetting(mode: CompactMode, env: NodeJS.ProcessEnv = proc
   const settingsFile = path.join(shadowDir, "settings.json");
   let current: Record<string, unknown> = {};
   if (fs.existsSync(settingsFile)) {
-    try {
-      current = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
-    } catch {
-      current = {};
-    }
+    if (fs.lstatSync(settingsFile).isSymbolicLink()) throw Error("Unsafe settings path");
+    current = JSON.parse(fs.readFileSync(settingsFile, "utf8")) as Record<string, unknown>;
+    if (!current || typeof current !== "object" || Array.isArray(current)) throw Error("Invalid settings file");
   }
   current.mode = mode;
   delete current.localCut;

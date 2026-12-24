@@ -603,7 +603,7 @@ export async function handleRpcMessage(
   }
 }
 
-export async function runMcpServer(): Promise<void> {
+export async function runMcpServer(bridge?: { signal: AbortSignal; close(): Promise<void> }): Promise<void> {
   const settings = loadSettings();
   let storeInstance: ISpineStore | null = null;
   const inFlight = new Map<string | number, AbortController>();
@@ -654,17 +654,33 @@ export async function runMcpServer(): Promise<void> {
     }
   });
 
-  const cleanup = () => {
+  let closed = false;
+  const cleanup = async () => {
+    if (closed) return;
+    closed = true;
+    process.stdin.pause();
     for (const controller of inFlight.values()) controller.abort();
     inFlight.clear();
-    if (storeInstance) {
-      storeInstance.close();
-      storeInstance = null;
+    let exitCode = 0;
+    try {
+      storeInstance?.close();
+    } catch {
+      exitCode = 1;
     }
-    process.exit(0);
+    storeInstance = null;
+    try {
+      await bridge?.close();
+    } catch {
+      exitCode = 1;
+    }
+    process.exit(exitCode);
   };
 
+  bridge?.signal.addEventListener("abort", cleanup, { once: true });
   process.stdin.on("end", cleanup);
+  process.stdin.on("close", cleanup);
+  process.stdin.on("error", cleanup);
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
+  if (bridge?.signal.aborted) await cleanup();
 }
