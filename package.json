@@ -30,11 +30,9 @@
     "build": "node ./scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
-    "setup": "node --no-warnings ./dist/agy-live-compact.mjs cli setup",
     "teardown": "node --no-warnings ./dist/agy-live-compact.mjs cli teardown",
     "doctor": "node --no-warnings ./dist/agy-live-compact.mjs cli doctor",
-    "stats": "node --no-warnings ./dist/agy-live-compact.mjs cli stats",
-    "gateway": "node --no-warnings ./dist/agy-live-compact.mjs gateway"
+    "stats": "node --no-warnings ./dist/agy-live-compact.mjs cli stats"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

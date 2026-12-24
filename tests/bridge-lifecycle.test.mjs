@@ -1,0 +1,476 @@
+import assert from "node:assert/strict";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
+
+const execute = promisify(execFile);
+const main = new URL("../dist/agy-live-compact.mjs", import.meta.url);
+
+async function listen(server) {
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return server.address().port;
+}
+
+async function until(probe, label, ms = 12000) {
+  const deadline = Date.now() + ms;
+  do {
+    const result = await probe();
+    if (result) return result;
+    await delay(70);
+  } while (Date.now() < deadline);
+  assert.fail(label);
+}
+
+async function fixture(t, opts = {}) {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "AGY host "));
+  const plugin = opts.installed ? path.join(base, "config", "plugins", "agy-live-compact") : path.join(base, "plugin");
+  const shadow = path.join(base, "data");
+  const manifest = path.join(plugin, "plugin.json");
+  const bundle = path.join(plugin, "dist", "agy-live-compact.mjs");
+  const pid = path.join(shadow, "bridge.pid");
+  fs.mkdirSync(shadow);
+  fs.mkdirSync(path.dirname(bundle), { recursive: true });
+  fs.copyFileSync(new URL("../plugin.json", import.meta.url), manifest);
+  fs.copyFileSync(main, bundle);
+  const probe = http.createServer();
+  const port = opts.port ?? await listen(probe);
+  if (probe.listening) await new Promise(resolve => probe.close(resolve));
+  const env = {
+    ...process.env, PLUGIN_ROOT: plugin, SPINE_SHADOW_DIR: shadow,
+    SPINE_AUTO_BRIDGE: "0", SPINE_UPSTREAM_PROXY: "direct",
+  };
+  for (const key of ["CLOUD_CODE_URL", "GOOGLE_GEMINI_BASE_URL", "SPINE_SCOPED_BRIDGE",
+    "SPINE_GATEWAY_PORT", "SPINE_CODE_ASSIST_UPSTREAM", "SPINE_UPSTREAM_BASE_URL"]) delete env[key];
+  const config = {
+    gatewayPort: port, autoStartBridge: false,
+    codeAssistUpstream: opts.upstream ?? "http://127.0.0.1:1",
+    keepRounds: 1, minTokens: 3000, chunkMin: 600, keepRoundTokens: 3000,
+    stageFold: false,
+  };
+  fs.writeFileSync(path.join(shadow, "settings.json"), JSON.stringify(config));
+  const url = "http://127.0.0.1:" + port;
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients) {
+      if (client.child.exitCode === null && !client.child.signalCode) client.child.kill();
+      await client.exited;
+    }
+    fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+  });
+  async function health() {
+    if (!fs.existsSync(pid)) return;
+    try {
+      const owner = JSON.parse(fs.readFileSync(pid, "utf8"));
+      const data = await (await fetch(url + "/healthz", { signal: AbortSignal.timeout(900) })).json();
+      if (data.pid === owner.pid && data.instance === owner.instance) return data;
+    } catch {}
+  }
+  async function start(overrides = {}) {
+    const child = spawn(process.execPath, ["--no-warnings", bundle, "mcp"], {
+      env: { ...env, ...overrides }, cwd: plugin, stdio: "pipe", windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr.on("data", chunk => { stderr += chunk; });
+    const exited = once(child, "close");
+    const lines = createInterface({ input: child.stdout });
+    const replies = new Map();
+    lines.on("line", line => {
+      const json = JSON.parse(line);
+      replies.set(json.id, json);
+    });
+    let seq = 0;
+    const rpc = method => {
+      const id = ++seq;
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }) + "\n");
+      return until(() => replies.get(id), "missing response to " + method);
+    };
+    const client = {
+      child, exited, rpc,
+      async close() {
+        child.stdin.end();
+        const [code] = await exited;
+        assert.equal(code, 0);
+        assert.equal(stderr, "");
+      },
+    };
+    clients.push(client);
+    const init = await rpc("initialize");
+    assert.equal(init.result.serverInfo.name, "agy-live-compact");
+    return client;
+  }
+  return { plugin, shadow, bundle, manifest, pid, env, url, start, health };
+}
+
+// Exercise the packaged launcher, substituting only the installed AGY executable.
+async function launchFixture(t, script) {
+  const upstream = http.createServer((req, res) => res.end(req.url));
+  t.after(() => upstream.close());
+  const base = "http://127.0.0.1:" + await listen(upstream);
+  const f = await fixture(t, { port: upstream.address().port });
+  fs.writeFileSync(path.join(f.shadow, "settings.json"), JSON.stringify({ gatewayPort: upstream.address().port }));
+  const source = fs.readFileSync(f.bundle, "utf8")
+    .replace("const program = resolveAgyClient(client);", "const program = process.execPath;")
+    .replace("const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;",
+      "const args = [process.env.TEST_CLIENT, client, ...(endpoint ? agyClientArgs(client, argv, endpoint) : argv)];");
+  assert.ok(source.includes("const program = process.execPath;"));
+  assert.ok(source.includes("[process.env.TEST_CLIENT, client, ...(endpoint ? agyClientArgs(client, argv, endpoint) : argv)]"));
+  fs.writeFileSync(f.bundle, source);
+  const report = path.join(f.shadow, "observed.json");
+  Object.assign(f.env, {
+    TEST_CLIENT: path.join(f.shadow, "client.mjs"), TEST_REPORT: report,
+    CLOUD_CODE_URL: base + "/prior", GOOGLE_GEMINI_BASE_URL: base + "/standard",
+    NO_PROXY: "internal.invalid",
+  });
+  fs.writeFileSync(f.env.TEST_CLIENT, `
+    import fs from "node:fs";
+    import { setTimeout as delay } from "node:timers/promises";
+    const url = process.env.CLOUD_CODE_URL;
+    const health = async () => (await fetch(url + "/healthz", { signal: AbortSignal.timeout(3500) })).json();
+    const before = await health();
+    const write = data => fs.writeFileSync(process.env.TEST_REPORT, JSON.stringify(data));
+    ${script}
+  `);
+  const run = (...args) => execute(process.execPath, ["--no-warnings", f.bundle, ...args], {
+    env: f.env, windowsHide: true, timeout: 20000,
+  });
+  const read = () => JSON.parse(fs.readFileSync(report, "utf8"));
+  return { ...f, base, report, run, read };
+}
+
+test("AGY launch binds before the first request and keeps both inherited upstreams process-local", async t => {
+  const f = await launchFixture(t, `
+    const code = await (await fetch(url + "/v1internal:loadCodeAssist")).text();
+    const api = await (await fetch(process.env.GOOGLE_GEMINI_BASE_URL + "/v1beta/models")).text();
+    write({ url, code, api, before, args: process.argv.slice(2), exclude: process.env.NO_PROXY });
+  `);
+  const option = "--cloud_code_endpoint=";
+  for (const [args, expected, prefix] of [
+    [["launch", "cli", "--", "a b"], ["cli", "--no-server", "a b"], "/prior"],
+    [["cli", "bridge", "run", "--", "--no-server", "a b"], ["cli", "--no-server", "a b"], "/prior"],
+    [["launch", "app", "--", "--cloud-code-endpoint", f.base + "/app", "--", "--cloud_code_endpoint=literal"],
+      ["app", option, "--", "--cloud_code_endpoint=literal"], "/app"],
+    [["launch", "cli", "--", "acp", option + f.base + "/acp"], ["cli", "acp", option], "/acp"],
+    [["launch", "ide", "--", "--new-window", "a b"], ["ide", "--new-window", "a b"], "/prior"],
+  ]) {
+    await f.run(...args);
+    const r = f.read();
+    assert.equal(r.before.owner, "client");
+    assert.notEqual(r.url, f.base);
+    assert.ok(Number(new URL(r.url).port) >= 49152);
+    assert.equal(r.exclude, "internal.invalid," + new URL(r.url).host);
+    assert.equal(r.code, prefix + "/v1internal:loadCodeAssist");
+    assert.equal(r.api, "/standard/v1beta/models");
+    assert.deepEqual(r.args, expected.map(v => v === option ? option + r.url : v));
+    assert.equal(f.env.CLOUD_CODE_URL, f.base + "/prior");
+    assert.deepEqual(fs.readdirSync(f.shadow).filter(n => n.startsWith("bridge")), []);
+    await assert.rejects(fetch(r.url + "/healthz"));
+    fs.unlinkSync(f.report);
+  }
+  await assert.rejects(f.run("launch", "app", "--", "--cloud_code_endpoint"), /Expected a Cloud Code endpoint/);
+  assert.ok(!fs.existsSync(f.report));
+});
+
+test("AGY owns the entire lifecycle even with old setup, start and stop commands", async t => {
+  const f = await fixture(t);
+  for (const argv of [["setup", "--unattended"], ["bridge", "start"], ["bridge", "stop"]]) {
+    const result = await execute(process.execPath, [f.bundle, "cli", ...argv, "--json"], {
+      env: f.env, windowsHide: true,
+    });
+    assert.equal(JSON.parse(result.stdout).changed, false);
+  }
+  assert.deepEqual(fs.readdirSync(f.shadow), ["settings.json"]);
+  const client = await f.start();
+  const first = await until(f.health, "missing MCP listener");
+  await execute(process.execPath, [f.bundle, "cli", "bridge", "stop"], { env: f.env, windowsHide: true });
+  assert.equal((await f.health()).instance, first.instance);
+  await client.close();
+});
+
+test("the AGY MCP takes the same client port only after the launcher dies", { timeout: 28000 }, async t => {
+  const f = await launchFixture(t, `
+    const scope = {};
+    for (const key of ["CLOUD_CODE_URL", "GOOGLE_GEMINI_BASE_URL", "SPINE_SCOPED_BRIDGE",
+      "SPINE_GATEWAY_PORT", "SPINE_CODE_ASSIST_UPSTREAM", "SPINE_UPSTREAM_BASE_URL"]) scope[key] = process.env[key];
+    write({ scope, before });
+    for (let i = 0; i < 180 && fs.existsSync(process.env.TEST_REPORT); i++) await delay(100);
+  `);
+  const launcher = spawn(process.execPath, [f.bundle, "launch", "ide"], {
+    env: f.env, stdio: "ignore", windowsHide: true,
+  });
+  const exited = once(launcher, "exit");
+  try {
+    await until(() => fs.existsSync(f.report), "client never started");
+    const { scope, before } = f.read();
+    const host = await f.start(scope);
+    const url = scope.CLOUD_CODE_URL;
+    const current = async () => {
+      try {
+        return await (await fetch(url + "/healthz", { signal: AbortSignal.timeout(600) })).json();
+      } catch {}
+    };
+    assert.equal((await current()).pid, launcher.pid);
+    assert.ok(!fs.existsSync(f.pid));
+    const begin = performance.now();
+    launcher.kill("SIGKILL");
+    await exited;
+    const active = await until(async () => {
+      const h = await current();
+      return h?.pid === host.child.pid && h;
+    }, "AGY MCP did not recover the dead launcher", 8500);
+    t.diagnostic("AGY takeover in " + Math.round(performance.now() - begin) + " ms");
+    assert.equal(active.instance, before.instance);
+    assert.equal(await (await fetch(url + "/v1internal:loadCodeAssist")).text(), "/prior/v1internal:loadCodeAssist");
+    fs.unlinkSync(f.report);
+    await host.close();
+    await assert.rejects(fetch(url + "/healthz"));
+    assert.deepEqual(fs.readdirSync(f.shadow).filter(n => n.endsWith(".pid")), []);
+  } finally {
+    if (launcher.exitCode === null && !launcher.signalCode) launcher.kill();
+    fs.rmSync(f.report, { force: true });
+  }
+});
+
+test("MCP owns the listener for its entire stdio lifetime, even with old opt-out settings", async t => {
+  const f = await fixture(t);
+  const host = await f.start();
+  const ready = await until(f.health, "listener missing");
+  assert.equal(ready.pid, host.child.pid);
+  assert.equal(ready.successfulGenerations, 0);
+  const { stdout } = await execute(process.execPath, [f.bundle, "cli", "bridge", "status", "--json"], {
+    env: f.env, windowsHide: true,
+  });
+  assert.equal(JSON.parse(stdout).bridge.instance, ready.instance);
+  assert.equal((await fetch(f.url + "/__shutdown", {
+    method: "POST", headers: { "x-spine-instance": ready.instance },
+  })).status, 404);
+  assert.equal((await f.health()).instance, ready.instance);
+  assert.equal((await host.rpc("tools/list")).result.tools[0].name, "context");
+  await host.close();
+  assert.ok(!fs.existsSync(f.pid));
+  await assert.rejects(fetch(f.url + "/healthz"));
+  assert.deepEqual(fs.readdirSync(f.shadow).filter(file => /launcher|startup|backup|paused|maintenance\.vbs|\.lock/.test(file)), []);
+});
+
+test("an unrelated proxy keeps its port and sees no traffic while MCP remains usable", async t => {
+  const seen = [];
+  const other = http.createServer((req, res) => {
+    seen.push(req.url);
+    res.end("other");
+  });
+  const f = await fixture(t, { port: await listen(other) });
+  t.after(() => other.close());
+  const client = await f.start();
+  await delay(1800);
+  assert.ok(!fs.existsSync(f.pid));
+  assert.deepEqual((await client.rpc("ping")).result, {});
+  assert.deepEqual(seen, []);
+  assert.equal(await (await fetch(f.url)).text(), "other");
+  await new Promise(resolve => other.close(resolve));
+  const ready = await until(f.health, "failed to bind after release");
+  assert.equal(ready.pid, client.child.pid);
+  await client.close();
+});
+
+test("closing one of two hosts hands off to the other, without a separate daemon", async t => {
+  const f = await fixture(t);
+  const first = await f.start();
+  const original = await until(f.health, "first listener missing");
+  const second = await f.start();
+  assert.equal((await f.health()).instance, original.instance);
+  await first.close();
+  const next = await until(async () => {
+    const status = await f.health();
+    return status?.pid === second.child.pid && status;
+  }, "second host did not take ownership");
+  assert.notEqual(next.instance, original.instance);
+  await second.close();
+  assert.equal(fs.existsSync(f.pid), false);
+});
+
+test("an in-place update is tolerated and uninstall releases a live MCP working directory", async t => {
+  const f = await fixture(t);
+  const client = await f.start();
+  const before = await until(f.health, "not ready");
+  const saved = f.manifest + ".updating";
+  fs.renameSync(f.manifest, saved);
+  await delay(550);
+  fs.renameSync(saved, f.manifest);
+  await delay(2100);
+  assert.equal((await f.health()).instance, before.instance);
+  fs.renameSync(f.plugin, f.plugin + ".uninstalled");
+  await until(() => client.child.exitCode !== null, "host did not exit on uninstall");
+  assert.equal((await client.exited)[0], 0);
+  assert.equal(fs.existsSync(f.pid), false);
+  await assert.rejects(fetch(f.url + "/healthz"));
+});
+
+test("AGY's plugin switch releases an installed Bridge even if stdio stays open", async t => {
+  const f = await fixture(t, { installed: true });
+  const config = path.resolve(f.plugin, "..", "..", "config.json");
+  const host = await f.start();
+  const first = await until(f.health, "listener missing");
+  fs.writeFileSync(config, "{");
+  await delay(700);
+  assert.equal((await f.health()).instance, first.instance);
+  fs.writeFileSync(config, JSON.stringify({ plugins: { other: { enabled: false } } }));
+  await delay(700);
+  assert.equal((await f.health()).instance, first.instance);
+  const disabled = JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } });
+  fs.writeFileSync(config, disabled);
+  await until(() => host.child.exitCode !== null, "AGY disable did not stop the Bridge");
+  assert.equal((await host.exited)[0], 0);
+  assert.equal(fs.readFileSync(config, "utf8"), disabled);
+  assert.ok(!fs.existsSync(f.pid));
+  await assert.rejects(fetch(f.url + "/healthz"));
+  fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: true } } }));
+  const next = await f.start();
+  assert.notEqual((await until(f.health, "re-enable did not start Bridge")).instance, first.instance);
+  await next.close();
+});
+
+test("MCP shutdown drains the accepted stream and removes only its own listener", async t => {
+  const end = Promise.withResolvers();
+  const upstream = http.createServer(async (_req, res) => {
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: first\n\n");
+    await end.promise;
+    res.end("data: final\n\n");
+  });
+  const f = await fixture(t, { upstream: "http://127.0.0.1:" + await listen(upstream) });
+  t.after(() => { end.resolve(); upstream.closeAllConnections(); upstream.close(); });
+  const host = await f.start();
+  await until(f.health, "listener missing");
+  const stream = await fetch(f.url + "/v1internal:streamGenerateContent?alt=sse", { method: "POST", body: "{}" });
+  const reader = stream.body.getReader();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), "data: first\n\n");
+  const closed = host.close();
+  await until(async () => !(await f.health()), "listener is still accepting new requests");
+  assert.equal(host.child.exitCode, null);
+  end.resolve();
+  let rest = "";
+  for (;;) {
+    const part = await reader.read();
+    if (part.done) break;
+    rest += Buffer.from(part.value).toString();
+  }
+  assert.equal(rest, "data: final\n\n");
+  await closed;
+  assert.ok(!fs.existsSync(f.pid));
+});
+
+function injectWorkerFault(f, fault) {
+  const source = fs.readFileSync(f.bundle, "utf8");
+  const hook = "const pulse = setInterval(";
+  assert.equal(source.split(hook).length, 2);
+  const marker = path.join(f.shadow, "crash-once");
+  const inject = `const faultFile = ${JSON.stringify(marker)};
+    const crashTimer = setInterval(() => {
+      if (testFs.existsSync(faultFile)) {
+        testFs.unlinkSync(faultFile);
+        ${fault}
+      }
+    }, 60);
+    crashTimer.unref();
+    `;
+  fs.writeFileSync(f.bundle, source.replace(hook, inject + hook) + '\nimport testFs from "node:fs";\n');
+  return marker;
+}
+
+test("a worker crash recovers inside the same MCP process", async t => {
+  const f = await fixture(t);
+  const marker = injectWorkerFault(f, "process.exit(17);");
+  const host = await f.start();
+  const ready = await until(f.health, "listener missing");
+  fs.writeFileSync(marker, "once");
+  const restarted = await until(async () => {
+    const h = await f.health();
+    return h && h.instance !== ready.instance && h;
+  }, "worker failed to restart");
+  assert.equal(restarted.pid, host.child.pid);
+  assert.deepEqual((await host.rpc("ping")).result, {});
+  await host.close();
+});
+
+test("a frozen worker is replaced on the same reserved client port in seconds", { timeout: 25000 }, async t => {
+  const f = await launchFixture(t, `
+    const marker = process.env.TEST_FAULT;
+    fs.writeFileSync(marker, "once");
+    for (let i = 0; i < 200 && fs.existsSync(marker); i++) await delay(20);
+    if (fs.existsSync(marker)) throw Error("Fault was not activated");
+    const start = Date.now();
+    while (Date.now() - start < 11000) {
+      try {
+        const h = await health();
+        const result = await fetch(url + "/v1internal:loadCodeAssist");
+        write({ url, before, after: h, route: await result.text(), elapsed: Date.now() - start });
+        break;
+      } catch { await delay(80); }
+    }
+  `);
+  f.env.TEST_FAULT = injectWorkerFault(f, "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);");
+  await f.run("launch", "cli");
+  const result = f.read();
+  assert.equal(result.before.pid, result.after.pid);
+  assert.equal(result.before.instance, result.after.instance);
+  assert.equal(result.route, "/prior/v1internal:loadCodeAssist");
+  t.diagnostic("Unresponsive worker recovered in " + result.elapsed + " ms");
+  assert.ok(result.elapsed < 10000);
+  await assert.rejects(fetch(result.url + "/healthz"));
+});
+
+test("actual forwarded bodies, completed replies and shorter uploads have separate counts", async t => {
+  const bodies = [];
+  const upstream = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    bodies.push(body);
+    res.writeHead(bodies.length === 1 ? 503 : 200, { "content-type": "application/json" });
+    res.end("{}");
+  });
+  const f = await fixture(t, { upstream: "http://127.0.0.1:" + await listen(upstream) });
+  t.after(() => upstream.close());
+  const host = await f.start();
+  await until(f.health, "listener missing");
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const history = ["a", "b", "c", "d"].flatMap(id => [
+    { role: "model", parts: [{ functionCall: { id, name: "read_file", args: { Path: id } } }] },
+    { role: "model", parts: [{ functionResponse: { id, name: "read_file", response: { output: "tool text\n".repeat(1400) } } }] },
+  ]);
+  const post = async contents => {
+    const payload = {
+      model: "gemini-2.5-pro", project: "synthetic", requestType: "agent",
+      requestId: "agent/56ba4911-34be-4833-b36c-e372414e961d/2/1a8b61bb-59d3-4e1a-8b9f-f184a5f25b37/1",
+      request: { contents, tools: [] },
+    };
+    const body = JSON.stringify(payload);
+    const res = await fetch(f.url + "/v1internal:generateContent", {
+      method: "POST", body, headers: { "content-type": "application/json" },
+    });
+    await res.text();
+    return { status: res.status, shorter: bodies.at(-1).length < body.length };
+  };
+  const first = user("begin");
+  assert.equal((await post([first])).status, 503);
+  assert.equal((await post([first])).status, 200);
+  const result = await post([first, ...history, { role: "model", parts: [{ text: "done" }] }, user("next")]);
+  assert.equal(result.shorter, true);
+  const h = await f.health();
+  assert.deepEqual([h.generationRequests, h.successfulGenerations, h.shortenedGenerations], [3, 2, 1]);
+  async function activeLeases() {
+    const result = await execute(process.execPath, ["--no-warnings", f.bundle, "cli", "stats", "--json"], {
+      env: f.env, windowsHide: true,
+    });
+    return JSON.parse(result.stdout).bridgeActiveSessions;
+  }
+  assert.equal(await activeLeases(), 1);
+  await host.close();
+  assert.equal(await activeLeases(), 0);
+});

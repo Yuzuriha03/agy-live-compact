@@ -5,13 +5,31 @@ import { decodeToolBuffer } from "../cutter/encoding.js";
 import { ENGINE_VERSION, openSpineStore } from "../storage/shadow-db.js";
 import type { CompactMode } from "../types.js";
 import {
-  ensureBridgeDaemonRunning,
-  inspectBridgeWiring,
+  type BridgeHealthStatus,
   probeBridgeHealth,
-  setupBridgeEnvironment,
-  stopBridgeDaemon,
   teardownBridgeEnvironment,
 } from "./bridge-manager.js";
+
+function bridgeHost(bridge: BridgeHealthStatus): string {
+  if (!bridge.alive) return "unavailable";
+  switch (bridge.owner) {
+    case "mcp": return "AGY-managed (MCP)";
+    case "client": return "AGY-managed (client)";
+    case "daemon": return "legacy daemon";
+    default: return "unknown";
+  }
+}
+
+function listenerSummary(bridge: BridgeHealthStatus): string {
+  if (!bridge.alive) return `Bridge unavailable on port ${bridge.port}`;
+  return `Listening on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"}, mode=${bridge.mode ?? "unknown"}, host=${bridgeHost(bridge)})`;
+}
+
+function generationSummary(bridge: BridgeHealthStatus): string {
+  if (!bridge.alive) return "Generation traffic unverified";
+  return `This instance: sent=${bridge.generationRequests ?? "unknown"}, ` +
+    `successful=${bridge.successfulGenerations ?? "unknown"}, shortened=${bridge.shortenedGenerations ?? "unknown"}`;
+}
 
 function isUnsafeCrossOsMount(p: string): boolean {
   const norm = p.replace(/\\/g, "/").toLowerCase();
@@ -23,6 +41,17 @@ function isUnsafeCrossOsMount(p: string): boolean {
 export async function runCliCommand(args: string[]): Promise<void> {
   const sub = (args[0] || "stats").trim().toLowerCase();
   const asJson = args.includes("--json");
+  const action = sub === "bridge" ? args[1]?.trim().toLowerCase() : undefined;
+  if (sub === "setup" || action === "start" || action === "stop") {
+    const message = "AGY manages the Bridge lifecycle. This command has no effect.";
+    console.log(asJson ? JSON.stringify({ changed: false, message }) : message);
+    return;
+  }
+  if (sub === "bridge" && args.slice(1).some(arg => arg !== "--json" && arg.trim().toLowerCase() !== "status")) {
+    console.error("Usage: agy-live-compact cli bridge status [--json]");
+    process.exitCode = 1;
+    return;
+  }
   const settings = loadSettings();
   if (sub === "economics" || (sub === "stats" && args.includes("--review"))) {
     const report = sub === "economics"
@@ -32,42 +61,14 @@ export async function runCliCommand(args: string[]): Promise<void> {
     return;
   }
 
-  if (sub === "setup") {
-    const res = await setupBridgeEnvironment(settings);
-    if (asJson) {
-      console.log(JSON.stringify(res, null, 2));
-      return;
-    }
-    console.log(`=== agy-live-compact v${ENGINE_VERSION} — Google Subscription Bridge Setup ===`);
-    console.log(`Bridge Endpoint     : ${res.bridgeUrl} (${res.daemonAlive ? `RUNNING, pid=${res.daemonPid ?? "?"}` : "NOT RUNNING"})`);
-    if (process.platform === "win32") {
-      console.log(`User Env (CLI/VSCode): CLOUD_CODE_URL=${res.bridgeUrl} (${res.winUserEnvConfigured ? "configured" : "manual set needed"})`);
-    } else if (res.posixEnvFile) {
-      console.log(`POSIX Env File      : source "${res.posixEnvFile}"`);
-    }
-    console.log(
-      `Antigravity IDE     : ${
-        res.updatedIdeSettings.length > 0
-          ? `jetski.cloudCodeUrl configured in ${res.updatedIdeSettings.join(", ")}`
-          : "no existing Antigravity IDE User/settings.json found (will use CLOUD_CODE_URL)"
-      }`
-    );
-    if (res.autostartInstalled) {
-      console.log(`Reboot Autostart    : ${res.autostartInstalled}`);
-    }
-    console.log(`Desktop App Launcher: ${res.desktopLauncherCreated}`);
-    console.log(`Note: Restart open Antigravity IDE / VS Code / terminal windows once so the new CLOUD_CODE_URL takes effect.`);
-    return;
-  }
-
   if (sub === "teardown") {
     const res = await teardownBridgeEnvironment(settings);
     if (asJson) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
-    console.log(`=== agy-live-compact v${ENGINE_VERSION} — Bridge Teardown Complete ===`);
-    console.log(`Bridge Daemon Stopped : ${res.daemonStopped}`);
+    console.log(`=== agy-live-compact v${ENGINE_VERSION} — Legacy Bridge restoration ===`);
+    console.log(`Legacy daemon stopped : ${res.daemonStopped}`);
     if (process.platform === "win32") {
       console.log(`User CLOUD_CODE_URL   : ${res.winUserEnvRestored ? "restored/cleared" : "unchanged"}`);
     }
@@ -77,28 +78,14 @@ export async function runCliCommand(args: string[]): Promise<void> {
   }
 
   if (sub === "bridge") {
-    const action = (args[1] || "status").trim().toLowerCase();
-    if (action === "start") {
-      const st = await ensureBridgeDaemonRunning(settings, true);
-      console.log(asJson ? JSON.stringify(st) : `Bridge ${st.alive ? `running on http://127.0.0.1:${st.port} (pid=${st.pid ?? "?"})` : "failed to start"}`);
-      if (!st.alive) process.exit(1);
-      return;
-    }
-    if (action === "stop") {
-      const stopped = await stopBridgeDaemon(settings.gatewayPort, settings.shadowDir);
-      console.log(asJson ? JSON.stringify({ stopped }) : `Bridge stopped=${stopped}`);
-      return;
-    }
-    const st = await probeBridgeHealth(settings.gatewayPort);
-    const wiring = inspectBridgeWiring(settings.shadowDir);
+    const bridge = await probeBridgeHealth(settings.gatewayPort, undefined, settings.shadowDir);
     console.log(
       asJson
-        ? JSON.stringify({ bridge: st, wiring }, null, 2)
+        ? JSON.stringify({ bridge }, null, 2)
         : [
-            `Bridge Daemon : ${st.alive ? `ALIVE (http://127.0.0.1:${st.port}, pid=${st.pid ?? "?"}, mode=${st.mode ?? settings.mode})` : `OFFLINE (port ${st.port})`}`,
-            `Process Env   : CLOUD_CODE_URL=${wiring.envCloudCodeUrl ?? "(unset)"}`,
-            ...(process.platform === "win32" ? [`Win User Env  : CLOUD_CODE_URL=${wiring.winUserCloudCodeUrl ?? "(unset)"}`] : []),
-            `IDE Settings  : ${wiring.ideSettingsConfigured.length > 0 ? wiring.ideSettingsConfigured.join("; ") : "(not set)"}`,
+            `Listener      : ${listenerSummary(bridge)}`,
+            `Generations   : ${generationSummary(bridge)}`,
+            `Last outbound : ${bridge.proxyRoute ?? "unavailable"}`,
           ].join("\n")
     );
     return;
@@ -136,7 +123,7 @@ export async function runCliCommand(args: string[]): Promise<void> {
   try {
     if (sub === "stats") {
       const stats = store.getStats(settings);
-      const bridge = await probeBridgeHealth(settings.gatewayPort);
+      const bridge = await probeBridgeHealth(settings.gatewayPort, undefined, settings.shadowDir);
       if (asJson) {
         console.log(JSON.stringify({ ...stats, bridge }, null, 2));
         return;
@@ -147,9 +134,8 @@ export async function runCliCommand(args: string[]): Promise<void> {
       console.log(
         `Mode             : ${stats.mode} (localCut=${stats.layers.localCut}, ingressOffload=${stats.layers.ingressOffload}, stageFold=${stats.layers.stageFold}, midTurn=${stats.layers.midTurnCut})`
       );
-      console.log(
-        `Bridge           : ${bridge.alive ? `ACTIVE on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"})` : `INACTIVE (run 'cli setup' to activate localCut & ephemeral stageFold)`}`
-      );
+      console.log(`Bridge           : ${listenerSummary(bridge)}`);
+      console.log(`Generations      : ${generationSummary(bridge)}`);
       console.log(`Storage Backend  : ${stats.backend} (${stats.dbPath})`);
       console.log(`Shadow storage   : ${mbUsed} MiB / ${mbCap} MiB (${stats.totalBlobs} blobs)`);
       console.log(`  - L1 Ingress archival : ${stats.byKind.ingress.count} entries (~${stats.byKind.ingress.tokens} tokens archived)`);
@@ -161,7 +147,7 @@ export async function runCliCommand(args: string[]): Promise<void> {
       console.log(
         `Token estimates  : ~${stats.cuts.savedTokens} cut-saved tokens | ~${stats.cuts.rewriteTokens} rewrite tokens | ~${stats.totalSavedTokensEst} cumulative saved`
       );
-      console.log(`Sessions Tracked : ${stats.activeSessions} total (${stats.bridgeActiveSessions} active on Bridge)`);
+      console.log(`Sessions Tracked : ${stats.activeSessions} total (${stats.bridgeActiveSessions} with active Bridge leases)`);
       return;
     }
 
@@ -216,13 +202,9 @@ export async function runCliCommand(args: string[]): Promise<void> {
       });
       const hit = store.findMatches(["SUBSTRING_CHECK"], "__doctor__", 5);
       store.deleteBlob(probeRef, "__doctor__");
-      const bridge = await probeBridgeHealth(settings.gatewayPort);
-      const wiring = inspectBridgeWiring(settings.shadowDir);
-      const hasAnyWiring = Boolean(
-        wiring.envCloudCodeUrl ||
-          wiring.winUserCloudCodeUrl ||
-          wiring.ideSettingsConfigured.length > 0
-      );
+      const bridge = await probeBridgeHealth(settings.gatewayPort, undefined, settings.shadowDir);
+      const hosted = bridge.owner === "mcp" || bridge.owner === "client";
+      const generationPassed = bridge.alive && (bridge.generationRequests ?? 0) > 0 && (bridge.successfulGenerations ?? 0) > 0;
 
       const checks = [
         {
@@ -254,15 +236,18 @@ export async function runCliCommand(args: string[]): Promise<void> {
         },
         {
           check: "spine_bridge_and_wiring",
-          status: bridge.alive && hasAnyWiring ? "PASS" : bridge.alive || hasAnyWiring ? "WARN" : "WARN",
-          detail: bridge.alive
-            ? `Bridge ALIVE on http://127.0.0.1:${bridge.port} (pid=${bridge.pid ?? "?"}) | CLOUD_CODE_URL=${wiring.winUserCloudCodeUrl ?? wiring.envCloudCodeUrl ?? "unset"} | IDE=${wiring.ideSettingsConfigured.length > 0 ? "configured" : "unset"}`
-            : `Bridge not yet configured/running on port ${settings.gatewayPort} — run 'cli setup' once to activate Google Subscription localCut & ephemeral stageFold`,
+          status: bridge.alive && hosted ? "PASS" : "WARN",
+          detail: listenerSummary(bridge),
+        },
+        {
+          check: "spine_bridge_generations",
+          status: generationPassed ? "PASS" : "WARN",
+          detail: generationSummary(bridge),
         },
       ];
 
       if (asJson) {
-        console.log(JSON.stringify({ ok: checks.every((c) => c.status !== "FAIL"), checks }, null, 2));
+        console.log(JSON.stringify({ ok: checks.every((c) => c.status !== "FAIL"), checks, bridge }, null, 2));
       } else {
         for (const c of checks) {
           console.log(`[${c.status.padEnd(4)}] ${c.check.padEnd(28)} ${c.detail}`);
@@ -274,7 +259,7 @@ export async function runCliCommand(args: string[]): Promise<void> {
       return;
     }
 
-    console.error(`Unknown cli subcommand "${sub}". Supported: setup | teardown | bridge | stats | doctor | mode | search | gc`);
+    console.error(`Unknown cli subcommand "${sub}". Supported: bridge status | stats | economics | doctor | mode | search | gc | teardown`);
     process.exit(1);
   } finally {
     store.close();

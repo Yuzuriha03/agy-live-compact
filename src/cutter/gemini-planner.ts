@@ -636,7 +636,8 @@ export function applyGeminiLocalCuts(
   settings: LiveCompactSettings,
   store: ISpineStore,
   urlPath = "",
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  onGatewayLease?: (session: string, until: number) => void
 ): LocalCutOutcome {
   const env = extractProtocolEnvelope(payload, urlPath);
   const origContents = env.contents;
@@ -693,6 +694,7 @@ export function applyGeminiLocalCuts(
     };
   }
   const sess = store.touchGatewayLease(conversationKey, 600_000, settings.mode);
+  onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
 
   // Hydrate upstream `PolicyController` + `SessionEstimators` upfront so persistent `firstStepPrefixCommit`
   // and `observedModelFps` are available immediately.

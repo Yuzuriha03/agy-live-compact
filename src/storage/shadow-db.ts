@@ -260,6 +260,7 @@ export interface ISpineStore {
   getSessionState(conversationId: string, defaultMode?: CompactMode): SessionRuntimeState;
   upsertSessionState(state: SessionRuntimeState): void;
   touchGatewayLease(conversationId: string, ttlMs: number, defaultMode?: CompactMode): SessionRuntimeState;
+  releaseGatewayLease(conversationId: string, expectedUntil: number): void;
   evictToBudget(
     maxBytes: number,
     protectedConversationId?: string
@@ -1752,6 +1753,11 @@ class SqliteSpineStore implements ISpineStore {
     return s;
   }
 
+  public releaseGatewayLease(conversationId: string, expectedUntil: number): void {
+    this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?")
+      .run(conversationId, BigInt(expectedUntil));
+  }
+
   /**
    * Exact `#114` atomic shadow capacity admission & rotation (`test/penro-hybrid.mjs` lines 1328–1432):
    * - Accounts for both body and metadata bytes (`total_bytes`).
@@ -2587,6 +2593,16 @@ class FileSpineStore implements ISpineStore {
     s.gatewayActiveUntil = Date.now() + ttlMs;
     this.upsertSessionState(s);
     return s;
+  }
+
+  public releaseGatewayLease(conversationId: string, expectedUntil: number): void {
+    this.withFileLock(() => {
+      const state = this.readState();
+      const session = state.sessions[conversationId];
+      if (session?.gatewayActiveUntil !== expectedUntil) return;
+      session.gatewayActiveUntil = 0;
+      this.writeState(state);
+    });
   }
 
   public evictToBudget(

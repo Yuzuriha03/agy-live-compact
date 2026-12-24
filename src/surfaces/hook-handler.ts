@@ -15,7 +15,6 @@ import type {
   SessionRuntimeState,
   StopHookInput,
 } from "../types.js";
-import { ensureBridgeDaemonRunning } from "./bridge-manager.js";
 
 const FORK_LINEAGE_EVENTS = new Set([
   "session-start",
@@ -112,9 +111,6 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     // PreToolUse only binds MCP identity and observes lineage: never count steps,
     // advance transcript cursors, run ingress offload, or rotate archives here.
     if (event === "pre-tool-use") return {};
-    if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
-      await ensureBridgeDaemonRunning(settings, true);
-    }
 
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     const sess = store.getSessionState(conversationId, settings.mode);

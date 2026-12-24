@@ -23,23 +23,34 @@ Set the default mode with `SPINE_MODE` or `cli mode`. Explicit layer settings ov
 | Setting | `ingressOffload` | `localCut` | `stageFold` |
 | Environment | `SPINE_INGRESS_OFFLOAD` | `SPINE_LOCAL_CUT` | `SPINE_STAGE_FOLD` |
 
-## Windows routing
+## Listener lifecycle
 
-Run these commands from the installed plugin directory. `cli setup` sets `CLOUD_CODE_URL=http://127.0.0.1:18765`, the IDE's `jetski.cloudCodeUrl` and a startup entry. Reopen terminals and the IDE. The desktop client can use `~/.gemini/compaction-spine/launch-antigravity-desktop.cmd`.
+The MCP process hosts the Bridge worker. A normal launch can leave the client on its original route. The three-client comparison below uses a fresh process with its endpoint set before startup.
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli mode fusion
-node --no-warnings ./dist/agy-live-compact.mjs cli setup
+When several hosts request the same port, the operating system decides which one binds it. The others wait and retry. Closing the MCP input releases the resources owned by that process. A closed desktop window can leave a background process running.
+
+The host restarts a crashed or unresponsive worker with backoff. Its heartbeat runs independently of upstream responses. Recovery can interrupt a stream. Each worker starts a fresh set of traffic counters.
+
+An updated bundle loads on the next worker start.
+
+## Trace one generation
+
+In the target conversation run `/live-compact-doctor` before sending a message and again after the response finishes. A separate terminal can reach a different listener. To inspect raw counters, use the installed plugin directory and the target process environment.
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 ```
 
-When the endpoint is set but the listener is down, model listing and conversation requests can fail. Use `cli bridge start` to restart it. To return to direct routing, run the commands below and fully exit and reopen each client. Set `autoStartBridge` to `false` in `settings.json` to suppress automatic startup by the hook.
+Compare `bridge.owner`, `port`, `pid` and `instance`. Include `workerStartedAt` when available. Take a new baseline after any change or counter decrease. A missing counter is unknown. A missing worker start time makes a restart harder to detect. Traffic from other sessions can share the same counters.
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli teardown
-node --no-warnings ./dist/agy-live-compact.mjs cli mode penro
-node --no-warnings ./dist/agy-live-compact.mjs cli doctor
-```
+| Field in `bridge` | What an increase shows |
+| --- | --- |
+| `generationRequests` | An upload finished. Each summary retry counts separately. |
+| `successfulGenerations` | The upstream returned a complete 2xx response and the client received the completed stream. |
+| `shortenedGenerations` | A successful upload used fewer UTF-8 bytes than the normalized original JSON. |
+
+`alive` reports listener availability. If uploads rise but successes do not, check for errors or interrupted streams. If successes rise but shortened requests do not, check the active layers, history length, reasoning protection and fold receipts. Use provider usage data to measure tokens and cache reads.
 
 ## Archival and recall
 
@@ -90,4 +101,39 @@ A local Node.js process handles routed request bodies and authorization headers.
 
 SQLite schema 322 keeps version 321 archives. Each new cut records a digest of the full range. Older entries without a digest can be read, but the adapter skips them on replay. The search index supports stemming and substring matches. Uninstalling the plugin leaves the default archive in place.
 
-This revision uses the Node.js HTTPS client. The desktop client can follow different proxy settings. The default subscription upstream is `daily-cloudcode-pa.googleapis.com`, with `cloudcode-pa.googleapis.com` as a fallback. If the network blocks that route, restore the original endpoint with `cli teardown`.
+In `settings.json`, `upstreamProxy` takes precedence over `SPINE_UPSTREAM_PROXY`. Files are reread for later requests. Environment variables come from process startup. `bridge.proxyRoute` shows the last selected route. A proxy change sends new requests through a new connection pool while existing streams drain.
+
+| Route | Behavior |
+| --- | --- |
+| `auto` | The default checks `HTTPS_PROXY` or `HTTP_PROXY` for the target scheme, then `ALL_PROXY`. Lowercase names work. Windows manual settings refresh on demand every two seconds. |
+| `direct` | Node.js connects directly. System DNS, NRPT, VPN, TUN and transparent routing still apply. A DNS-based Gemini Tunnel needs local resolution. |
+| `ide` | Reads `http.proxy` and `http.noProxy` from recognized IDE profiles. Conflicting values prevent selection. |
+| HTTP or HTTPS | HTTPS destinations use CONNECT. HTTP destinations use forward proxying. Basic authentication is supported. Node.js must trust both proxy and upstream certificates. |
+| `socks5://` and `socks5h://` | The former resolves locally and sends an IP. The latter sends the hostname for remote resolution. Both allow anonymous or username/password access. Resolution affects domain routing and Fake-IP. |
+| `noProxy` and `NO_PROXY` | Match hosts, domains, ports, wildcards and literal IPs in CIDR ranges. Loopback upstreams stay local. The adapter rejects routes that point back to Bridge. |
+
+Clash, Mihomo, v2rayN and sing-box can supply HTTP or SOCKS5 endpoints. Node-specific protocols need a local client to expose one of these endpoints. Bridge does not execute PAC, WPAD or NTLM/Kerberos negotiation. Windows automatic selection reports a configured PAC address as an error.
+
+Reverse proxy URLs may include a path prefix. Use HTTP or HTTPS and omit credentials, query parameters and fragments. Invalid proxy or upstream settings stop forwarding. Unparseable request bodies pass through intact.
+
+Only a direct connection to the default subscription upstream can try the fallback domain after a qualifying DNS or connection failure before the connection is established. Proxy and custom reverse proxy failures keep the selected route.
+
+## Recover an older installation
+
+If an earlier persistent installation left a route or startup entry, use its original archive directory and run the following command outside the managed process. Check the result, quit existing terminals and AGY processes, then reopen them normally. Daily management goes through AGY's plugin controls.
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs cli teardown
+```
+
+## Process-local routing for comparison
+
+From the installed plugin directory, start a fresh process with one of these commands. Pass client arguments after `--`. Exit background instances first. A running desktop instance can take over a new window and keep its earlier endpoint.
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs launch cli --
+node --no-warnings ./dist/agy-live-compact.mjs launch app --
+node --no-warnings ./dist/agy-live-compact.mjs launch ide --
+```
+
+The launcher waits for a temporary loopback listener, then passes the endpoint to the new process. Inherited proxies stay active with the local endpoint added to the bypass list. The CLI comparison uses `--no-server`. `CLOUD_CODE_URL` and `GOOGLE_GEMINI_BASE_URL` are handled separately. A conflicting custom upstream blocks startup.

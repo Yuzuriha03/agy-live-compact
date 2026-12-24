@@ -1,258 +1,105 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { ensureSecureSpineDir } from "../config/settings.js";
+import { bridgeBundleDigest, clientScope, listenerRecord, processExists, resolveInstalledBundlePath, withProfileLock } from "../bridge/lifecycle.js";
+import { ideSettingsPaths, parseIdeSettings } from "../bridge/ide-settings.js";
+import { safeOrigin } from "../bridge/proxy.js";
+import { resolveSpineHome } from "../config/settings.js";
 import type { LiveCompactSettings } from "../types.js";
 
 export interface BridgeHealthStatus {
   alive: boolean;
   port: number;
+  owner?: "mcp" | "client" | "daemon";
   pid?: number;
   version?: string;
   mode?: string;
   codeAssistUpstream?: string;
+  proxyRoute?: string;
+  instance?: string;
+  activeRequests?: number;
+  generationRequests?: number;
+  successfulGenerations?: number;
+  shortenedGenerations?: number;
+  idleMs?: number;
+  updateAvailable?: boolean;
+  upstreamDigest?: string;
 }
 
-export function probeBridgeHealth(port: number, timeoutMs = 450): Promise<BridgeHealthStatus> {
-  return new Promise((resolve) => {
-    const req = http.get(`http://127.0.0.1:${port}/healthz`, { timeout: timeoutMs }, (res) => {
+export async function probeBridgeHealth(
+  port: number, timeoutMs = 450, shadowDir = resolveSpineHome()
+): Promise<BridgeHealthStatus> {
+  return probeListener(port, timeoutMs, shadowDir);
+}
+
+async function probeListener(port: number, timeoutMs: number, shadowDir: string, legacyAgent?: http.Agent): Promise<BridgeHealthStatus> {
+  const offline = { alive: false, port };
+  let record: { pid: number; port: number; instance?: string; host?: string; startedAt?: string };
+  try {
+    const scoped = clientScope();
+    record = JSON.parse(fs.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
+    if (scoped && (record.instance !== scoped.instance || legacyAgent)) return offline;
+    if (record.port !== port || !processExists(record.pid)) return offline;
+    if (legacyAgent && (scoped || record.pid === process.pid || record.instance !== undefined ||
+        record.host !== "127.0.0.1" || !validTimestamp(record.startedAt))) return offline;
+  } catch {
+    return offline;
+  }
+  return new Promise(resolve => {
+    const req = http.get({
+      host: "127.0.0.1", port, path: "/healthz", agent: legacyAgent ?? false, signal: AbortSignal.timeout(timeoutMs),
+    }, res => {
       const chunks: Buffer[] = [];
-      res.on("data", (c: Buffer) => chunks.push(c));
+      let size = 0;
+      res.on("data", (chunk: Buffer) => {
+        size += chunk.length;
+        if (size > 16384) {
+          res.destroy();
+          resolve(offline);
+        } else chunks.push(chunk);
+      });
+      res.on("error", () => resolve(offline));
       res.on("end", () => {
-        if (res.statusCode !== 200) {
-          resolve({ alive: false, port });
-          return;
-        }
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          const info = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (res.statusCode !== 200 || info.ok !== true || info.service !== "agy-live-compact-bridge" ||
+              info.pid !== record.pid || typeof info.version !== "string" || info.instance !== record.instance) {
+            resolve(offline);
+            return;
+          }
+          // The published legacy listener predates scoped identities and owners.
+          if (legacyAgent && (info.owner !== undefined || info.supervised !== undefined ||
+              info.version !== "1.2.4" || info.generationRequests !== undefined)) {
+            resolve(offline);
+            return;
+          }
           resolve({
-            alive: Boolean(parsed.ok),
-            port,
-            pid: typeof parsed.pid === "number" ? parsed.pid : undefined,
-            version: typeof parsed.version === "string" ? parsed.version : undefined,
-            mode: typeof parsed.mode === "string" ? parsed.mode : undefined,
-            codeAssistUpstream: typeof parsed.codeAssistUpstream === "string" ? parsed.codeAssistUpstream : undefined,
+            alive: true, port, pid: info.pid, version: info.version, instance: info.instance,
+            owner: info.owner === "mcp" || info.owner === "client" ? info.owner : "daemon",
+            activeRequests: Number.isSafeInteger(info.activeRequests) ? info.activeRequests : undefined,
+            generationRequests: Number.isSafeInteger(info.generationRequests) ? info.generationRequests : undefined,
+            successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : undefined,
+            shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : undefined,
+            idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : undefined,
+            updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
+            upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : undefined,
+            mode: typeof info.mode === "string" ? info.mode : undefined,
+            codeAssistUpstream: typeof info.codeAssistUpstream === "string" ? safeOrigin(info.codeAssistUpstream) : undefined,
+            proxyRoute: typeof info.proxyRoute === "string" ? info.proxyRoute : undefined,
           });
         } catch {
-          resolve({ alive: true, port });
+          resolve(offline);
         }
       });
     });
-    req.on("error", () => resolve({ alive: false, port }));
-    req.on("timeout", () => {
-      req.destroy();
-      resolve({ alive: false, port });
-    });
+    req.on("error", () => resolve(offline));
   });
 }
 
-export function resolveInstalledBundlePath(): string {
-  // Resolve the currently executing bundle path (dist/agy-live-compact.mjs)
-  const selfPath = fileURLToPath(import.meta.url);
-  if (selfPath.endsWith(".mjs") || selfPath.endsWith(".js")) {
-    return selfPath;
-  }
-  return path.resolve(path.dirname(selfPath), "..", "..", "dist", "agy-live-compact.mjs");
-}
-
-/**
- * Ensures the detached background Bridge daemon is listening on `127.0.0.1:<port>`.
- * Safe to invoke from `SessionStart` / `PostToolUse` / `cli setup`: fast no-op if already healthy.
- */
-export async function ensureBridgeDaemonRunning(
-  settings: LiveCompactSettings,
-  persistent = true
-): Promise<BridgeHealthStatus> {
-  const existing = await probeBridgeHealth(settings.gatewayPort, 300);
-  if (existing.alive) return existing;
-
-  const bundlePath = resolveInstalledBundlePath();
-  if (!fs.existsSync(bundlePath)) {
-    return { alive: false, port: settings.gatewayPort };
-  }
-
-  try {
-    const args = [
-      "--no-warnings",
-      bundlePath,
-      "gateway",
-      "--port",
-      String(settings.gatewayPort),
-    ];
-    if (!persistent) {
-      args.push("--idle-exit-minutes", "180");
-    }
-
-    const child = spawn(process.execPath, args, {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: { ...process.env },
-    });
-    child.unref();
-  } catch {
-    return { alive: false, port: settings.gatewayPort };
-  }
-
-  // Poll up to 800ms for listening readiness
-  for (let i = 0; i < 8; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-    const check = await probeBridgeHealth(settings.gatewayPort, 250);
-    if (check.alive) return check;
-  }
-  return probeBridgeHealth(settings.gatewayPort, 400);
-}
-
-export async function stopBridgeDaemon(port: number, shadowDir: string): Promise<boolean> {
-  const status = await probeBridgeHealth(port, 350);
-  if (status.alive) {
-    await new Promise<void>((resolve) => {
-      const req = http.request(
-        `http://127.0.0.1:${port}/__shutdown`,
-        { method: "POST", timeout: 800 },
-        (res) => {
-          res.resume();
-          resolve();
-        }
-      );
-      req.on("error", () => resolve());
-      req.on("timeout", () => {
-        req.destroy();
-        resolve();
-      });
-      req.end();
-    });
-    await new Promise((r) => setTimeout(r, 200));
-  }
-
-  const pidFile = path.join(shadowDir, "bridge.pid");
-  if (fs.existsSync(pidFile)) {
-    try {
-      const info = JSON.parse(fs.readFileSync(pidFile, "utf8")) as { pid?: number };
-      if (info.pid && info.pid !== process.pid) {
-        try {
-          process.kill(info.pid, "SIGTERM");
-        } catch {
-          // Already exited
-        }
-      }
-      fs.unlinkSync(pidFile);
-    } catch {
-      // Ignore stale pid file
-    }
-  }
-
-  const after = await probeBridgeHealth(port, 250);
-  return !after.alive;
-}
-
-function getCandidateIdeSettingsPaths(): string[] {
-  const home = os.homedir();
-  const candidates: string[] = [];
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path.join(home, "AppData", "Roaming");
-    candidates.push(
-      path.join(appData, "Antigravity", "User", "settings.json"),
-      path.join(appData, "Google", "Antigravity", "User", "settings.json")
-    );
-  } else if (process.platform === "darwin") {
-    candidates.push(
-      path.join(home, "Library", "Application Support", "Antigravity", "User", "settings.json"),
-      path.join(home, "Library", "Application Support", "Google", "Antigravity", "User", "settings.json")
-    );
-  } else {
-    const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
-    candidates.push(
-      path.join(xdg, "Antigravity", "User", "settings.json"),
-      path.join(xdg, "Google", "Antigravity", "User", "settings.json")
-    );
-  }
-  return candidates;
-}
-
-export interface WiringInspection {
-  envCloudCodeUrl: string | undefined;
-  winUserCloudCodeUrl: string | undefined;
-  ideSettingsConfigured: string[];
-  autostartPath: string | undefined;
-  desktopLauncherPath: string | undefined;
-}
-
-export function inspectBridgeWiring(shadowDir: string): WiringInspection {
-  const envCloudCodeUrl = process.env.CLOUD_CODE_URL;
-  let winUserCloudCodeUrl: string | undefined;
-
-  if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs.existsSync(psExe)) {
-        const r = spawnSync(
-          psExe,
-          ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')"],
-          { encoding: "utf8", timeout: 2500, windowsHide: true }
-        );
-        if (r.status === 0 && typeof r.stdout === "string" && r.stdout.trim()) {
-          winUserCloudCodeUrl = r.stdout.trim();
-        }
-      }
-    } catch {
-      // Ignore probe error
-    }
-  }
-
-  const ideSettingsConfigured: string[] = [];
-  for (const sp of getCandidateIdeSettingsPaths()) {
-    if (!fs.existsSync(sp)) continue;
-    try {
-      const parsed = JSON.parse(fs.readFileSync(sp, "utf8")) as Record<string, unknown>;
-      if (typeof parsed["jetski.cloudCodeUrl"] === "string" && parsed["jetski.cloudCodeUrl"]) {
-        ideSettingsConfigured.push(`${sp} (${parsed["jetski.cloudCodeUrl"]})`);
-      }
-    } catch {
-      // Ignore unparseable settings.json
-    }
-  }
-
-  let autostartPath: string | undefined;
-  if (process.platform === "win32") {
-    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-    const vbs = path.join(
-      appData,
-      "Microsoft",
-      "Windows",
-      "Start Menu",
-      "Programs",
-      "Startup",
-      "agy-live-compact-bridge.vbs"
-    );
-    if (fs.existsSync(vbs)) autostartPath = vbs;
-  } else if (process.platform === "darwin") {
-    const plist = path.join(os.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
-    if (fs.existsSync(plist)) autostartPath = plist;
-  } else {
-    const envSh = path.join(shadowDir, "env.sh");
-    if (fs.existsSync(envSh)) autostartPath = envSh;
-  }
-
-  const launcher = path.join(
-    shadowDir,
-    process.platform === "win32" ? "launch-antigravity-desktop.cmd" : "launch-antigravity-desktop.sh"
-  );
-
-  return {
-    envCloudCodeUrl,
-    winUserCloudCodeUrl,
-    ideSettingsConfigured,
-    autostartPath,
-    desktopLauncherPath: fs.existsSync(launcher) ? launcher : undefined,
-  };
-}
-
-interface SetupBackupState {
+interface LegacyBackup {
   installedAt: string;
   bridgeUrl: string;
   prevWinUserCloudCodeUrl: string | null;
@@ -261,310 +108,190 @@ interface SetupBackupState {
   desktopLauncherFile?: string;
 }
 
-export interface SetupOutcome {
-  bridgeUrl: string;
-  daemonAlive: boolean;
-  daemonPid?: number;
-  winUserEnvConfigured: boolean;
-  posixEnvFile?: string;
-  updatedIdeSettings: string[];
-  autostartInstalled?: string;
-  desktopLauncherCreated: string;
+function validTimestamp(value: unknown) {
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 
-/**
- * One-command zero-binary-patch setup (`cli setup`) for Google Subscription (OAuth) accounts:
- * 1. Configures `CLOUD_CODE_URL=http://127.0.0.1:<port>` for Antigravity CLI (`agy`) & VS Code (`agy --hub`).
- * 2. Configures `"jetski.cloudCodeUrl": "http://127.0.0.1:<port>"` in Antigravity IDE `settings.json` (with restore backup).
- * 3. Installs windowless logon autostart so `127.0.0.1:<port>` is already listening after reboot before Antigravity opens.
- * 4. Generates `launch-antigravity-desktop.cmd`/`.sh` passing `--cloud_code_endpoint=http://127.0.0.1:<port>` for standalone Desktop App.
- * 5. Launches and verifies the persistent Bridge daemon immediately.
- */
-export async function setupBridgeEnvironment(settings: LiveCompactSettings): Promise<SetupOutcome> {
-  ensureSecureSpineDir(settings.shadowDir);
-  const bridgeUrl = `http://127.0.0.1:${settings.gatewayPort}`;
-  const backupFile = path.join(settings.shadowDir, "bridge-setup-backup.json");
-  const bundlePath = resolveInstalledBundlePath();
+function regularFile(file: string) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return stat?.isFile() && stat.nlink === 1;
+}
 
-  let prevBackup: SetupBackupState | null = null;
-  if (fs.existsSync(backupFile)) {
-    try {
-      prevBackup = JSON.parse(fs.readFileSync(backupFile, "utf8")) as SetupBackupState;
-    } catch {
-      prevBackup = null;
-    }
+function readBackup(dir: string): LegacyBackup | undefined {
+  const file = path.join(dir, "bridge-setup-backup.json");
+  if (!regularFile(file)) return undefined;
+  const data = JSON.parse(fs.readFileSync(file, "utf8")) as LegacyBackup;
+  const match = typeof data?.bridgeUrl === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(data.bridgeUrl);
+  const paths = ideSettingsPaths().filter(file => path.basename(path.dirname(path.dirname(file))) === "Antigravity");
+  const savedValue = (value: unknown) => value === null || (typeof value === "string" && !value.includes("\0"));
+  if (!match || Number(match[1]) > 65535 || !validTimestamp(data.installedAt) ||
+      !savedValue(data.prevWinUserCloudCodeUrl) || !Array.isArray(data.ideBackups) ||
+      data.ideBackups.some(item => !item || !paths.includes(item.path) || typeof item.existedBefore !== "boolean" ||
+        !savedValue(item.prevJetskiUrl) || (!item.existedBefore && item.prevJetskiUrl !== null)) ||
+      new Set(data.ideBackups.map(item => item.path)).size !== data.ideBackups.length ||
+      (data.autostartFile !== undefined && typeof data.autostartFile !== "string") ||
+      (data.desktopLauncherFile !== undefined && typeof data.desktopLauncherFile !== "string") ||
+      "recovery" in data || "generated" in data) {
+    throw Error("Invalid legacy Bridge backup");
   }
+  return data;
+}
 
-  const backup: SetupBackupState = {
-    installedAt: new Date().toISOString(),
-    bridgeUrl,
-    prevWinUserCloudCodeUrl: prevBackup?.prevWinUserCloudCodeUrl ?? null,
-    ideBackups: prevBackup?.ideBackups ?? [],
-  };
+export function managedBridgeUrl(dir: string) {
+  return readBackup(dir)?.bridgeUrl;
+}
 
-  let winUserEnvConfigured = false;
-  let posixEnvFile: string | undefined;
+function restoreWindowsEndpoint(backup: LegacyBackup): boolean {
+  if (process.platform !== "win32") return false;
+  const exe = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$old = [Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')",
+    "if (![string]::Equals($old, $env:SPINE_EXPECTED_ENDPOINT, [StringComparison]::Ordinal)) { exit 2 }",
+    "[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $env:SPINE_NEW_ENDPOINT, 'User')",
+  ].join("\n");
+  const result = spawnSync(exe, ["-NoProfile", "-NonInteractive", "-Command", script], {
+    stdio: "ignore", timeout: 6000, windowsHide: true,
+    env: { ...process.env, SPINE_EXPECTED_ENDPOINT: backup.bridgeUrl, SPINE_NEW_ENDPOINT: backup.prevWinUserCloudCodeUrl ?? "" },
+  });
+  if (result.status === 2) return false;
+  if (result.status !== 0) throw Error("Cannot restore the previous Windows user endpoint");
+  return true;
+}
 
-  if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs.existsSync(psExe)) {
-        if (!prevBackup) {
-          const curRes = spawnSync(
-            psExe,
-            ["-NoProfile", "-NonInteractive", "-Command", "[Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')"],
-            { encoding: "utf8", timeout: 2500, windowsHide: true }
-          );
-          const curVal = curRes.status === 0 && typeof curRes.stdout === "string" ? curRes.stdout.trim() : "";
-          backup.prevWinUserCloudCodeUrl = curVal && curVal !== bridgeUrl ? curVal : null;
-        }
-        const setRes = spawnSync(
-          psExe,
-          [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', '${bridgeUrl}', 'User')`,
-          ],
-          { stdio: "ignore", timeout: 3500, windowsHide: true }
-        );
-        winUserEnvConfigured = setRes.status === 0;
-      }
-    } catch {
-      winUserEnvConfigured = false;
-    }
-  } else {
-    posixEnvFile = path.join(settings.shadowDir, "env.sh");
-    const shContent = [
-      `# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:`,
-      `export CLOUD_CODE_URL="${bridgeUrl}"`,
-      ``,
-    ].join("\n");
-    fs.writeFileSync(posixEnvFile, shContent, { encoding: "utf8", mode: 0o600 });
-  }
-
-  // Update Antigravity IDE settings.json ("jetski.cloudCodeUrl") where User folder exists
-  const updatedIdeSettings: string[] = [];
-  for (const settingsPath of getCandidateIdeSettingsPaths()) {
-    const userDir = path.dirname(settingsPath);
-    if (!fs.existsSync(userDir)) continue;
-
-    let obj: Record<string, unknown> = {};
-    const existed = fs.existsSync(settingsPath);
-    if (existed) {
+function restoreIde(backup: LegacyBackup) {
+  const restored: string[] = [];
+  const original = JSON.stringify({ "jetski.cloudCodeUrl": backup.bridgeUrl }, null, 2) + "\n";
+  for (const item of backup.ideBackups) {
+    const file = item.path;
+    if (!regularFile(file)) continue;
+    const source = fs.readFileSync(file, "utf8");
+    const ide = parseIdeSettings(source);
+    if (ide.endpoint !== backup.bridgeUrl) continue;
+    if (!item.existedBefore && source === original) {
+      fs.unlinkSync(file);
+    } else {
+      const text = ide.changeEndpoint(item.prevJetskiUrl);
+      const temp = file + "." + randomUUID() + ".tmp";
       try {
-        const raw = fs.readFileSync(settingsPath, "utf8");
-        // Strip single-line // comments outside strings for basic JSONC compatibility if needed
-        obj = JSON.parse(raw) as Record<string, unknown>;
-      } catch {
-        // Do not overwrite non-standard JSONC with comments if JSON.parse fails
-        continue;
+        fs.writeFileSync(temp, text, { flag: "wx", mode: fs.statSync(file).mode });
+        if (!regularFile(file) || fs.readFileSync(file, "utf8") !== source) continue;
+        fs.renameSync(temp, file);
+      } finally {
+        fs.rmSync(temp, { force: true });
       }
     }
-
-    if (!backup.ideBackups.some((b) => b.path === settingsPath)) {
-      const prevVal = typeof obj["jetski.cloudCodeUrl"] === "string" ? String(obj["jetski.cloudCodeUrl"]) : null;
-      backup.ideBackups.push({
-        path: settingsPath,
-        existedBefore: existed,
-        prevJetskiUrl: prevVal !== bridgeUrl ? prevVal : null,
-      });
-    }
-
-    obj["jetski.cloudCodeUrl"] = bridgeUrl;
-    fs.writeFileSync(settingsPath, JSON.stringify(obj, null, 2) + "\n", "utf8");
-    updatedIdeSettings.push(settingsPath);
+    restored.push(file);
   }
-
-  // Install user-level windowless logon autostart so Bridge is listening immediately on reboot
-  let autostartInstalled: string | undefined;
-  if (process.platform === "win32") {
-    try {
-      const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
-      const startupDir = path.join(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Startup");
-      if (fs.existsSync(startupDir)) {
-        const vbsPath = path.join(startupDir, "agy-live-compact-bridge.vbs");
-        const nodeEsc = process.execPath.replace(/"/g, '""');
-        const bundleEsc = bundlePath.replace(/"/g, '""');
-        const vbsContent = [
-          `Set WshShell = CreateObject("WScript.Shell")`,
-          `WshShell.Run """${nodeEsc}"" --no-warnings ""${bundleEsc}"" gateway --port ${settings.gatewayPort}", 0, False`,
-          ``,
-        ].join("\r\n");
-        fs.writeFileSync(vbsPath, vbsContent, "utf8");
-        autostartInstalled = vbsPath;
-        backup.autostartFile = vbsPath;
-      }
-    } catch {
-      // Optional autostart
-    }
-  } else if (process.platform === "darwin") {
-    try {
-      const agentsDir = path.join(os.homedir(), "Library", "LaunchAgents");
-      fs.mkdirSync(agentsDir, { recursive: true });
-      const plistPath = path.join(agentsDir, "com.agy.live-compact.bridge.plist");
-      const plist = [
-        `<?xml version="1.0" encoding="UTF-8"?>`,
-        `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
-        `<plist version="1.0"><dict>`,
-        `  <key>Label</key><string>com.agy.live-compact.bridge</string>`,
-        `  <key>ProgramArguments</key><array>`,
-        `    <string>${process.execPath}</string>`,
-        `    <string>--no-warnings</string>`,
-        `    <string>${bundlePath}</string>`,
-        `    <string>gateway</string>`,
-        `    <string>--port</string>`,
-        `    <string>${settings.gatewayPort}</string>`,
-        `  </array>`,
-        `  <key>RunAtLoad</key><true/>`,
-        `  <key>KeepAlive</key><true/>`,
-        `</dict></plist>`,
-      ].join("\n");
-      fs.writeFileSync(plistPath, plist, "utf8");
-      autostartInstalled = plistPath;
-      backup.autostartFile = plistPath;
-    } catch {
-      // Optional LaunchAgent
-    }
-  }
-
-  // Generate standalone Electron Desktop App launcher script (zero binary modification)
-  const desktopLauncherCreated = path.join(
-    settings.shadowDir,
-    process.platform === "win32" ? "launch-antigravity-desktop.cmd" : "launch-antigravity-desktop.sh"
-  );
-
-  if (process.platform === "win32") {
-    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
-    const defaultExe = path.join(localAppData, "Programs", "Antigravity", "Antigravity.exe");
-    const cmdText = [
-      `@echo off`,
-      `set CLOUD_CODE_URL=${bridgeUrl}`,
-      `start "" /B "${process.execPath}" --no-warnings "${bundlePath}" gateway --port ${settings.gatewayPort}`,
-      `if exist "${defaultExe}" (`,
-      `  start "" "${defaultExe}" --cloud_code_endpoint=${bridgeUrl} %*`,
-      `) else (`,
-      `  antigravity --cloud_code_endpoint=${bridgeUrl} %*`,
-      `)`,
-      ``,
-    ].join("\r\n");
-    fs.writeFileSync(desktopLauncherCreated, cmdText, "utf8");
-  } else {
-    const shText = [
-      `#!/usr/bin/env bash`,
-      `export CLOUD_CODE_URL="${bridgeUrl}"`,
-      `"${process.execPath}" --no-warnings "${bundlePath}" gateway --port ${settings.gatewayPort} >/dev/null 2>&1 &`,
-      `exec antigravity --cloud_code_endpoint="${bridgeUrl}" "$@"`,
-      ``,
-    ].join("\n");
-    fs.writeFileSync(desktopLauncherCreated, shText, { encoding: "utf8", mode: 0o755 });
-  }
-  backup.desktopLauncherFile = desktopLauncherCreated;
-
-  fs.writeFileSync(backupFile, JSON.stringify(backup, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-
-  const daemon = await ensureBridgeDaemonRunning(settings, true);
-
-  return {
-    bridgeUrl,
-    daemonAlive: daemon.alive,
-    daemonPid: daemon.pid,
-    winUserEnvConfigured,
-    posixEnvFile,
-    updatedIdeSettings,
-    autostartInstalled,
-    desktopLauncherCreated,
-  };
+  return restored;
 }
 
-export async function teardownBridgeEnvironment(settings: LiveCompactSettings): Promise<{
-  daemonStopped: boolean;
-  restoredIdeSettings: string[];
-  winUserEnvRestored: boolean;
-  autostartRemoved: boolean;
-}> {
-  const backupFile = path.join(settings.shadowDir, "bridge-setup-backup.json");
-  let backup: SetupBackupState | null = null;
-  if (fs.existsSync(backupFile)) {
-    try {
-      backup = JSON.parse(fs.readFileSync(backupFile, "utf8")) as SetupBackupState;
-    } catch {
-      backup = null;
-    }
-  }
+// Published backups have no launcher hashes. Match the original bytes at
+// the known location; never use a path from the backup as a deletion target.
+function removeExact(file: string, expected: string) {
+  if (!regularFile(file) || !fs.readFileSync(file).equals(Buffer.from(expected))) return false;
+  fs.unlinkSync(file);
+  return true;
+}
 
-  const daemonStopped = await stopBridgeDaemon(settings.gatewayPort, settings.shadowDir);
-
-  let winUserEnvRestored = false;
+function removeLegacyFiles(dir: string, backup: LegacyBackup) {
+  const { bridgeUrl } = backup;
+  const port = bridgeUrl.slice(bridgeUrl.lastIndexOf(":") + 1);
+  const bundle = resolveInstalledBundlePath();
   if (process.platform === "win32") {
-    try {
-      const sysRoot = process.env.SystemRoot || "C:\\Windows";
-      const psExe = path.join(sysRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-      if (fs.existsSync(psExe)) {
-        const restoreVal = backup?.prevWinUserCloudCodeUrl;
-        const psCmd = restoreVal
-          ? `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', '${restoreVal.replace(/'/g, "''")}', 'User')`
-          : `[Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $null, 'User')`;
-        const r = spawnSync(psExe, ["-NoProfile", "-NonInteractive", "-Command", psCmd], {
-          stdio: "ignore",
-          timeout: 3500,
-          windowsHide: true,
-        });
-        winUserEnvRestored = r.status === 0;
+    const local = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const exe = path.join(local, "Programs", "Antigravity", "Antigravity.exe");
+    const desktop = path.join(dir, "launch-antigravity-desktop.cmd");
+    if (backup.desktopLauncherFile === desktop) {
+      removeExact(desktop, [
+        "@echo off",
+        `set CLOUD_CODE_URL=${bridgeUrl}`,
+        `start "" /B "${process.execPath}" --no-warnings "${bundle}" gateway --port ${port}`,
+        `if exist "${exe}" (`,
+        `  start "" "${exe}" --cloud_code_endpoint=${bridgeUrl} %*`,
+        ") else (",
+        `  antigravity --cloud_code_endpoint=${bridgeUrl} %*`,
+        ")", "",
+      ].join("\r\n"));
+    }
+    const root = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    const startup = path.join(root, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
+    return backup.autostartFile === startup && removeExact(startup, [
+      'Set WshShell = CreateObject("WScript.Shell")',
+      `WshShell.Run """${process.execPath}"" --no-warnings ""${bundle}"" gateway --port ${port}", 0, False`,
+      "",
+    ].join("\r\n"));
+  }
+
+  const endpoint = `export CLOUD_CODE_URL="${bridgeUrl}"`;
+  removeExact(path.join(dir, "env.sh"), [
+    "# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:", endpoint, "",
+  ].join("\n"));
+  const desktop = path.join(dir, "launch-antigravity-desktop.sh");
+  if (backup.desktopLauncherFile === desktop) {
+    removeExact(desktop, [
+      "#!/usr/bin/env bash", endpoint,
+      `"${process.execPath}" --no-warnings "${bundle}" gateway --port ${port} >/dev/null 2>&1 &`,
+      `exec antigravity --cloud_code_endpoint="${bridgeUrl}" "$@"`, "",
+    ].join("\n"));
+  }
+  if (process.platform !== "darwin") return false;
+  const plist = path.join(os.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
+  return backup.autostartFile === plist && removeExact(plist, [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    "  <key>Label</key><string>com.agy.live-compact.bridge</string>",
+    "  <key>ProgramArguments</key><array>",
+    ...[process.execPath, "--no-warnings", bundle, "gateway", "--port", port].map(v => `    <string>${v}</string>`),
+    "  </array>",
+    "  <key>RunAtLoad</key><true/>",
+    "  <key>KeepAlive</key><true/>",
+    "</dict></plist>",
+  ].join("\n"));
+}
+
+async function stopLegacyListener(dir: string, port: number) {
+  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path.join(dir, "bridge.pid"))) return false;
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+  try {
+    const status = await probeListener(port, 450, dir, agent);
+    if (!status.alive) return false;
+    // Never send shutdown over a new connection after probing the old listener.
+    return await new Promise<boolean>(resolve => {
+      const req = http.request({
+        host: "127.0.0.1", port, path: "/__shutdown", method: "POST", agent, signal: AbortSignal.timeout(800),
+      }, res => {
+        res.resume();
+        res.once("error", () => resolve(false));
+        res.once("end", () => resolve(res.complete && res.statusCode === 200));
+      });
+      req.on("error", () => resolve(false));
+      if (!req.reusedSocket) {
+        req.destroy();
+        resolve(false);
+        return;
       }
-    } catch {
-      winUserEnvRestored = false;
-    }
+      req.end();
+    });
+  } finally {
+    agent.destroy();
   }
+}
 
-  const restoredIdeSettings: string[] = [];
-  for (const item of backup?.ideBackups ?? []) {
-    if (!fs.existsSync(item.path)) continue;
-    try {
-      const obj = JSON.parse(fs.readFileSync(item.path, "utf8")) as Record<string, unknown>;
-      if (item.prevJetskiUrl) {
-        obj["jetski.cloudCodeUrl"] = item.prevJetskiUrl;
-      } else {
-        delete obj["jetski.cloudCodeUrl"];
-      }
-      fs.writeFileSync(item.path, JSON.stringify(obj, null, 2) + "\n", "utf8");
-      restoredIdeSettings.push(item.path);
-    } catch {
-      // Ignore parse failure
+export async function teardownBridgeEnvironment(settings: LiveCompactSettings) {
+  const dir = settings.shadowDir;
+  return withProfileLock(dir, async () => {
+    const backup = readBackup(dir);
+    if (!backup) {
+      return { daemonStopped: false, restoredIdeSettings: [] as string[], winUserEnvRestored: false, autostartRemoved: false };
     }
-  }
-
-  let autostartRemoved = false;
-  if (backup?.autostartFile && fs.existsSync(backup.autostartFile)) {
-    try {
-      fs.unlinkSync(backup.autostartFile);
-      autostartRemoved = true;
-    } catch {
-      autostartRemoved = false;
-    }
-  }
-
-  if (backup?.desktopLauncherFile && fs.existsSync(backup.desktopLauncherFile)) {
-    try {
-      fs.unlinkSync(backup.desktopLauncherFile);
-    } catch {
-      // Ignore
-    }
-  }
-
-  if (fs.existsSync(backupFile)) {
-    try {
-      fs.unlinkSync(backupFile);
-    } catch {
-      // Ignore
-    }
-  }
-
-  return {
-    daemonStopped,
-    restoredIdeSettings,
-    winUserEnvRestored,
-    autostartRemoved,
-  };
+    const restoredIdeSettings = restoreIde(backup);
+    const winUserEnvRestored = restoreWindowsEndpoint(backup);
+    const autostartRemoved = removeLegacyFiles(dir, backup);
+    const daemonStopped = await stopLegacyListener(dir, Number(new URL(backup.bridgeUrl).port || 80));
+    const file = path.join(dir, "bridge-setup-backup.json");
+    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs.unlinkSync(file);
+    return { daemonStopped, restoredIdeSettings, winUserEnvRestored, autostartRemoved };
+  });
 }

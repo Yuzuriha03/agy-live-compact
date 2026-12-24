@@ -6,6 +6,25 @@
 
 ```sh
 node --no-warnings ./dist/agy-live-compact.mjs cli doctor
+node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ```
 
-若 `spine_bridge_and_wiring` 显示 `Bridge not yet configured/running`，从同一入口运行一次 `cli setup`，配置 `CLOUD_CODE_URL` 和 `jetski.cloudCodeUrl` 并启动本地 Bridge 服务。
+## 确定监听实例
+
+常规诊断只读。另开的终端可能连接到其他监听实例。`bridge.alive` 表示监听可用。`proxyRoute` 表示上次路由或空闲状态。按 `owner` 区分 MCP（`mcp`）、已启动的客户端（`client`）、旧版安装（`daemon`）或未知来源。
+
+在同一轮开始前和回复结束后分别取样。核对 `owner`、`port`、`pid` 和 `instance`。任一字段改变或计数回落时重新取基线，并考虑并发会话。逐项报告计数，缺失值标为未知。
+
+| 计数 | 含义 |
+| --- | --- |
+| `generationRequests` | 已完成的上游上传。重试另计一次发送。 |
+| `successfulGenerations` | 完整写回客户端的 2xx 响应。 |
+| `shortenedGenerations` | 改写后 JSON 正文占用更少 UTF-8 字节的成功请求。 |
+
+发送增长、成功未增长时，排查仍在传输、中断或失败的响应。成功增长、缩短未增长时，用 `cli stats --review` 核对是否满足小切条件。词元和缓存用量以模型上报的数据为准。钩子归档与 MCP 回读可独立工作。`appliedToHost: false` 表示折叠仅生成了本地目录。
+
+## 实例没有流量时
+
+普通启动可能沿用原路由。先完全退出客户端，再执行 `node --no-warnings ./dist/agy-live-compact.mjs launch cli`。桌面应用和开发环境分别改用 `app` 或 `ide`，其他参数放在 `--` 之后。`cli bridge run` 为命令行兼容别名。仅新进程及其子进程继承本次端点。
+
+仅在用户明确要求恢复旧版持久路由和启动设置时使用 `cli teardown`。在旧版托管环境之外使用原归档目录，随后完全重启受影响的后台进程和终端。

@@ -23,23 +23,34 @@
 | 设置字段 | `ingressOffload` | `localCut` | `stageFold` |
 | 环境变量 | `SPINE_INGRESS_OFFLOAD` | `SPINE_LOCAL_CUT` | `SPINE_STAGE_FOLD` |
 
-## Windows 请求路由
+## 监听进程的生命周期
 
-以下命令从已安装的插件目录执行。`cli setup` 设置 `CLOUD_CODE_URL=http://127.0.0.1:18765`、开发环境的 `jetski.cloudCodeUrl` 及启动项。重新打开终端和开发环境后生效。独立桌面应用可以使用 `~/.gemini/compaction-spine/launch-antigravity-desktop.cmd` 启动。
+MCP 进程托管 Bridge 工作进程。正常启动时客户端可能沿用原有路由。下文的三端对照采用在启动前就设好端点的新进程。
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli mode fusion
-node --no-warnings ./dist/agy-live-compact.mjs cli setup
+多个宿主竞争同一端口时，由操作系统决定绑定归属，其余宿主等待重试。MCP 输入关闭后，进程会释放自己持有的资源。关闭桌面窗口后，后台进程仍可能运行。
+
+工作进程崩溃或连续丢失心跳时，宿主会在等待后重启，并在反复失败时延长间隔。心跳独立于上游响应。恢复过程可能中断正在传输的响应。每次工作进程重启都会重新计数。
+
+更新后的入口文件在工作进程下次启动时加载。
+
+## 追踪一次生成请求
+
+在目标会话发送消息之前和收到完整回复之后，各运行一次 `/live-compact-doctor`。另开的终端可能查到其他监听实例。要查看原始计数，请在目标进程的环境中，从已安装的插件目录运行以下命令。
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 ```
 
-已设置端点而监听未启动时，模型列表和对话请求可能失败。使用 `cli bridge start` 恢复服务。需要恢复直连时，执行以下命令并彻底退出、重新打开各客户端。在 `settings.json` 中把 `autoStartBridge` 设为 `false` 可关闭钩子的自动启动行为。
+对比 `bridge.owner`、`port`、`pid` 和 `instance`，有 `workerStartedAt` 时还要对比工作进程的启动时间。任一项变化或计数回落后都应重新取基线。缺失的计数按未知处理。缺少启动时间时，难以排除两次采样之间发生过重启。其他会话也可能共享这些计数。
 
-```powershell
-node --no-warnings ./dist/agy-live-compact.mjs cli teardown
-node --no-warnings ./dist/agy-live-compact.mjs cli mode penro
-node --no-warnings ./dist/agy-live-compact.mjs cli doctor
-```
+| `bridge` 中的字段 | 计数增长的含义 |
+| --- | --- |
+| `generationRequests` | 一次上游上传已写完。摘要重试单独计数。 |
+| `successfulGenerations` | 上游返回完整的 2xx 响应，Bridge 已向客户端写完响应。 |
+| `shortenedGenerations` | 成功请求发出的正文比规范化后的原始 JSON 占用更少的 UTF-8 字节。 |
+
+`alive` 表示监听可用。已发送次数增长而成功次数未变时，检查错误或流中断。成功次数增长而缩短次数未变时，核对当前处理层、历史长度、推理保护和折叠回执。实际词元用量和缓存读取量以供应商上报的数据为准。
 
 ## 归档与回读
 
@@ -90,4 +101,39 @@ DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-li
 
 SQLite 存储结构 322 保留 321 版归档。新提交的小切记录完整区间的指纹。缺少指纹的旧条目仍可回读，重放时会跳过。检索索引支持词干匹配和子串匹配。卸载插件后默认归档仍保留在本机。
 
-本版使用 Node.js 的 HTTPS 客户端，代理设置可能与桌面客户端不同。默认订阅上游为 `daily-cloudcode-pa.googleapis.com`，备用域名为 `cloudcode-pa.googleapis.com`。若本机网络阻断该路由，使用 `cli teardown` 恢复原端点。
+`settings.json` 中的 `upstreamProxy` 优先于 `SPINE_UPSTREAM_PROXY`。后续请求会重新读取文件，环境变量取自进程启动时。`bridge.proxyRoute` 显示最近选择的路由。更换代理后，新请求采用新连接池，已有响应可继续传输。
+
+| 路由 | 行为 |
+| --- | --- |
+| `auto` | 默认按目标协议查找 `HTTPS_PROXY` 或 `HTTP_PROXY`，再查 `ALL_PROXY`，支持小写变量。Windows 手动代理设置按需每 2 秒刷新。 |
+| `direct` | Node.js 直连，系统域名解析、NRPT、VPN、TUN 和透明路由仍可生效。依赖本机解析的 Gemini Tunnel 需要保留本地解析路径。 |
+| `ide` | 读取已识别的开发环境配置 `http.proxy` 和 `http.noProxy`。多份配置冲突时拒绝选择。 |
+| HTTP 或 HTTPS | HTTPS 上游使用 CONNECT，HTTP 上游使用正向代理。支持基本认证。代理与上游证书均须受当前 Node.js 环境信任。 |
+| `socks5://` 与 `socks5h://` | 前者在本地解析域名并发送地址，后者交给代理解析。均可免认证或使用用户名和口令。解析位置会影响域名分流和虚拟地址映射。 |
+| `noProxy` 与 `NO_PROXY` | 支持主机、域名、端口、通配符和字面地址的 CIDR 网段。回环上游自动直连。指回 Bridge 的上游或代理会被拒绝。 |
+
+Clash、Mihomo、v2rayN 和 sing-box 可提供 HTTP 或 SOCKS5 出口。仅有节点协议时需要本地客户端转换。Bridge 不执行 PAC 脚本、WPAD 自动发现或 NTLM、Kerberos 协商。Windows 自动选择检测到 PAC 地址时会报错。
+
+反向代理地址可含路径前缀。使用 HTTP 或 HTTPS，省略登录信息、查询参数及片段。代理或上游设置无效时中止转发。请求正文无法解析时原样透传。
+
+只有直连默认订阅上游且连接尚未建立时，指定的域名解析或拨号错误才允许尝试备用域名。代理或自定义反向代理失败时沿用原路由。
+
+## 恢复旧版设置
+
+旧版持久安装留下路由或启动项时，使用原来的归档目录，在旧版托管进程之外执行下列命令。核对结果后完全退出旧终端和 AGY，再从原入口启动。日常管理使用 AGY 的插件管理界面。
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs cli teardown
+```
+
+## 进程级路由对照
+
+从已安装的插件目录选择以下一条命令启动新进程。客户端参数放在 `--` 之后。先退出后台实例，已有桌面实例可能接管新窗口并沿用旧端点。
+
+```sh
+node --no-warnings ./dist/agy-live-compact.mjs launch cli --
+node --no-warnings ./dist/agy-live-compact.mjs launch app --
+node --no-warnings ./dist/agy-live-compact.mjs launch ide --
+```
+
+启动器等待临时回环端口就绪，再把地址传给新进程。子进程继承原代理设置，将本地地址加入排除列表。命令行对照使用 `--no-server`。`CLOUD_CODE_URL` 和 `GOOGLE_GEMINI_BASE_URL` 分别处理。自定义上游与继承地址冲突时拒绝启动。
