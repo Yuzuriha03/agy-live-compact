@@ -44,11 +44,19 @@ export interface LiveCompactSettings {
 
 export interface HookCommonInput {
   conversationId?: string;
+  rootConversationId?: string;
   modelName?: string;
   parentConversationId?: string;
+  parent_conversation_id?: string;
   workspacePaths?: string[];
+  artifactDirectoryPath?: string;
+  cwd?: string;
+  parentTranscriptPath?: string;
+  parent_transcript_path?: string;
   transcriptPath?: string;
+  initialNumSteps?: number;
   hookEventName?: string;
+  _meta?: Record<string, unknown>;
 }
 
 export interface PostToolUseInput extends HookCommonInput {

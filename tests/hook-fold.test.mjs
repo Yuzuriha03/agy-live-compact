@@ -188,6 +188,7 @@ test("Bridge-less Hook emits notice and MCP fold consumes the same cross-process
       method: "tools/call",
       params: {
         name: "context",
+        _meta: { conversationId: "conv_hf_loop" },
         arguments: {
           action: "fold",
           conversationId: "conv_hf_loop",
@@ -214,7 +215,7 @@ test("Bridge-less Hook emits notice and MCP fold consumes the same cross-process
       jsonrpc: "2.0",
       id: 2,
       method: "tools/call",
-      params: { name: "context", arguments: { action: "fold", conversationId: "conv_hf_loop", transcriptPath: tp, changes: [{ start_id: startId, text: "Again" }] } },
+      params: { name: "context", _meta: { conversationId: "conv_hf_loop" }, arguments: { action: "fold", conversationId: "conv_hf_loop", transcriptPath: tp, changes: [{ start_id: startId, text: "Again" }] } },
     }) + "\n",
     encoding: "utf8",
     env: s.env,

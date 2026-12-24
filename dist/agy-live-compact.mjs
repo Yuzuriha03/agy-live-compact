@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 // src/index.ts
-import fs9 from "node:fs";
-import path7 from "node:path";
+import fs11 from "node:fs";
+import path9 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 
 // src/config/settings.ts
@@ -1004,23 +1004,23 @@ function spanJobRange(spans) {
   return range;
 }
 function midTurnTarget(span, cwd) {
-  let path8 = span.filePath;
-  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path8 !== "string") return "";
-  if (typeof cwd === "string" && cwd && path8.startsWith(cwd)) {
+  let path10 = span.filePath;
+  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path10 !== "string") return "";
+  if (typeof cwd === "string" && cwd && path10.startsWith(cwd)) {
     const windows = /^[a-z]:\\/i.test(cwd);
     const sep2 = windows ? "\\" : "/";
-    if ((windows || cwd.startsWith("/")) && path8[cwd.length] === sep2) {
+    if ((windows || cwd.startsWith("/")) && path10[cwd.length] === sep2) {
       const root = cwd.slice(windows ? 3 : 1);
       if (/[\x00-\x1f\x7f]/.test(cwd) || root.includes(windows ? "/" : "\\") || root.split(sep2).some((part) => !part || part === "." || part === "..")) return "";
-      path8 = path8.slice(cwd.length + 1);
+      path10 = path10.slice(cwd.length + 1);
       if (windows) {
-        if (path8.includes("/")) return "";
-        path8 = path8.replaceAll("\\", "/");
+        if (path10.includes("/")) return "";
+        path10 = path10.replaceAll("\\", "/");
       }
     }
   }
-  if (path8.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path8) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path8)) return "";
-  return path8;
+  if (path10.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path10) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path10)) return "";
+  return path10;
 }
 function midTurnEvidence(claims, ids, cwd) {
   const evidence = [];
@@ -1731,8 +1731,8 @@ function accessIdentity(info) {
   if (info.ino <= 0n) return "";
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
-function accessEntry(path8, kind) {
-  const absolute = resolve(path8);
+function accessEntry(path10, kind) {
+  const absolute = resolve(path10);
   const canonical = kind === "dir" ? realDirectory(absolute) : join(realDirectory(dirname(absolute)), basename(absolute));
   const info = lstatSync(canonical, { bigint: true });
   if (kind === "dir" ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) {
@@ -1750,8 +1750,8 @@ function lockedDirectory(entry) {
   rememberLockedEntry(lockedDirs, entry.absolute, previous);
   return true;
 }
-function shadowDirLocked(path8) {
-  return lockedDirectory(accessEntry(path8, "dir"));
+function shadowDirLocked(path10) {
+  return lockedDirectory(accessEntry(path10, "dir"));
 }
 function processAlive(pid) {
   try {
@@ -2233,7 +2233,7 @@ function verifyPosixShadowMode(mode, expected, kind) {
   }
 }
 function defaultShadowAccessRunner({
-  path: path8,
+  path: path10,
   kind,
   platform,
   execFile = execFileSync,
@@ -2243,7 +2243,7 @@ function defaultShadowAccessRunner({
   if (platform !== "win32") {
     const plan = shadowAccessPlan(platform);
     const expected = kind === "dir" ? plan.dirMode : plan.fileMode;
-    const before = accessEntry(path8, kind);
+    const before = accessEntry(path10, kind);
     const displaced = () => {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -2252,7 +2252,7 @@ function defaultShadowAccessRunner({
       return err;
     };
     if ((before.mode & 0o7777n) === BigInt(expected)) {
-      const after = accessEntry(path8, kind);
+      const after = accessEntry(path10, kind);
       if (!sameAccessEntry(before, after)) throw displaced();
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -2269,7 +2269,7 @@ function defaultShadowAccessRunner({
       };
       const mode = assertBound(before);
       if ((mode & 0o7777n) !== BigInt(expected)) fchmodSync(fd, expected);
-      const after = accessEntry(path8, kind);
+      const after = accessEntry(path10, kind);
       verifyPosixShadowMode(assertBound(after), expected, kind);
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -2319,8 +2319,8 @@ function defaultShadowAccessRunner({
   }
   try {
     shadowAccessPlan("win32", sid, kind);
-    const before = accessEntry(path8, kind);
-    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path8), "dir"));
+    const before = accessEntry(path10, kind);
+    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path10), "dir"));
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DSH_SHADOW_ACL_(PATH|KIND|SID)$/i.test(key)));
     Object.assign(childEnv, {
       DSH_SHADOW_ACL_PATH: before.canonical,
@@ -2340,7 +2340,7 @@ function defaultShadowAccessRunner({
       throw execError;
     }
     if (String(result).trim() !== "DSH_SHADOW_ACL_OK") throw new Error("spine: shadow DACL verification not confirmed");
-    const after = accessEntry(path8, kind);
+    const after = accessEntry(path10, kind);
     if (!sameAccessEntry(before, after)) {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -2361,7 +2361,7 @@ function defaultShadowAccessRunner({
   }
   return true;
 }
-function tightenShadow(path8, kind = "dir", access = {}) {
+function tightenShadow(path10, kind = "dir", access = {}) {
   const platform = access.platform ?? process.platform;
   const windows = platform === "win32" && !access.runner;
   if (windows && shadowAccessFused()) {
@@ -2377,15 +2377,15 @@ function tightenShadow(path8, kind = "dir", access = {}) {
   }));
   try {
     if (windows) {
-      if (kind === "dir" && shadowDirLocked(path8)) return;
+      if (kind === "dir" && shadowDirLocked(path10)) return;
       if (kind === "file") {
-        const parentLocked = shadowDirLocked(dirname(path8));
-        const current = accessEntry(path8, kind);
+        const parentLocked = shadowDirLocked(dirname(path10));
+        const current = accessEntry(path10, kind);
         const previous = lockedFiles.get(current.canonical);
         if (previous && sameAccessEntry(previous, current) && parentLocked) return;
       }
     }
-    if (runner({ path: path8, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
+    if (runner({ path: path10, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
       throw new Error("permission runner did not confirm success");
     }
   } catch (cause) {
@@ -2683,6 +2683,31 @@ function canonicalExplicitId(raw, store) {
   const canonical = resolveCanonical(store, raw);
   return isValidSessionIdentifier(canonical) ? canonical : void 0;
 }
+function nonEmptyString2(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function forkLineageHint(payload) {
+  const inner = payload.request && typeof payload.request === "object" ? payload.request : {};
+  const parentIds = [
+    payload.parentConversationId,
+    payload.parent_conversation_id,
+    inner.parentConversationId,
+    inner.parent_conversation_id
+  ].map(nonEmptyString2).filter((value) => value !== void 0);
+  const marked = payload.fork === true || payload.isFork === true || payload.is_fork === true || payload.forked === true || inner.fork === true || inner.isFork === true || inner.is_fork === true || inner.forked === true;
+  return { isFork: parentIds.length > 0 || marked, parentIds };
+}
+function resolveForkChildKey(payload, store, parentIds) {
+  const childCanonical = canonicalExplicitId(payload.conversation_id, store) ?? canonicalExplicitId(payload.session_id, store);
+  if (!childCanonical) return "session-empty";
+  const parentCanonicals = /* @__PURE__ */ new Set();
+  for (const rawParent of parentIds) {
+    parentCanonicals.add(rawParent);
+    parentCanonicals.add(resolveCanonical(store, rawParent));
+  }
+  if (parentCanonicals.has(childCanonical)) return "session-empty";
+  return childCanonical;
+}
 function hasOwnSessionActivity(store, id, startedAt) {
   if (store.listCuts(id).length > 0) return true;
   const state = store.getSessionState(id);
@@ -2774,6 +2799,10 @@ function resolveAndBindConversationKey(payload, contents, store) {
   const startedAt = Date.now();
   const safeContents = Array.isArray(contents) ? contents : [];
   const hashKey = legacyHashKey(payload.project, safeContents);
+  const lineage = forkLineageHint(payload);
+  if (lineage.isFork) {
+    return resolveForkChildKey(payload, store, lineage.parentIds);
+  }
   const canonical = canonicalExplicitId(payload.conversation_id, store) ?? canonicalExplicitId(payload.session_id, store) ?? extractCodeAssistHookConversationId(payload, store, startedAt) ?? resolveVerifiedPointerOwner(safeContents, store);
   if (!canonical) return resolveCanonical(store, hashKey);
   if (safeContents.length > 0) bindSessionAliasSafely(store, hashKey, canonical, startedAt);
@@ -3054,6 +3083,159 @@ var shadowDirectory2 = resolveSpineHome;
 function denied3() {
   throw Error("Unknown or unavailable session archive");
 }
+function parseMetaJson(metaJson) {
+  try {
+    const value = JSON.parse(metaJson);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readGroups(scope) {
+  try {
+    const raw = scope.store.getSessionState(scope.conversationId).surfaceGroupsJson;
+    if (!raw) return void 0;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function looksLikeIngressPreview(toolCallId, text) {
+  return text.includes(`[shadow:ingress:${toolCallId}]
+[Live Compact ingress preview:`) || text.includes(`[shadow:${toolCallId}]
+[Live Compact ingress preview:`);
+}
+function getLineage(scope) {
+  if (typeof scope.store.getForkLineage !== "function") return void 0;
+  try {
+    const lineage = scope.store.getForkLineage(scope.conversationId);
+    if (!lineage || !Number.isSafeInteger(lineage.boundary) || lineage.boundary < 0 || !Array.isArray(lineage.grants)) {
+      return void 0;
+    }
+    return lineage;
+  } catch {
+    return void 0;
+  }
+}
+function exactGrant(lineage, refId) {
+  if (!lineage) return void 0;
+  const matches2 = lineage.grants.filter((grant2) => grant2.refId === refId);
+  if (matches2.length !== 1) return void 0;
+  const grant = matches2[0];
+  if (!Number.isSafeInteger(grant.step) || grant.step < 0 || grant.step >= lineage.boundary) return void 0;
+  return grant;
+}
+function loadVerifiedInherited(scope, refId, grant) {
+  if (typeof scope.store.getInheritedBlob !== "function") return void 0;
+  let blob;
+  try {
+    blob = scope.store.getInheritedBlob(scope.conversationId, refId);
+  } catch {
+    return void 0;
+  }
+  if (!blob || blob.refId !== refId) return void 0;
+  const expectedOwner = scope.store.resolveCanonicalSessionId ? scope.store.resolveCanonicalSessionId(grant.ownerId) : grant.ownerId;
+  if (blob.conversationId !== expectedOwner || blob.sha256 !== grant.sha256) return void 0;
+  const meta = parseMetaJson(blob.metaJson);
+  if (!meta) return void 0;
+  if (typeof meta.preview === "string" && meta.preview === blob.rawText) return void 0;
+  if (refId.startsWith("ingress:") && looksLikeIngressPreview(refId.slice(8), blob.rawText)) return void 0;
+  return { blob, meta };
+}
+function boundPreview(meta, blob, text) {
+  return Boolean(meta && blob && typeof meta.preview === "string" && meta.preview === text);
+}
+function archiveSource(refId, catalog, record, text, fallbackSid) {
+  const source = catalog ? record.catalog : text;
+  if (typeof source !== "string") denied3();
+  if (refId.startsWith("cut:")) {
+    const sid = typeof record.sid === "string" && record.sid ? record.sid : fallbackSid;
+    const header = "# spine-session " + sid + "\n";
+    if (!source.startsWith(header)) denied3();
+    return source.slice(header.length);
+  }
+  return source;
+}
+function readLocalArchive(session, key, catalog, args) {
+  const data = loadArchive(session, key);
+  return readUpstreamArchivePage(archiveSource(key, catalog, data.record, data.text, session.id), args);
+}
+function checkpointTarget(message) {
+  if (!message?.hasBackup || message.isCheckpoint === false) return void 0;
+  if (message.foldId) return { refId: "fold:" + message.foldId, rowTarget: "fold:" + message.foldId + ":catalog" };
+  if (message.compactionId) return { refId: "cut:" + message.compactionId, rowTarget: "cut:" + message.compactionId };
+  return void 0;
+}
+function readFoldIndex(scope) {
+  const groups = readGroups(scope);
+  if (!groups) throw Error("Checkpoint index unavailable: session history has not been projected");
+  const cards = new Set(scope.store.listCuts(scope.conversationId).map((c) => c.cardText));
+  const rows = [];
+  const listed = /* @__PURE__ */ new Set();
+  const lineage = getLineage(scope);
+  for (const group of groups) {
+    if (group.kind !== "summary") continue;
+    const messages = group.messages ?? [];
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index];
+      const target = checkpointTarget(message);
+      if (!target || listed.has(target.refId)) continue;
+      if (index === 0 && cards.has(message.text) && scope.store.getScopedBlob(target.refId, scope.conversationId, false)) {
+        listed.add(target.refId);
+        rows.push(group.id + " " + group.title + " \u2192 " + target.rowTarget);
+        continue;
+      }
+      if (!lineage) continue;
+      const grant = exactGrant(lineage, target.refId);
+      const inherited = grant ? loadVerifiedInherited(scope, target.refId, grant) : void 0;
+      if (!inherited || target.refId.startsWith("fold:") && typeof inherited.meta.catalog !== "string") continue;
+      try {
+        archiveSource(target.refId, false, inherited.meta, inherited.blob.rawText, inherited.blob.conversationId);
+      } catch {
+        continue;
+      }
+      listed.add(target.refId);
+      rows.push(group.id + " " + group.title + " \u2192 " + target.rowTarget);
+    }
+  }
+  return rows.join("\n") || "No visible Live Compact checkpoints.";
+}
+function readBareTool(scope, session, spec, args) {
+  const results = (readGroups(scope) ?? []).flatMap((group) => group.messages ?? []).map((message, i) => ({ message, seq: i + 1 })).filter((entry) => entry.message.role === "tool" && entry.message.toolCallId === spec.key);
+  if (spec.resultSeq === void 0 && results.length > 1) {
+    const targets = results.slice(-8).map((r) => spec.key + "#S" + r.seq);
+    throw Error("Ambiguous tool call ID; select a result by sequence: " + targets.join(", "));
+  }
+  const selected = spec.resultSeq !== void 0 ? results.find((entry) => entry.seq === spec.resultSeq) : results.length === 1 ? results[0] : void 0;
+  if (spec.resultSeq !== void 0 && !selected) denied3();
+  const refId = "ingress:" + spec.key;
+  const lineage = getLineage(scope);
+  const grant = exactGrant(lineage, refId);
+  const inherited = grant ? loadVerifiedInherited(scope, refId, grant) : void 0;
+  if (grant && !inherited) denied3();
+  if (selected) {
+    const localBlob = scope.store.getScopedBlob(refId, scope.conversationId, false);
+    const localMeta = localBlob ? parseMetaJson(localBlob.metaJson) : void 0;
+    const inheritedMatch = Boolean(inherited && boundPreview(inherited.meta, inherited.blob, selected.message.text));
+    const localMatch = boundPreview(localMeta, localBlob, selected.message.text);
+    if (inheritedMatch && localMatch) {
+      throw Error("Ambiguous tool result; select a distinct archived target");
+    }
+    if (inheritedMatch && inherited) {
+      return readUpstreamArchivePage(inherited.blob.rawText, args);
+    }
+    if (localMatch) {
+      return readUpstreamArchivePage(localBlob.rawText, args);
+    }
+    if (looksLikeIngressPreview(spec.key, selected.message.text)) denied3();
+    if (spec.resultSeq !== void 0) return readUpstreamArchivePage(selected.message.text, args);
+  } else if (inherited) {
+    if (scope.store.getScopedBlob(refId, scope.conversationId, false)) denied3();
+    return readUpstreamArchivePage(inherited.blob.rawText, args);
+  }
+  return readLocalArchive(session, spec.key, false, args);
+}
 function archiveBatch(_engine, agent, items, verify) {
   const scope = vaultScope.getStore();
   if (!scope || scope.conversationId !== agent.session.id) denied3();
@@ -3074,50 +3256,35 @@ function loadArchive(session, target) {
   if (!blob) denied3();
   return { record: JSON.parse(blob.metaJson), text: blob.rawText };
 }
-function readVisible(scope, key, seq) {
-  const { store, conversationId } = scope;
-  const groups = JSON.parse(store.getSessionState(conversationId).surfaceGroupsJson || "[]");
-  if (key === "fold:index") {
-    const cards = new Set(store.listCuts(conversationId).map((c) => c.cardText));
-    const rows = [];
-    for (const group of groups) {
-      const message = group.messages[0];
-      if (group.kind !== "summary" || !message?.hasBackup || !cards.has(message.text)) continue;
-      const target = message.foldId ? "fold:" + message.foldId : "cut:" + message.compactionId;
-      if (!store.getScopedBlob(target, conversationId, false)) continue;
-      rows.push(group.id + " " + group.title + " \u2192 " + target + (message.foldId ? ":catalog" : ""));
-    }
-    return rows.join("\n") || "No visible Live Compact checkpoints.";
-  }
-  const results = groups.flatMap((g) => g.messages).map((message, i) => ({ message, seq: i + 1 })).filter((entry) => entry.message.role === "tool" && entry.message.toolCallId === key);
-  if (seq === void 0) {
-    if (results.length <= 1) return;
-    const targets = results.slice(-8).map((r) => key + "#S" + r.seq);
-    throw Error("Ambiguous tool call ID; select a result by sequence: " + targets.join(", "));
-  }
-  const selected = results.find((r) => r.seq === seq);
-  if (!selected) denied3();
-  const original = store.getScopedBlob("ingress:" + key, conversationId, false);
-  if (original && JSON.parse(original.metaJson).preview === selected.message.text) return original.rawText;
-  return selected.message.text;
-}
 function readArchive2(session, args) {
   const spec = parseArchiveTargetSpec(args.target);
   if (spec.key === "fold:index" || !spec.key.includes(":")) {
-    const scope = vaultScope.getStore();
-    if (!scope || scope.conversationId !== session.id || spec.catalog) denied3();
-    const text = readVisible(scope, spec.key, spec.resultSeq);
-    if (text !== void 0) return readUpstreamArchivePage(text, args);
+    const scope2 = vaultScope.getStore();
+    if (!scope2 || scope2.conversationId !== session.id || spec.catalog) denied3();
+    if (spec.key === "fold:index") return readUpstreamArchivePage(readFoldIndex(scope2), args);
+    return readBareTool(scope2, session, spec, args);
   }
-  const data = loadArchive(session, spec.key);
-  let source = spec.catalog ? data.record.catalog : data.text;
-  if (typeof source !== "string") denied3();
-  if (spec.key.startsWith("cut:")) {
-    const header = "# spine-session " + (data.record.sid ?? session.id) + "\n";
-    if (!source.startsWith(header)) denied3();
-    source = source.slice(header.length);
+  const scope = vaultScope.getStore();
+  if (scope && scope.conversationId === session.id) {
+    const lineage = getLineage(scope);
+    const grant = exactGrant(lineage, spec.key);
+    if (grant) {
+      const inherited = loadVerifiedInherited(scope, spec.key, grant);
+      if (!inherited) denied3();
+      if (scope.store.getScopedBlob(spec.key, scope.conversationId, false)) {
+        throw Error("Ambiguous archive target in the current and inherited history");
+      }
+      const source = archiveSource(
+        spec.key,
+        spec.catalog,
+        inherited.meta,
+        inherited.blob.rawText,
+        inherited.blob.conversationId
+      );
+      return readUpstreamArchivePage(source, args);
+    }
   }
-  return readUpstreamArchivePage(source, args);
+  return readLocalArchive(session, spec.key, spec.catalog, args);
 }
 function recordHybridStats() {
 }
@@ -4191,22 +4358,22 @@ function inputOf(call) {
 function stepFiles(message) {
   const paths = /* @__PURE__ */ new Set();
   const root = shadowDirectory2().replace(/\\+/g, "/").toLowerCase();
-  const isVault = (path8) => path8.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path8);
+  const isVault = (path10) => path10.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path10);
   const add2 = (value) => {
     if (typeof value !== "string" || !value || value.length > 4096) return;
-    const path8 = value.replace(/\\+/g, "/");
-    if (!isVault(path8)) paths.add(path8);
+    const path10 = value.replace(/\\+/g, "/");
+    if (!isVault(path10)) paths.add(path10);
   };
   const vaultRoot = new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
   const scan = (raw, shell = false) => {
     const normalized = raw.replace(/\\+/g, "/").replace(vaultRoot, "spine-shadow");
     const rest = !shell ? normalized : normalized.replace(/"([^"\r\n]+)"|'([^'\r\n]+)'/g, (whole, double, single) => {
-      const path8 = double ?? single;
-      if (!/\.[^./\s]+$/.test(path8)) return whole;
-      add2(path8);
+      const path10 = double ?? single;
+      if (!/\.[^./\s]+$/.test(path10)) return whole;
+      add2(path10);
       return " ";
     });
-    for (const path8 of rest.match(FILE_REF_RE) ?? []) add2(path8);
+    for (const path10 of rest.match(FILE_REF_RE) ?? []) add2(path10);
   };
   for (const call of calls(message)) {
     if (call.name === "live_compact_context") continue;
@@ -4215,8 +4382,8 @@ function stepFiles(message) {
       scan(typeof call.arguments === "string" ? call.arguments : JSON.stringify(input ?? {}));
       continue;
     }
-    const { path: path8, file_path, filePath, command, ...other } = input;
-    for (const direct of [path8, file_path, filePath]) add2(direct);
+    const { path: path10, file_path, filePath, command, ...other } = input;
+    for (const direct of [path10, file_path, filePath]) add2(direct);
     if (typeof command === "string") scan(command, true);
     else if (command != null) scan(JSON.stringify(command));
     if (Object.keys(other).length) scan(JSON.stringify(other));
@@ -4501,12 +4668,12 @@ var PenroSessionController = class {
       }
     }
     this.steps++;
-    for (const path8 of stepFiles(event.data.message)) {
-      const previous = this.lastRead.get(path8);
+    for (const path10 of stepFiles(event.data.message)) {
+      const previous = this.lastRead.get(path10);
       if (previous !== void 0) this.policy.onReuseObserved(this.steps - previous, false);
-      this.lastRead.delete(path8);
+      this.lastRead.delete(path10);
       if (this.lastRead.size >= 1024) this.lastRead.delete(this.lastRead.keys().next().value);
-      this.lastRead.set(path8, this.steps);
+      this.lastRead.set(path10, this.steps);
     }
     this.expireOffloads();
   }
@@ -5268,10 +5435,10 @@ function canonicalToolName(name) {
 function canonicalToolArgs(args) {
   if (!args) return {};
   const out = { ...args };
-  const path8 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
+  const path10 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
   const command = args.command ?? args.CommandLine ?? args.cmd;
-  if (out.file_path === void 0 && path8 !== void 0) out.file_path = path8;
-  if (out.path === void 0 && path8 !== void 0) out.path = path8;
+  if (out.file_path === void 0 && path10 !== void 0) out.file_path = path10;
+  if (out.path === void 0 && path10 !== void 0) out.path = path10;
   if (out.command === void 0 && command !== void 0) out.command = command;
   return out;
 }
@@ -7344,7 +7511,10 @@ import { realpathSync as realpathSync3 } from "node:fs";
 // src/host/ingress-vault.ts
 var shadowDirectory3 = resolveSpineHome;
 function archive(engine, _agent, target, text, metadata) {
-  engine.stage(target, text, metadata.lengths);
+  engine.stage(target, text, metadata.lengths, {
+    ...metadata.resultFrom !== void 0 ? { resultFrom: metadata.resultFrom } : {},
+    ...metadata.previewSha256 !== void 0 ? { previewSha256: metadata.previewSha256 } : {}
+  });
 }
 
 // src/upstream/penro-ingress.js
@@ -7364,9 +7534,9 @@ function touchesVault(args) {
   const input = JSON.stringify(args ?? {}).replaceAll("\\\\", "/").toLowerCase();
   if (input.includes(root.replaceAll("\\", "/").toLowerCase()) || /compaction-spine[\\/]shadow|spine-shadow/.test(input))
     return true;
-  for (const path8 of [args?.path, args?.file_path, args?.file, args?.directory]) {
-    if (typeof path8 !== "string") continue;
-    let full = resolve2(path8);
+  for (const path10 of [args?.path, args?.file_path, args?.file, args?.directory]) {
+    if (typeof path10 !== "string") continue;
+    let full = resolve2(path10);
     try {
       full = realpathSync3(full);
     } catch {
@@ -7598,6 +7768,23 @@ function previewBinding(input) {
     args: canonicalToolArgs2(input.toolArgs)
   });
 }
+function sha256Hex2(text) {
+  return crypto2.createHash("sha256").update(text, "utf8").digest("hex");
+}
+function nonNegativeInt(value) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : void 0;
+}
+function matchesResultPosition(meta, input) {
+  if (nonNegativeInt(input.resultFrom) === void 0) return true;
+  const current = input.resultFrom;
+  const positions = input.resultPositions;
+  const storedFrom = nonNegativeInt(meta.resultFrom) ?? nonNegativeInt(meta.stepIdx);
+  if (storedFrom === void 0) return !positions || positions.length <= 1;
+  if (positions && positions.length > 0) {
+    return positions.find((position) => position >= storedFrom) === current;
+  }
+  return current === storedFrom;
+}
 function evaluateIngressOffload(input) {
   const { settings, sessionState, rawText, callId, toolName, explicitIsError, toolArgs = {} } = input;
   const rawTokens = Math.max(1, estimateTokens(rawText));
@@ -7627,9 +7814,12 @@ function evaluateIngressOffload(input) {
   };
   const engine = {
     thresholdTokens: 0,
-    stage(target, text, lengths) {
+    stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
+      if (typeof extra?.previewSha256 === "string") result.previewSha256 = extra.previewSha256;
+      const fromStage = nonNegativeInt(extra?.resultFrom);
+      if (fromStage !== void 0) result.resultFrom = fromStage;
     }
   };
   const response = offload(
@@ -7665,10 +7855,15 @@ function evaluateIngressOffload(input) {
 }
 function commitIngress(store, input, decision, metadata) {
   if (!decision.shouldArchive || !decision.previewCard) return false;
+  const resultFrom = nonNegativeInt(metadata.resultFrom) ?? nonNegativeInt(metadata.stepIdx) ?? decision.resultFrom;
   const existing = store.getScopedBlob(decision.refId, input.sessionState.conversationId, false);
   if (existing) {
-    return canReplayStoredPreview(existing, store, input) === decision.previewCard;
+    return canReplayStoredPreview(existing, store, {
+      ...input,
+      ...resultFrom !== void 0 ? { resultFrom } : {}
+    }) === decision.previewCard;
   }
+  const previewSha256 = sha256Hex2(decision.previewCard);
   const saved = store.saveBlob({
     refId: decision.refId,
     conversationId: input.sessionState.conversationId,
@@ -7678,7 +7873,9 @@ function commitIngress(store, input, decision, metadata) {
     isError: decision.isError,
     meta: {
       ...metadata,
+      ...resultFrom !== void 0 ? { resultFrom } : {},
       preview: decision.previewCard,
+      previewSha256,
       previewBinding: previewBinding(input),
       lengths: decision.lengths,
       reason: decision.reason,
@@ -7701,7 +7898,10 @@ function canReplayStoredPreview(blob, store, input) {
   try {
     const meta = JSON.parse(blob.metaJson);
     if (typeof meta.preview !== "string" || typeof meta.previewBinding !== "string") return void 0;
-    return meta.previewBinding === previewBinding(input) ? meta.preview : void 0;
+    if (meta.previewSha256 !== void 0 && meta.previewSha256 !== sha256Hex2(meta.preview)) return void 0;
+    if (meta.previewBinding !== previewBinding(input)) return void 0;
+    if (!matchesResultPosition(meta, input)) return void 0;
+    return meta.preview;
   } catch {
     return void 0;
   }
@@ -7738,6 +7938,19 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
     if (message.parts.length === 0 || message.parts.some((p) => !p.functionResponse)) break;
     contiguousToolTailStart--;
   }
+  const resultPositionsById = /* @__PURE__ */ new Map();
+  for (let i = 0; i < contents.length; i++) {
+    const ids = /* @__PURE__ */ new Set();
+    for (const part of contents[i].parts) {
+      const id = part.functionResponse?.id;
+      if (id) ids.add(id);
+    }
+    for (const id of ids) {
+      const positions = resultPositionsById.get(id);
+      if (positions) positions.push(i);
+      else resultPositionsById.set(id, [i]);
+    }
+  }
   for (let i = 0; i < contents.length; i++) {
     const message = contents[i];
     for (const part of message.parts) {
@@ -7755,7 +7968,9 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
           ...envelope2.value ? { resultValue: envelope2.value } : {},
           toolArgs: call2?.args,
           rawText: envelope2.text ?? "",
-          sessionState: sess
+          sessionState: sess,
+          resultFrom: i,
+          resultPositions: resultPositionsById.get(result.id) ?? [i]
         };
         const canReuse = call2 ? canReplayStoredPreview(stored, store, inputBinding) : void 0;
         if (canReuse) {
@@ -7789,7 +8004,7 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
       };
       const decision = evaluateIngressOffload(input);
       if (!decision.shouldArchive || !decision.previewCard) continue;
-      if (!commitIngress(store, input, decision, { source: "bridge" })) continue;
+      if (!commitIngress(store, input, decision, { source: "bridge", resultFrom: i })) continue;
       Object.assign(runtime, pending);
       result.response = withPreview(result.response, decision.previewCard);
     }
@@ -8813,6 +9028,21 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     };
   }
   const conversationKey = resolveAndBindConversationKey(payload, origContents, store);
+  if (conversationKey === "session-empty") {
+    const tok = headerTokens + surfaceTokens(origContents);
+    return {
+      payload,
+      conversationKey,
+      activeModel,
+      replayedCuts: 0,
+      newCuts: 0,
+      stageFoldsBound: 0,
+      stageFoldNoticeAttached: false,
+      beforeTokens: tok,
+      afterTokens: tok,
+      skipReason: "session-empty"
+    };
+  }
   const sess = store.touchGatewayLease(conversationKey, 6e5, settings.mode);
   const penro = hydratePenroRuntime(
     settings,
@@ -9528,9 +9758,9 @@ function literalHits(blob, query, limit) {
 function hitKey(hit) {
   return hit.refId + ":" + hit.line + (hit.column ? ":" + hit.column : "");
 }
-function verifyUpstreamRawToolText(dbPath, refId, text, sha256, byteLen) {
+function verifyUpstreamRawToolText(dbPath, refId, text, sha2562, byteLen) {
   const toolCallId = refId.startsWith("raw:") ? refId.slice(4) : refId;
-  return verifyRawText({ ok: true, path: dbPath, sha256, bytes: byteLen, toolCallId }, text).ok;
+  return verifyRawText({ ok: true, path: dbPath, sha256: sha2562, bytes: byteLen, toolCallId }, text).ok;
 }
 function isRawToolArchive(refId, meta) {
   return refId.startsWith("raw:") || meta?.rawToolResult === true;
@@ -9608,6 +9838,113 @@ function protectedArchiveRefs(cuts, blobs) {
     if (pairs.size === before) break;
   }
   return pairs;
+}
+var SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+function isValidForkSessionId(id) {
+  return typeof id === "string" && validId(id) && id === id.trim() && id !== "." && id !== "__doctor__";
+}
+function isValidForkRefId(refId) {
+  if (typeof refId !== "string" || refId.length > 300 || refId !== refId.trim() || refId.includes("\0") || refId === "fold:index") return false;
+  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
+  return Boolean(match?.[1] && match[2] !== void 0 && validArchiveId(match[1], match[2]));
+}
+function createForkCanonicalResolver(store) {
+  const cache = /* @__PURE__ */ new Map();
+  const resolve3 = (rawId) => {
+    if (!isValidForkSessionId(rawId)) return void 0;
+    if (cache.has(rawId)) return cache.get(rawId);
+    const resolved = store.resolveCanonicalSessionId(rawId);
+    const result = isValidForkSessionId(resolved) ? resolved : void 0;
+    cache.set(rawId, result);
+    return result;
+  };
+  return { resolve: resolve3, isSelfCanonical: (id) => resolve3(id) === id };
+}
+function normalizeForkLineage(childId, value) {
+  if (!childId || !value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const raw = value;
+  const parentId = raw.parentId;
+  const boundary = raw.boundary;
+  if (!isValidForkSessionId(parentId) || parentId === childId || typeof boundary !== "number" || !Number.isSafeInteger(boundary) || boundary < 0 || !Array.isArray(raw.grants)) return void 0;
+  const grants = [];
+  const seenRefs = /* @__PURE__ */ new Set();
+  for (const entry of raw.grants) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return void 0;
+    const g = entry;
+    const ownerId = g.ownerId;
+    const refId = g.refId;
+    const sha2562 = g.sha256;
+    const metaSha256 = g.metaSha256;
+    const step = g.step;
+    if (!isValidForkSessionId(ownerId) || ownerId === childId || !isValidForkRefId(refId) || seenRefs.has(refId) || typeof sha2562 !== "string" || !SHA256_HEX_RE.test(sha2562) || typeof metaSha256 !== "string" || !SHA256_HEX_RE.test(metaSha256) || typeof step !== "number" || !Number.isSafeInteger(step) || step < 0 || step >= boundary) return void 0;
+    seenRefs.add(refId);
+    grants.push({ ownerId, refId, sha256: sha2562.toLowerCase(), metaSha256: metaSha256.toLowerCase(), step });
+  }
+  return { parentId, boundary, grants };
+}
+function canonicalizeForkLineageInput(resolveCanonical2, rawChildId, value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return void 0;
+  const raw = value;
+  const childId = resolveCanonical2(rawChildId);
+  const parentId = resolveCanonical2(raw.parentId);
+  if (!childId || !parentId) return void 0;
+  if (!Array.isArray(raw.grants)) return void 0;
+  const canonicalGrants = [];
+  for (const entry of raw.grants) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return void 0;
+    const g = entry;
+    const ownerId = resolveCanonical2(g.ownerId);
+    if (!ownerId) return void 0;
+    canonicalGrants.push({
+      ownerId,
+      refId: g.refId,
+      sha256: g.sha256,
+      metaSha256: g.metaSha256,
+      step: g.step
+    });
+  }
+  const lineage = normalizeForkLineage(childId, {
+    parentId,
+    boundary: raw.boundary,
+    grants: canonicalGrants
+  });
+  return lineage ? { childId, lineage } : void 0;
+}
+function sameForkLineage(a, b) {
+  const keys = (l) => l.grants.map((g) => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}`).sort();
+  return JSON.stringify([a.parentId, a.boundary, keys(a)]) === JSON.stringify([b.parentId, b.boundary, keys(b)]);
+}
+function validateForkLineageAuthorization(childId, lineage, lookup, isSelfCanonical) {
+  if (!isSelfCanonical(childId) || lineage.parentId === childId || !isSelfCanonical(lineage.parentId)) return false;
+  const visited = /* @__PURE__ */ new Set([childId]);
+  const ancestors = /* @__PURE__ */ new Set();
+  let cursor = lineage.parentId;
+  for (; ; ) {
+    if (visited.has(cursor) || !isSelfCanonical(cursor)) return false;
+    visited.add(cursor);
+    ancestors.add(cursor);
+    const link = lookup(cursor);
+    if (!link) break;
+    cursor = link.parentId;
+  }
+  const directParentLineage = lookup(lineage.parentId);
+  let parentGrantsByRef;
+  for (const grant of lineage.grants) {
+    if (!ancestors.has(grant.ownerId)) return false;
+    if (grant.ownerId !== lineage.parentId) {
+      parentGrantsByRef ??= new Map((directParentLineage?.grants ?? []).map((g) => [g.refId, g]));
+      const authorized = parentGrantsByRef.get(grant.refId);
+      if (!authorized || authorized.ownerId !== grant.ownerId || authorized.sha256 !== grant.sha256 || authorized.metaSha256 !== grant.metaSha256 || authorized.step !== grant.step) return false;
+    }
+  }
+  return true;
+}
+function verifiedForkGrantBlob(store, grant) {
+  const blob = store.getScopedBlob(grant.refId, grant.ownerId, false);
+  if (!blob || blob.conversationId !== grant.ownerId || blob.refId !== grant.refId) return void 0;
+  if (blob.sha256 !== grant.sha256) return void 0;
+  if (sha256Hex(blob.metaJson) !== grant.metaSha256) return void 0;
+  return blob;
 }
 function defaultSessionState(conversationId, mode = "fusion") {
   return {
@@ -9878,6 +10215,13 @@ var SqliteSpineStore = class {
         updated_at INTEGER NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS session_fork_lineage (
+        child_id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL,
+        boundary INTEGER NOT NULL,
+        grants_json TEXT NOT NULL
+      ) STRICT;
+
       CREATE TABLE IF NOT EXISTS session_state (
         conversation_id TEXT PRIMARY KEY,
         mode TEXT NOT NULL DEFAULT 'fusion',
@@ -10012,6 +10356,105 @@ var SqliteSpineStore = class {
     }
     return "default-session";
   }
+  hasSession(id) {
+    if (typeof id !== "string" || !id.trim() || id.includes("\0")) return false;
+    const canonical = this.resolveCanonicalSessionId(id);
+    const row = this.db.prepare(
+      `SELECT 1 AS present FROM session_state WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM shadow_blobs WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM spine_cuts WHERE conversation_key = ?
+         LIMIT 1`
+    ).get(canonical, canonical, canonical);
+    return Boolean(row);
+  }
+  forkLineageLookup() {
+    const cache = /* @__PURE__ */ new Map();
+    return (canonicalId) => {
+      if (cache.has(canonicalId)) return cache.get(canonicalId);
+      let result;
+      try {
+        const row = this.db.prepare("SELECT parent_id, boundary, grants_json FROM session_fork_lineage WHERE child_id = ?").get(canonicalId);
+        if (row) {
+          result = normalizeForkLineage(canonicalId, {
+            parentId: String(row.parent_id),
+            boundary: Number(row.boundary),
+            grants: JSON.parse(String(row.grants_json))
+          });
+        }
+      } catch {
+        result = void 0;
+      }
+      cache.set(canonicalId, result);
+      return result;
+    };
+  }
+  getForkLineage(childId) {
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return void 0;
+      const lookup = this.forkLineageLookup();
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      if (!lineage) return void 0;
+      return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map((g) => ({ ...g })) };
+    } catch {
+      return void 0;
+    }
+  }
+  saveForkLineage(childId, lineage) {
+    try {
+      return this.inTransaction(() => {
+        const canonicalizer = createForkCanonicalResolver(this);
+        const canonicalInput = canonicalizeForkLineageInput(canonicalizer.resolve, childId, lineage);
+        if (!canonicalInput) return false;
+        const { childId: canonicalChild, lineage: normalized } = canonicalInput;
+        const existingRow = this.db.prepare("SELECT parent_id, boundary, grants_json FROM session_fork_lineage WHERE child_id = ?").get(canonicalChild);
+        if (existingRow) {
+          const existing = normalizeForkLineage(canonicalChild, {
+            parentId: String(existingRow.parent_id),
+            boundary: Number(existingRow.boundary),
+            grants: JSON.parse(String(existingRow.grants_json))
+          });
+          return Boolean(existing && sameForkLineage(existing, normalized));
+        }
+        const lookup = this.forkLineageLookup();
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        for (const grant of normalized.grants) {
+          if (!verifiedForkGrantBlob(this, grant)) return false;
+        }
+        this.db.prepare(
+          `INSERT INTO session_fork_lineage (child_id, parent_id, boundary, grants_json)
+             VALUES (?, ?, ?, ?)`
+        ).run(
+          canonicalChild,
+          normalized.parentId,
+          BigInt(Math.trunc(normalized.boundary)),
+          JSON.stringify(normalized.grants)
+        );
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+  getInheritedBlob(childId, refId) {
+    if (!isValidForkRefId(refId)) return void 0;
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return void 0;
+      const lookup = this.forkLineageLookup();
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      if (!lineage) return void 0;
+      const grant = lineage.grants.find((g) => g.refId === refId);
+      if (!grant) return void 0;
+      return verifiedForkGrantBlob(this, grant);
+    } catch {
+      return void 0;
+    }
+  }
   findConversationByRef(refId) {
     const r = this.db.prepare("SELECT MIN(conversation_id) AS conversation_id FROM shadow_blobs WHERE ref_id = ? HAVING COUNT(*) = 1").get(refId.trim());
     if (r && typeof r.conversation_id === "string" && r.conversation_id) {
@@ -10048,12 +10491,12 @@ var SqliteSpineStore = class {
     const item = result.results?.[0];
     const clean2 = input.rawText;
     const byteLen = Buffer.byteLength(clean2, "utf8");
-    const sha256 = sha256Hex(clean2);
+    const sha2562 = sha256Hex(clean2);
     const tokenEst = estimateTokens(clean2);
     if (result.ok && item) {
       return { ok: true, sha256: item.sha256, byteLen: item.byteLen, tokenEst: item.tokenEst };
     }
-    return { ok: false, sha256, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
+    return { ok: false, sha256: sha2562, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
   }
   saveBlobsAtomic(inputs) {
     if (!Array.isArray(inputs) || inputs.length === 0) {
@@ -10124,27 +10567,27 @@ var SqliteSpineStore = class {
         }
       }
       const byteLen = Buffer.byteLength(clean2, "utf8");
-      const sha256 = sha256Hex(clean2);
+      const sha2562 = sha256Hex(clean2);
       const tokenEst = estimateTokens(clean2);
       const metaJson = JSON.stringify({
         ...input.meta ?? {},
         sid: canonicalConv,
         target: input.refId,
-        sha256,
+        sha256: sha2562,
         bytes: byteLen
       });
       const totalBytes = byteLen + Buffer.byteLength(metaJson, "utf8");
       const key = `${canonicalConv}\0${input.refId}`;
       const prevInBatch = incomingByKey.get(key);
       if (prevInBatch) {
-        if (prevInBatch.sha256 !== sha256) {
+        if (prevInBatch.sha256 !== sha2562) {
           return { ok: false, reason: "archive-ref-conflict" };
         }
         continue;
       }
       const existingRow = existingRawRow;
       const status = existingRow ? "same" : "insert";
-      if (existingRow && String(existingRow.sha256) !== sha256) {
+      if (existingRow && String(existingRow.sha256) !== sha2562) {
         return { ok: false, reason: "archive-ref-conflict" };
       }
       if (totalBytes > this.maxBytes) {
@@ -10155,7 +10598,7 @@ var SqliteSpineStore = class {
         canonicalConv,
         clean: clean2,
         byteLen,
-        sha256,
+        sha256: sha2562,
         tokenEst,
         metaJson,
         totalBytes,
@@ -10821,19 +11264,21 @@ var FileSpineStore = class {
   }
   readState() {
     if (!fs4.existsSync(this.dbPath)) {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
     }
     try {
       const parsed = JSON.parse(fs4.readFileSync(this.dbPath, "utf8"));
+      const forkLineages = parsed.forkLineages && typeof parsed.forkLineages === "object" && !Array.isArray(parsed.forkLineages) ? parsed.forkLineages : {};
       return {
         blobs: parsed.blobs ?? {},
         cuts: parsed.cuts ?? [],
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
-        sessions: parsed.sessions ?? {}
+        sessions: parsed.sessions ?? {},
+        forkLineages
       };
     } catch {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
     }
   }
   writeState(data) {
@@ -10880,6 +11325,89 @@ var FileSpineStore = class {
     }
     return "default-session";
   }
+  hasSession(id) {
+    if (typeof id !== "string" || !id.trim() || id.includes("\0")) return false;
+    const canonical = this.resolveCanonicalSessionId(id);
+    const state = this.readState();
+    if (state.sessions && Object.prototype.hasOwnProperty.call(state.sessions, canonical)) return true;
+    return Object.values(state.blobs).some((b) => b.conversationId === canonical) || state.cuts.some((c) => c.conversationKey === canonical);
+  }
+  forkLineageLookupFromState(forkLineages) {
+    const cache = /* @__PURE__ */ new Map();
+    return (canonicalId) => {
+      if (cache.has(canonicalId)) return cache.get(canonicalId);
+      const raw = forkLineages?.[canonicalId];
+      const result = raw === void 0 ? void 0 : normalizeForkLineage(canonicalId, raw);
+      cache.set(canonicalId, result);
+      return result;
+    };
+  }
+  getForkLineage(childId) {
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return void 0;
+      const state = this.readState();
+      const lookup = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      if (!lineage) return void 0;
+      return { parentId: lineage.parentId, boundary: lineage.boundary, grants: lineage.grants.map((g) => ({ ...g })) };
+    } catch {
+      return void 0;
+    }
+  }
+  saveForkLineage(childId, lineage) {
+    try {
+      return this.withFileLock(() => {
+        if (fs4.existsSync(this.dbPath)) {
+          try {
+            const parsed = JSON.parse(fs4.readFileSync(this.dbPath, "utf8"));
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+          } catch {
+            return false;
+          }
+        }
+        const canonicalizer = createForkCanonicalResolver(this);
+        const canonicalInput = canonicalizeForkLineageInput(canonicalizer.resolve, childId, lineage);
+        if (!canonicalInput) return false;
+        const { childId: canonicalChild, lineage: normalized } = canonicalInput;
+        const state = this.readState();
+        if (Object.prototype.hasOwnProperty.call(state.forkLineages, canonicalChild)) {
+          const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
+          return Boolean(existing && sameForkLineage(existing, normalized));
+        }
+        const lookup = this.forkLineageLookupFromState(state.forkLineages);
+        if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
+        for (const grant of normalized.grants) {
+          if (!verifiedForkGrantBlob(this, grant)) return false;
+        }
+        state.forkLineages[canonicalChild] = normalized;
+        this.writeState(state);
+        return true;
+      });
+    } catch {
+      return false;
+    }
+  }
+  getInheritedBlob(childId, refId) {
+    if (!isValidForkRefId(refId)) return void 0;
+    try {
+      const canonicalizer = createForkCanonicalResolver(this);
+      const canonicalChild = canonicalizer.resolve(childId);
+      if (!canonicalChild) return void 0;
+      const state = this.readState();
+      const lookup = this.forkLineageLookupFromState(state.forkLineages);
+      const lineage = lookup(canonicalChild);
+      if (!lineage || !validateForkLineageAuthorization(canonicalChild, lineage, lookup, canonicalizer.isSelfCanonical)) return void 0;
+      if (!lineage) return void 0;
+      const grant = lineage.grants.find((g) => g.refId === refId);
+      if (!grant) return void 0;
+      return verifiedForkGrantBlob(this, grant);
+    } catch {
+      return void 0;
+    }
+  }
   findConversationByRef(refId) {
     const state = this.readState();
     const hits = Object.values(state.blobs).filter((b) => b.refId === refId.trim());
@@ -10921,13 +11449,13 @@ var FileSpineStore = class {
     const result = this.saveBlobsAtomic([input]);
     const clean2 = input.rawText;
     const byteLen = Buffer.byteLength(clean2, "utf8");
-    const sha256 = sha256Hex(clean2);
+    const sha2562 = sha256Hex(clean2);
     const tokenEst = estimateTokens(clean2);
     const item = result.results?.[0];
     if (result.ok && item) {
       return { ok: true, sha256: item.sha256, byteLen: item.byteLen, tokenEst: item.tokenEst };
     }
-    return { ok: false, sha256, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
+    return { ok: false, sha256: sha2562, byteLen, tokenEst, reason: result.reason || "archive-write-failed" };
   }
   commitFold(session, expected, blobs, fold) {
     this.withFileLock(() => {
@@ -11019,10 +11547,10 @@ var FileSpineStore = class {
         }
       }
       const byteLen = Buffer.byteLength(clean2, "utf8");
-      const sha256 = sha256Hex(clean2);
+      const sha2562 = sha256Hex(clean2);
       const tokenEst = estimateTokens(clean2);
       if (existing) {
-        if (existing.sha256 !== sha256) return { ok: false, reason: "archive-ref-conflict" };
+        if (existing.sha256 !== sha2562) return { ok: false, reason: "archive-ref-conflict" };
         results.push({ refId: input.refId, sha256: existing.sha256, byteLen: existing.byteLen, tokenEst: existing.tokenEst });
         continue;
       }
@@ -11030,7 +11558,7 @@ var FileSpineStore = class {
         ...input.meta ?? {},
         sid: canonical,
         target: input.refId,
-        sha256,
+        sha256: sha2562,
         bytes: byteLen
       });
       const totalBytes = byteLen + Buffer.byteLength(metaJson, "utf8");
@@ -11042,7 +11570,7 @@ var FileSpineStore = class {
         kind: input.kind,
         toolName: input.toolName,
         filePath: input.filePath ?? "",
-        sha256,
+        sha256: sha2562,
         byteLen,
         tokenEst,
         isError: Boolean(input.isError),
@@ -11052,7 +11580,7 @@ var FileSpineStore = class {
       };
       state.blobs[key] = record;
       pending.push({ key, record, totalBytes });
-      results.push({ refId: input.refId, sha256, byteLen, tokenEst });
+      results.push({ refId: input.refId, sha256: sha2562, byteLen, tokenEst });
     }
     if (isShadowSecurityTripped()) return { ok: false, reason: "shadow-security-circuit-tripped" };
     const protectedConvs = /* @__PURE__ */ new Set();
@@ -12059,7 +12587,7 @@ async function runCliCommand(args) {
 }
 
 // src/surfaces/hook-handler.ts
-import fs7 from "node:fs";
+import fs9 from "node:fs";
 
 // src/host/hook-fold.ts
 import fs6 from "node:fs";
@@ -12503,7 +13031,777 @@ ${notice}`,
   }
 }
 
+// src/host/mcp-binding.ts
+import crypto4 from "node:crypto";
+import fs7 from "node:fs";
+import path6 from "node:path";
+var BINDING_TTL_MS = 12e4;
+var BINDINGS_SUBDIR = "mcp-bindings";
+var CONTEXT_ACTIONS = /* @__PURE__ */ new Set(["context", "live_compact_context", "read", "find", "fold", "replace"]);
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function cleanString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function sha256(value) {
+  return crypto4.createHash("sha256").update(value).digest("hex");
+}
+function canonicalJsonValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalJsonValue);
+  if (isRecord3(value)) {
+    const out = {};
+    for (const key of Object.keys(value).sort()) {
+      const v = canonicalJsonValue(value[key]);
+      if (v !== void 0) out[key] = v;
+    }
+    return out;
+  }
+  if (value === void 0 || typeof value === "function" || typeof value === "symbol") return void 0;
+  return value;
+}
+function mcpBindingFingerprint(args) {
+  if (!isRecord3(args)) return void 0;
+  const picked = {};
+  const action = cleanString(args.action);
+  if (action) picked.action = action.toLowerCase();
+  const target = cleanString(args.target ?? args.ref ?? args.toolCallId);
+  if (target) picked.target = target;
+  for (const key of ["offset", "limit", "column"]) {
+    if (typeof args[key] === "number" && Number.isFinite(args[key])) picked[key] = args[key];
+  }
+  if (typeof args.query === "string") picked.query = args.query;
+  if (Array.isArray(args.queries) && args.queries.every((q) => typeof q === "string")) {
+    picked.queries = args.queries;
+  }
+  if (Array.isArray(args.changes)) {
+    picked.changes = args.changes.map((change) => {
+      if (!isRecord3(change)) return canonicalJsonValue(change);
+      const row = {};
+      for (const key of ["start_id", "end_id", "text"]) {
+        if (change[key] !== void 0) row[key] = canonicalJsonValue(change[key]);
+      }
+      return row;
+    });
+  }
+  for (const key of ["stageTitle", "summary"]) {
+    if (typeof args[key] === "string") picked[key] = args[key];
+  }
+  if (Array.isArray(args.sections)) picked.sections = canonicalJsonValue(args.sections);
+  if (Object.keys(picked).length === 0) return void 0;
+  return sha256(JSON.stringify(canonicalJsonValue(picked)));
+}
+function isCallMcpTool(name) {
+  return name === "call_mcp_tool" || name === "CallMcpTool";
+}
+function isSpineServer(server) {
+  if (!server) return true;
+  return /^(?:spine|.*[-_]spine|agy[-_]live[-_]compact|lc[-_]probe)$/i.test(server.trim());
+}
+function isContextToolName(name, server) {
+  const clean2 = name.trim();
+  const bare = clean2.startsWith("spine/") ? clean2.slice("spine/".length) : clean2;
+  if (CONTEXT_ACTIONS.has(bare.toLowerCase())) return isSpineServer(server);
+  return /^mcp_[A-Za-z0-9_-]+_spine_(?:context|live_compact_context|read|find|fold|replace)$/i.test(clean2);
+}
+function parseArgsObject(value) {
+  if (isRecord3(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      return isRecord3(parsed) ? parsed : void 0;
+    } catch {
+      return void 0;
+    }
+  }
+  return void 0;
+}
+function extractContextArgs(nameRaw, args) {
+  const name = nameRaw.trim();
+  if (!name) return void 0;
+  if (isCallMcpTool(name)) {
+    const innerName = cleanString(args.toolName ?? args.tool_name ?? args.ToolName ?? args.name);
+    const server = cleanString(args.serverName ?? args.server_name ?? args.ServerName ?? args.server);
+    if (!innerName || !isContextToolName(innerName, server)) return void 0;
+    return parseArgsObject(args.arguments ?? args.args ?? {});
+  }
+  return isContextToolName(name) ? args : void 0;
+}
+function bindingsDir(shadowDir) {
+  return path6.join(shadowDir, BINDINGS_SUBDIR);
+}
+function isBindingRecord(value) {
+  if (!isRecord3(value)) return false;
+  return value.version === 1 && typeof value.id === "string" && /^[a-f0-9]{64}$/.test(value.id) && typeof value.conversationId === "string" && validId(value.conversationId) && (value.callKey === void 0 || typeof value.callKey === "string" && /^[a-f0-9]{64}$/.test(value.callKey)) && typeof value.fingerprint === "string" && /^[a-f0-9]{64}$/.test(value.fingerprint) && typeof value.createdAt === "number" && Number.isFinite(value.createdAt) && typeof value.expiresAt === "number" && Number.isFinite(value.expiresAt);
+}
+function removeQuietly(file) {
+  try {
+    fs7.rmSync(file, { force: true });
+  } catch {
+  }
+}
+function loadActiveBindings(shadowDir) {
+  const dir = bindingsDir(shadowDir);
+  let names;
+  try {
+    names = fs7.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const now = Date.now();
+  const active = [];
+  for (const name of names) {
+    const file = path6.join(dir, name);
+    if (name.includes(".tmp") || name.includes(".claim.")) {
+      try {
+        if (now - fs7.statSync(file).mtimeMs > BINDING_TTL_MS * 2) removeQuietly(file);
+      } catch {
+      }
+      continue;
+    }
+    if (!name.endsWith(".json")) continue;
+    let record;
+    try {
+      record = JSON.parse(fs7.readFileSync(file, "utf8"));
+    } catch {
+      removeQuietly(file);
+      continue;
+    }
+    if (!isBindingRecord(record) || record.expiresAt <= now) {
+      removeQuietly(file);
+      continue;
+    }
+    active.push({ file, record });
+  }
+  return active;
+}
+function metaIdentity(meta) {
+  if (!isRecord3(meta)) return {};
+  const scoped = isRecord3(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
+  const conversationId = cleanString(meta.conversationId ?? scoped?.conversationId);
+  const callId = cleanString(meta.callId ?? scoped?.callId);
+  return { ...conversationId ? { conversationId } : {}, ...callId ? { callId } : {} };
+}
+function recordMcpBinding(shadowDir, input) {
+  try {
+    if (typeof shadowDir !== "string" || !shadowDir.trim() || !input) return;
+    const conversationId = cleanString(input.conversationId);
+    if (!conversationId || !validId(conversationId)) return;
+    const extra = input;
+    const toolCall = isRecord3(extra.toolCall) ? extra.toolCall : void 0;
+    const callId = cleanString(toolCall?.id ?? extra.callId ?? extra.toolCallId);
+    const name = cleanString(toolCall?.name) ?? cleanString(input.toolName) ?? cleanString(extra.name);
+    const args = parseArgsObject(toolCall?.args ?? toolCall?.arguments ?? extra.args ?? extra.arguments ?? extra.toolInput);
+    if (!name || !args) return;
+    const innerArgs = extractContextArgs(name, args);
+    if (!innerArgs) return;
+    const fingerprint = mcpBindingFingerprint(innerArgs);
+    if (!fingerprint) return;
+    const dir = bindingsDir(shadowDir);
+    fs7.mkdirSync(dir, { recursive: true, mode: 448 });
+    const now = Date.now();
+    const id = sha256(callId ? `call:${conversationId}:${callId}` : `fp:${fingerprint}:${conversationId}:${crypto4.randomUUID()}`);
+    const record = {
+      version: 1,
+      id,
+      conversationId,
+      ...callId ? { callKey: sha256(callId) } : {},
+      fingerprint,
+      createdAt: now,
+      expiresAt: now + BINDING_TTL_MS
+    };
+    const target = path6.join(dir, `${id}.json`);
+    const tmp = `${target}.${process.pid}.${crypto4.randomUUID()}.tmp`;
+    try {
+      fs7.writeFileSync(tmp, JSON.stringify(record), { encoding: "utf8", mode: 384, flag: "wx" });
+      fs7.renameSync(tmp, target);
+    } finally {
+      removeQuietly(tmp);
+    }
+  } catch {
+  }
+}
+function consumeBinding(file) {
+  const claim = `${file}.claim.${process.pid}.${crypto4.randomUUID()}`;
+  try {
+    fs7.renameSync(file, claim);
+  } catch {
+    return void 0;
+  }
+  try {
+    const parsed = JSON.parse(fs7.readFileSync(claim, "utf8"));
+    return isBindingRecord(parsed) ? parsed : void 0;
+  } catch {
+    return void 0;
+  } finally {
+    removeQuietly(claim);
+  }
+}
+function resolveMcpBinding(shadowDir, args, meta) {
+  if (typeof shadowDir !== "string" || !shadowDir.trim()) return void 0;
+  const identity = metaIdentity(meta);
+  if (identity.conversationId && !validId(identity.conversationId)) {
+    throw new Error("Invalid MCP conversation identity in transport metadata");
+  }
+  const fingerprint = mcpBindingFingerprint(args);
+  const records = loadActiveBindings(shadowDir);
+  let matched = [];
+  if (identity.callId) {
+    const callKey = sha256(identity.callId);
+    const candidates = records.filter((entry) => entry.record.callKey === callKey);
+    if (candidates.length > 0) {
+      const byCall = identity.conversationId ? candidates.filter((entry) => entry.record.conversationId === identity.conversationId) : candidates;
+      if (!byCall.length || new Set(byCall.map((entry) => entry.record.conversationId)).size !== 1) {
+        throw new Error("Conflicting MCP conversation binding for callId");
+      }
+      if (fingerprint) {
+        const byArgs = byCall.filter((entry) => entry.record.fingerprint === fingerprint);
+        if (byArgs.length === 0) throw new Error("MCP arguments do not match bound callId");
+        matched = byArgs;
+      } else {
+        matched = byCall;
+      }
+    }
+  }
+  if (matched.length === 0 && !identity.callId && fingerprint) {
+    const pool = identity.conversationId ? records.filter((entry) => entry.record.conversationId === identity.conversationId) : records;
+    matched = pool.filter((entry) => entry.record.fingerprint === fingerprint);
+  }
+  const distinct = /* @__PURE__ */ new Map();
+  for (const entry of matched) distinct.set(entry.record.id, entry);
+  if (distinct.size === 0) return void 0;
+  if (distinct.size > 1 && !identity.conversationId) {
+    throw new Error("Ambiguous MCP binding: multiple pending calls match");
+  }
+  const sorted = [...distinct.values()].sort((a, b) => a.record.createdAt - b.record.createdAt);
+  const selected = sorted[0];
+  const claimed = consumeBinding(selected.file);
+  if (!claimed || claimed.expiresAt <= Date.now() || claimed.conversationId !== selected.record.conversationId || claimed.fingerprint !== selected.record.fingerprint || claimed.callKey !== selected.record.callKey) return void 0;
+  return claimed.conversationId;
+}
+
+// src/host/fork-lineage.ts
+import fs8 from "node:fs";
+import path7 from "node:path";
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var SHA256_RE = /^[0-9a-f]{64}$/;
+var MAX_INHERITED_STEPS = 1e5;
+var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
+var MAX_PARENT_REF_BYTES = 512;
+var CASCADE_TRAJECTORY_TYPE = 4;
+var CORTEX_SOURCE_ACP = 17;
+var USER_INPUT_STEP_TYPE = 14;
+var TOOL_RESULT_STEP_TYPE = 132;
+function isRecord4(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function asBuffer(value) {
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (value === null || value === void 0) return Buffer.alloc(0);
+  throw Error("Unexpected SQLite blob value");
+}
+function asInt(value) {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "bigint" && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  return void 0;
+}
+function asString(value) {
+  return typeof value === "string" ? value : void 0;
+}
+function canonicalSessionId(store, raw) {
+  if (typeof raw !== "string" || raw !== raw.trim() || !UUID_RE.test(raw)) return void 0;
+  try {
+    const canonical = store.resolveCanonicalSessionId(raw.toLowerCase());
+    if (typeof canonical !== "string" || !canonical.trim() || canonical.includes("\0")) return void 0;
+    if (store.resolveCanonicalSessionId(canonical) !== canonical) return void 0;
+    return canonical;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeEventName(value) {
+  if (typeof value !== "string") return void 0;
+  const compact = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const names = {
+    sessionstart: "session-start",
+    preinvocation: "pre-invocation",
+    pretooluse: "pre-tool-use",
+    posttooluse: "post-tool-use",
+    stop: "stop"
+  };
+  return names[compact];
+}
+function hasExplicitSubagentSignal(input) {
+  const scopes = [input];
+  if (isRecord4(input._meta)) scopes.push(input._meta);
+  for (const scope of scopes) {
+    if (scope.origin === "subagent" || scope.isSubagent === true || scope.is_subagent === true || scope.subagent === true || typeof scope.subagentId === "string" && scope.subagentId.trim() !== "" || typeof scope.subagent_id === "string" && scope.subagent_id.trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+function sameFilePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function isInside(parentDir, candidate) {
+  const rel = path7.relative(parentDir, candidate);
+  return rel !== "" && !rel.startsWith("..") && !path7.isAbsolute(rel);
+}
+function resolveConversationLayout(store, input) {
+  const transcriptPath = input.transcriptPath;
+  if (typeof transcriptPath !== "string" || !transcriptPath.trim() || transcriptPath.includes("\0")) {
+    return void 0;
+  }
+  try {
+    const requested = path7.resolve(transcriptPath);
+    const base = path7.basename(requested).toLowerCase();
+    if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
+    const logsDir = path7.dirname(requested);
+    const systemDir = path7.dirname(logsDir);
+    const sessionDir2 = path7.dirname(systemDir);
+    const brainDir = path7.dirname(sessionDir2);
+    const profileRoot = path7.dirname(brainDir);
+    if (path7.basename(logsDir).toLowerCase() !== "logs" || path7.basename(systemDir) !== ".system_generated" || path7.basename(brainDir).toLowerCase() !== "brain") {
+      return void 0;
+    }
+    const childDirId = path7.basename(sessionDir2);
+    const childCanonical = canonicalSessionId(store, childDirId);
+    if (!childCanonical) return void 0;
+    const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
+    if (!claimedChild || claimedChild !== childCanonical) return void 0;
+    for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
+    }
+    const realProfileRoot = fs8.realpathSync(profileRoot);
+    const realBrainDir = fs8.realpathSync(brainDir);
+    const realTranscript = fs8.realpathSync(requested);
+    const expectedTranscript = path7.join(realBrainDir, path7.basename(sessionDir2), ".system_generated", "logs", path7.basename(requested));
+    if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
+    if (!isInside(realProfileRoot, realTranscript)) return void 0;
+    const conversationsDir = path7.join(realProfileRoot, "conversations");
+    const realConversationsDir = fs8.realpathSync(conversationsDir);
+    const childDbPath = path7.join(realConversationsDir, childDirId.toLowerCase() + ".db");
+    if (!sameFilePath(fs8.realpathSync(childDbPath), childDbPath)) return void 0;
+    const stat = fs8.lstatSync(childDbPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
+    return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
+  } catch {
+    return void 0;
+  }
+}
+function openReadonlyConversationDb(filePath) {
+  const sqlite = process.getBuiltinModule("node:sqlite");
+  const Ctor = sqlite.DatabaseSync ?? sqlite.Database;
+  if (!Ctor) throw Error("node:sqlite unavailable");
+  const db = new Ctor(filePath, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = ON");
+    db.exec("PRAGMA busy_timeout = 1000");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+function readVarint(buf, cursor) {
+  let value = 0n;
+  let shift = 0n;
+  for (let count2 = 0; count2 < 10; count2++) {
+    if (cursor.pos >= buf.length) throw Error("Truncated varint");
+    const byte = buf[cursor.pos++];
+    if (count2 === 9 && (byte & 127) > 1) throw Error("Varint overflow");
+    value |= BigInt(byte & 127) << shift;
+    if ((byte & 128) === 0) {
+      if (count2 > 0 && byte === 0) throw Error("Non-canonical varint");
+      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw Error("Varint too large");
+      return Number(value);
+    }
+    shift += 7n;
+  }
+  throw Error("Malformed varint");
+}
+function parseProtoFields(input, maxFields = 256) {
+  const buf = asBuffer(input);
+  const cursor = { pos: 0 };
+  const fields = [];
+  while (cursor.pos < buf.length) {
+    if (fields.length >= maxFields) throw Error("Too many protobuf fields");
+    const tag = readVarint(buf, cursor);
+    const num = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (num < 1) throw Error("Invalid protobuf field number");
+    if (wire === 0) {
+      fields.push({ num, wire, varint: readVarint(buf, cursor), bytes: Buffer.alloc(0) });
+    } else if (wire === 2) {
+      const len = readVarint(buf, cursor);
+      if (len < 0 || cursor.pos + len > buf.length) throw Error("Truncated length-delimited field");
+      const bytes = buf.subarray(cursor.pos, cursor.pos + len);
+      cursor.pos += len;
+      fields.push({ num, wire, varint: 0, bytes });
+    } else if (wire === 1) {
+      if (cursor.pos + 8 > buf.length) throw Error("Truncated 64-bit field");
+      cursor.pos += 8;
+      fields.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 8, cursor.pos) });
+    } else if (wire === 5) {
+      if (cursor.pos + 4 > buf.length) throw Error("Truncated 32-bit field");
+      cursor.pos += 4;
+      fields.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 4, cursor.pos) });
+    } else {
+      throw Error("Unsupported protobuf wire type");
+    }
+  }
+  return fields;
+}
+function singleField(fields, num, wire) {
+  const matches2 = fields.filter((field) => field.num === num);
+  if (matches2.length !== 1 || matches2[0].wire !== wire) return void 0;
+  return matches2[0];
+}
+function parseUuidText(bytes) {
+  const text = bytes.toString("utf8");
+  return UUID_RE.test(text) && Buffer.byteLength(text, "utf8") === bytes.length ? text.toLowerCase() : void 0;
+}
+function readTrajectoryMeta(db) {
+  const rows = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
+  if (rows.length !== 1) return void 0;
+  const row = rows[0];
+  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || asInt(row.source) !== CORTEX_SOURCE_ACP) {
+    return void 0;
+  }
+  const rawTrajectoryId = asString(row.trajectory_id);
+  const rawCascadeId = asString(row.cascade_id);
+  const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
+  const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
+  return trajectoryId && cascadeId ? { trajectoryId, cascadeId } : void 0;
+}
+function readParentReference(db) {
+  const rows = db.prepare("SELECT idx, data FROM parent_references").all();
+  if (rows.length !== 1 || asInt(rows[0].idx) !== 0) return void 0;
+  const data = asBuffer(rows[0].data);
+  if (data.length < 60 || data.length > MAX_PARENT_REF_BYTES) return void 0;
+  const fields = parseProtoFields(data, 16);
+  if (fields.length !== 6 || [...fields.map((field) => field.num)].sort((a, b) => a - b).join(",") !== "1,2,3,4,5,6") {
+    return void 0;
+  }
+  const f1 = singleField(fields, 1, 2);
+  const f2 = singleField(fields, 2, 0);
+  const f3 = singleField(fields, 3, 0);
+  const f4 = singleField(fields, 4, 0);
+  const f5 = singleField(fields, 5, 0);
+  const f6 = singleField(fields, 6, 2);
+  if (!f1 || !f2 || !f3 || !f4 || !f5 || !f6) return void 0;
+  if (f3.varint !== 4 || f4.varint !== 15 || f5.varint !== 2) return void 0;
+  const parentTrajectoryId = parseUuidText(f1.bytes);
+  const parentConversationId = parseUuidText(f6.bytes);
+  const lastInheritedIdx = f2.varint;
+  if (!parentTrajectoryId || !parentConversationId) return void 0;
+  if (!Number.isSafeInteger(lastInheritedIdx) || lastInheritedIdx < 0 || lastInheritedIdx >= MAX_INHERITED_STEPS) {
+    return void 0;
+  }
+  return { parentConversationId, parentTrajectoryId, lastInheritedIdx };
+}
+function readStep(db, idx) {
+  const row = db.prepare("SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE idx = ?").get(idx);
+  if (!row) return void 0;
+  const rowIdx = asInt(row.idx);
+  const stepType = asInt(row.step_type);
+  const status = asInt(row.status);
+  if (rowIdx === void 0 || stepType === void 0 || status === void 0) return void 0;
+  return {
+    idx: rowIdx,
+    stepType,
+    status,
+    metadata: asBuffer(row.metadata),
+    payload: asBuffer(row.step_payload)
+  };
+}
+function readProvenance(metadata) {
+  const f20s = parseProtoFields(metadata).filter((field) => field.num === 20);
+  if (f20s.length !== 1 || f20s[0].wire !== 2) return void 0;
+  const sub = parseProtoFields(f20s[0].bytes);
+  const f1 = singleField(sub, 1, 2);
+  const f2 = singleField(sub, 2, 0);
+  const f4 = singleField(sub, 4, 2);
+  if (!f1 || !f4 || f2 === void 0 && sub.some((field) => field.num === 2)) return void 0;
+  const trajectoryId = parseUuidText(f1.bytes);
+  const cascadeId = parseUuidText(f4.bytes);
+  const position = f2 ? f2.varint : 0;
+  if (!trajectoryId || !cascadeId) return void 0;
+  return { trajectoryId, cascadeId, position };
+}
+function sameStepBytes(a, b) {
+  return a.idx === b.idx && a.stepType === b.stepType && a.status === b.status && a.metadata.equals(b.metadata) && a.payload.equals(b.payload);
+}
+function verifyForkBoundary(store, layout) {
+  const childDb = openReadonlyConversationDb(layout.childDbPath);
+  let parentDb;
+  try {
+    const childMeta = readTrajectoryMeta(childDb);
+    if (!childMeta || childMeta.cascadeId !== layout.childId.toLowerCase()) return void 0;
+    const ref = readParentReference(childDb);
+    if (!ref) return void 0;
+    const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
+    if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
+    const conversationsDir = fs8.realpathSync(path7.join(layout.profileRoot, "conversations"));
+    const parentDbPath = path7.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
+    if (!sameFilePath(fs8.realpathSync(parentDbPath), parentDbPath)) return void 0;
+    const parentStat = fs8.lstatSync(parentDbPath);
+    if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
+    parentDb = openReadonlyConversationDb(parentDbPath);
+    const parentMeta = readTrajectoryMeta(parentDb);
+    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
+      return void 0;
+    }
+    const boundary = ref.lastInheritedIdx + 1;
+    const childSteps = [];
+    let totalBytes = 0;
+    for (let idx = 0; idx <= boundary; idx++) {
+      const childStep = readStep(childDb, idx);
+      if (!childStep || childStep.idx !== idx) return void 0;
+      const provenance = readProvenance(childStep.metadata);
+      if (!provenance || provenance.position !== idx) return void 0;
+      if (idx < boundary) {
+        const parentStep = readStep(parentDb, idx);
+        if (!parentStep || !sameStepBytes(childStep, parentStep)) return void 0;
+        if (provenance.cascadeId === childMeta.cascadeId || provenance.trajectoryId === childMeta.trajectoryId) {
+          return void 0;
+        }
+        totalBytes += childStep.metadata.length + childStep.payload.length;
+        if (totalBytes > MAX_PREFIX_BYTES) return void 0;
+        const fromParent = provenance.cascadeId === parentMeta.cascadeId;
+        if (fromParent !== (provenance.trajectoryId === parentMeta.trajectoryId)) return void 0;
+        childSteps.push({
+          ...childStep,
+          ownerId: fromParent ? parentCanonicalId : provenance.cascadeId
+        });
+      } else {
+        if (provenance.trajectoryId !== childMeta.trajectoryId || provenance.cascadeId !== childMeta.cascadeId) {
+          return void 0;
+        }
+      }
+    }
+    return { parentId: parentCanonicalId, boundary, prefixSteps: childSteps };
+  } finally {
+    try {
+      parentDb?.close();
+    } catch {
+    }
+    try {
+      childDb.close();
+    } catch {
+    }
+  }
+}
+function isArchiveRefId(refId) {
+  if (refId.length > 300 || refId === "fold:index" || refId.includes("\0")) return false;
+  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
+  if (!match?.[1] || !match[2]) return false;
+  return validArchiveId(match[1], match[2]) && !match[2].split("|").includes(".");
+}
+function parseMeta(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return isRecord4(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readVerifiedBlob(store, ownerId, refId) {
+  if (!isArchiveRefId(refId)) return void 0;
+  try {
+    const blob = store.getScopedBlob(refId, ownerId, false);
+    if (!blob || blob.refId !== refId) return void 0;
+    const canonicalOwner = store.resolveCanonicalSessionId(ownerId);
+    if (store.resolveCanonicalSessionId(canonicalOwner) !== canonicalOwner || blob.conversationId !== canonicalOwner) {
+      return void 0;
+    }
+    if (!SHA256_RE.test(blob.sha256) || sha256Hex(blob.rawText) !== blob.sha256) return void 0;
+    if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return void 0;
+    const meta = parseMeta(blob.metaJson);
+    if (!meta) return void 0;
+    if (meta.target !== void 0 && meta.target !== refId) return void 0;
+    if (meta.sha256 !== void 0 && meta.sha256 !== blob.sha256) return void 0;
+    return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: sha256Hex(blob.metaJson), kind: blob.kind, meta };
+  } catch {
+    return void 0;
+  }
+}
+function stepToolCallId(step) {
+  if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
+  try {
+    const metaFields = parseProtoFields(step.metadata);
+    const f4 = singleField(metaFields, 4, 2);
+    if (!f4) return void 0;
+    const f4Fields = parseProtoFields(f4.bytes);
+    const callIdField = singleField(f4Fields, 1, 2);
+    if (!callIdField) return void 0;
+    const callId = callIdField.bytes.toString("utf8");
+    return callId && callIdField.bytes.length === Buffer.byteLength(callId, "utf8") ? callId : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function stepResultTexts(step) {
+  try {
+    const payloadFields = parseProtoFields(step.payload);
+    const texts = [];
+    for (const typed of payloadFields.filter((field) => field.wire === 2)) {
+      const typedSub = parseProtoFields(typed.bytes);
+      for (const f2 of typedSub.filter((field) => field.num === 2 && field.wire === 2)) {
+        const blockFields = parseProtoFields(f2.bytes);
+        for (const f1 of blockFields.filter((field) => field.num === 1 && field.wire === 2)) {
+          texts.push(f1.bytes.toString("utf8"));
+        }
+      }
+    }
+    return texts;
+  } catch {
+    return [];
+  }
+}
+function matchesIngressText(checked, step, texts) {
+  if (checked.kind !== "ingress") return false;
+  const { meta } = checked;
+  if (meta.source !== void 0 && typeof meta.source !== "string") return false;
+  if (meta.source === "bridge") {
+    if (!Number.isSafeInteger(meta.resultFrom) || meta.resultFrom < 0) return false;
+  } else {
+    if (meta.stepIdx !== step.idx || meta.resultFrom !== step.idx) return false;
+  }
+  const preview = meta.preview;
+  const previewSha256 = meta.previewSha256;
+  if (typeof preview !== "string" || !preview || typeof previewSha256 !== "string" || !SHA256_RE.test(previewSha256)) {
+    return false;
+  }
+  if (sha256Hex(preview) !== previewSha256) return false;
+  return texts.includes(preview);
+}
+function matchesCutOrFoldText(refId, checked, texts, cutCards) {
+  if (refId.startsWith("ingress:") || !texts.length) return false;
+  const kind = refId.slice(0, refId.indexOf(":"));
+  if (checked.kind !== kind) return false;
+  for (const card of cutCards.get(refId) ?? []) {
+    if (card && texts.includes(card)) return true;
+  }
+  const catalog = checked.meta.catalog;
+  if (typeof catalog === "string" && catalog && texts.includes(catalog)) return true;
+  const preview = checked.meta.preview;
+  const previewSha256 = checked.meta.previewSha256;
+  if (typeof preview === "string" && preview && typeof previewSha256 === "string" && SHA256_RE.test(previewSha256) && sha256Hex(preview) === previewSha256 && texts.includes(preview)) {
+    return true;
+  }
+  return false;
+}
+function collectCutCards(store, ownerId) {
+  const map = /* @__PURE__ */ new Map();
+  try {
+    for (const cut of store.listCuts(ownerId)) {
+      if (typeof cut.cardText === "string" && cut.cardText) {
+        const refId = "cut:" + cut.cutId;
+        const list = map.get(refId) ?? [];
+        list.push(cut.cardText);
+        map.set(refId, list);
+      }
+    }
+  } catch {
+  }
+  return map;
+}
+function pointerRefsInTexts(texts) {
+  const refs = /* @__PURE__ */ new Set();
+  for (const text of texts) {
+    for (const match of text.matchAll(/\[shadow:(cut|fold):([^\]\s"\\]+)\]/g)) {
+      const refId = `${match[1]}:${match[2]}`;
+      if (isArchiveRefId(refId)) refs.add(refId);
+    }
+    for (const match of text.matchAll(/(?:^|[\s"'(→])((?:cut|fold):[A-Za-z0-9_@.-]+)/g)) {
+      if (isArchiveRefId(match[1])) refs.add(match[1]);
+    }
+  }
+  return [...refs];
+}
+function buildGrants(store, childId, boundaryInfo) {
+  const { parentId, boundary, prefixSteps } = boundaryInfo;
+  const byRef = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  const cardsByOwner = /* @__PURE__ */ new Map();
+  const grants = store.getForkLineage(parentId)?.grants ?? [];
+  const parentGrants = new Map(grants.map((grant) => [grant.refId, grant]));
+  for (const step of prefixSteps) {
+    if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
+    const callId = stepToolCallId(step);
+    const texts = stepResultTexts(step);
+    const refs = pointerRefsInTexts(texts);
+    if (callId) refs.push("ingress:" + callId);
+    for (const refId of refs) {
+      if (seen.has(refId)) {
+        byRef.delete(refId);
+        continue;
+      }
+      seen.add(refId);
+      const inherited = parentGrants.get(refId);
+      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx)) continue;
+      const checked = readVerifiedBlob(store, step.ownerId, refId);
+      if (!checked || checked.ownerId !== step.ownerId) continue;
+      if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
+      if (refId.startsWith("ingress:")) {
+        if (!matchesIngressText(checked, step, texts)) continue;
+      } else {
+        let cards = cardsByOwner.get(step.ownerId);
+        if (!cards) {
+          cards = collectCutCards(store, step.ownerId);
+          cardsByOwner.set(step.ownerId, cards);
+        }
+        if (!matchesCutOrFoldText(refId, checked, texts, cards)) continue;
+      }
+      byRef.set(refId, {
+        ownerId: checked.ownerId,
+        refId,
+        sha256: checked.sha256,
+        metaSha256: checked.metaSha256,
+        step: step.idx
+      });
+    }
+  }
+  return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
+}
+function observeForkLineage(input, store, settings, event) {
+  try {
+    if (settings?.standDown || !isRecord4(input)) return;
+    const normalizedEvent = normalizeEventName(event);
+    if (!normalizedEvent || hasExplicitSubagentSignal(input)) return;
+    if (input.hookEventName !== void 0 && input.hookEventName !== null && input.hookEventName !== "") {
+      const inputEvent = normalizeEventName(input.hookEventName);
+      if (!inputEvent || inputEvent !== normalizedEvent) return;
+    }
+    const layout = resolveConversationLayout(store, input);
+    if (!layout || store.getForkLineage(layout.childId)) return;
+    const boundaryInfo = verifyForkBoundary(store, layout);
+    if (!boundaryInfo) return;
+    for (const key of ["parentConversationId", "parent_conversation_id"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
+    }
+    const grants = buildGrants(store, layout.childId, boundaryInfo);
+    store.saveForkLineage(layout.childId, {
+      parentId: boundaryInfo.parentId,
+      boundary: boundaryInfo.boundary,
+      grants
+    });
+  } catch {
+  }
+}
+
 // src/surfaces/hook-handler.ts
+var FORK_LINEAGE_EVENTS = /* @__PURE__ */ new Set([
+  "session-start",
+  "pre-invocation",
+  "pre-tool-use",
+  "post-tool-use",
+  "stop"
+]);
 function inferToolName(input) {
   if (input.toolName?.trim()) return input.toolName.trim();
   if (input.toolCall?.name?.trim()) return input.toolCall.name.trim();
@@ -12561,13 +13859,24 @@ function onToolResult(input, sess, settings, store) {
 }
 async function dispatchHook(event, input) {
   const settings = loadSettings();
-  if (settings.standDown || !input.conversationId?.trim()) return {};
+  if (!input || typeof input !== "object" || Array.isArray(input)) return {};
+  if (settings.standDown || typeof input.conversationId !== "string" || !input.conversationId.trim()) return {};
   if (event === "stop" && (input.fullyIdle === false || input.terminationReason === "error")) return {};
-  if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
-    await ensureBridgeDaemonRunning(settings, true);
+  if (event === "pre-tool-use") {
+    recordMcpBinding(settings.shadowDir, input);
   }
   const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
   try {
+    if (FORK_LINEAGE_EVENTS.has(event)) {
+      try {
+        observeForkLineage(input, store, settings, event);
+      } catch {
+      }
+    }
+    if (event === "pre-tool-use") return {};
+    if (event === "session-start" && settings.autoStartBridge && (settings.localCut || settings.stageFold)) {
+      await ensureBridgeDaemonRunning(settings, true);
+    }
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);
@@ -12600,7 +13909,7 @@ async function dispatchHook(event, input) {
 async function runHookCommand(eventArg) {
   let output = {};
   try {
-    const input = JSON.parse(decodeToolBuffer(fs7.readFileSync(0)));
+    const input = JSON.parse(decodeToolBuffer(fs9.readFileSync(0)));
     output = await dispatchHook((eventArg ?? "").trim().toLowerCase(), input);
   } catch {
   }
@@ -12608,7 +13917,80 @@ async function runHookCommand(eventArg) {
 }
 
 // src/surfaces/mcp-server.ts
-import crypto4 from "node:crypto";
+import crypto5 from "node:crypto";
+
+// src/host/fork-search.ts
+function hitKey2(hit) {
+  return hit.refId + ":" + hit.line + (hit.column ? ":" + hit.column : "");
+}
+function inheritedMatches(store, childId, queries, local, cap = 20) {
+  const limit = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 0;
+  const results = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const hit of local) {
+    if (results.length >= limit) break;
+    const key = hitKey2(hit);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    results.push(hit);
+  }
+  if (results.length >= limit) return results;
+  const cleanQueries = [...new Set(
+    queries.map((query) => query.trim()).filter(Boolean)
+  )].slice(0, 8);
+  if (cleanQueries.length === 0) return results;
+  const lineage = store.getForkLineage(childId);
+  if (!lineage || lineage.grants.length === 0) return results;
+  const grantsByRef = /* @__PURE__ */ new Map();
+  for (const grant of lineage.grants) {
+    if (!grant.refId) continue;
+    const grants = grantsByRef.get(grant.refId);
+    if (grants) grants.push(grant);
+    else grantsByRef.set(grant.refId, [grant]);
+  }
+  const localRefIds = new Set(local.map((hit) => hit.refId));
+  const localConflict = /* @__PURE__ */ new Map();
+  const hasLocalArchive = (refId) => {
+    const cached = localConflict.get(refId);
+    if (cached !== void 0) return cached;
+    let conflict = localRefIds.has(refId);
+    if (!conflict) {
+      try {
+        conflict = store.getScopedBlob(refId, childId, false) !== void 0;
+      } catch {
+        conflict = true;
+      }
+    }
+    localConflict.set(refId, conflict);
+    return conflict;
+  };
+  for (const [refId, grants] of grantsByRef) {
+    if (results.length >= limit) return results;
+    if (hasLocalArchive(refId)) continue;
+    let blob;
+    try {
+      blob = store.getInheritedBlob(childId, refId);
+    } catch {
+      continue;
+    }
+    if (!blob || blob.refId !== refId) continue;
+    if (!grants.some((grant) => grant.ownerId === blob.conversationId)) continue;
+    for (const query of cleanQueries) {
+      if (results.length >= limit) return results;
+      for (const hit of literalHits(blob, query, limit)) {
+        if (results.length >= limit) return results;
+        const key = hitKey2(hit);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        hit.rrfScore = Number((1 / (60 + results.length + 1)).toFixed(5));
+        results.push(hit);
+      }
+    }
+  }
+  return results;
+}
+
+// src/surfaces/mcp-server.ts
 var MCP_TOOLS = [
   {
     name: "context",
@@ -12698,13 +14080,55 @@ var MCP_TOOLS = [
     }
   }
 ];
+function isRecord5(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function usableHostConversationId(value) {
+  if (typeof value !== "string") return void 0;
+  const id = value.trim();
+  if (!id || id === "__doctor__" || !validId(id)) return void 0;
+  return id;
+}
+function resolveTransportConversationId(store, shadowDir, args, meta) {
+  const unavailable2 = { error: "Unknown or unavailable session archive" };
+  if (meta !== void 0 && meta !== null && !isRecord5(meta)) return unavailable2;
+  const metaRecord = isRecord5(meta) ? meta : {};
+  const scoped = isRecord5(metaRecord["agy-live-compact"]) ? metaRecord["agy-live-compact"] : void 0;
+  const rawMetaConv = metaRecord.conversationId !== void 0 ? metaRecord.conversationId : scoped?.conversationId;
+  if (rawMetaConv !== void 0) {
+    const hostConv = usableHostConversationId(rawMetaConv);
+    if (!hostConv) return unavailable2;
+    try {
+      resolveMcpBinding(shadowDir, args, metaRecord);
+    } catch {
+    }
+    const canonical2 = store.resolveCanonicalSessionId(hostConv);
+    return validId(canonical2) && canonical2 !== "__doctor__" ? { conversationId: canonical2 } : unavailable2;
+  }
+  let bound;
+  try {
+    bound = resolveMcpBinding(shadowDir, args, metaRecord);
+  } catch {
+    return unavailable2;
+  }
+  if (!bound) return unavailable2;
+  const canonical = store.resolveCanonicalSessionId(bound);
+  return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable2;
+}
 var activeFoldFlights = /* @__PURE__ */ new WeakMap();
-async function executeUpstreamContextTool(actionRaw, args, store, settings = loadSettings(), exec) {
+async function executeUpstreamContextTool(actionRaw, args, store, settings = loadSettings(), exec, mcpMeta) {
   const action = actionRaw.trim().toLowerCase();
   if (settings.standDown) return { isError: true, text: "No active Live Compact session" };
-  const explicitConv = typeof args.conversationId === "string" && args.conversationId.trim() ? store.resolveCanonicalSessionId(args.conversationId.trim()) : void 0;
-  const activeConv = explicitConv ?? store.resolveCanonicalSessionId(void 0);
-  if (!validId(activeConv)) {
+  let activeConv;
+  if (mcpMeta !== void 0) {
+    const resolved = resolveTransportConversationId(store, settings.shadowDir, args, mcpMeta);
+    if ("error" in resolved) return { isError: true, text: resolved.error };
+    activeConv = resolved.conversationId;
+  } else {
+    const explicitConv = typeof args.conversationId === "string" && args.conversationId.trim() ? store.resolveCanonicalSessionId(args.conversationId.trim()) : void 0;
+    activeConv = explicitConv ?? store.resolveCanonicalSessionId(void 0);
+  }
+  if (!validId(activeConv) || activeConv === "__doctor__") {
     return { isError: true, text: "Unknown or unavailable session archive" };
   }
   const sess = store.getSessionState(activeConv, settings.mode);
@@ -12782,7 +14206,8 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
       }
     }
     const priorityId = typeof args.toolCallId === "string" && args.toolCallId.trim() ? args.toolCallId.trim() : void 0;
-    const archiveMatches = store.findMatches(stringQueries, activeConv, 20, priorityId);
+    const localMatches = store.findMatches(stringQueries, activeConv, 20, priorityId);
+    const archiveMatches = inheritedMatches(store, activeConv, stringQueries, localMatches, 20);
     return {
       text: JSON.stringify({
         matches: matches2,
@@ -12894,7 +14319,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
         rawNotes: String(obj.rawNotes ?? obj.summary ?? "")
       };
     });
-    const foldId = crypto4.randomUUID();
+    const foldId = crypto5.randomUUID();
     const target = `fold:${foldId}`;
     const artifact = buildHookOnlyPenroFoldArtifact(foldId, activeConv, stageTitle, summary, sections);
     const saved = store.saveBlob({
@@ -12927,7 +14352,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
     text: "Unsupported action"
   };
 }
-async function handleRpcMessage(msg, getStore, framingMode, inFlight = /* @__PURE__ */ new Map()) {
+async function handleRpcMessage(msg, getStore, framingMode, inFlight = /* @__PURE__ */ new Map(), settings = loadSettings()) {
   const send = (payload) => {
     const json = JSON.stringify(payload);
     if (framingMode === "content-length") {
@@ -13003,7 +14428,7 @@ ${json}`);
           return;
         }
         const actionArg = toolName === "context" || toolName === "live_compact_context" ? String(args.action ?? "") : toolName;
-        const res = await executeUpstreamContextTool(actionArg, args, store, void 0, exec);
+        const res = await executeUpstreamContextTool(actionArg, args, store, settings, exec, msg.params?._meta ?? {});
         if (abort.signal.aborted) return;
         send({
           jsonrpc: "2.0",
@@ -13061,7 +14486,7 @@ async function runMcpServer() {
         buffer = buffer.subarray(totalFrameLen);
         try {
           const parsed = JSON.parse(jsonBody);
-          void handleRpcMessage(parsed, getStore, "content-length", inFlight);
+          void handleRpcMessage(parsed, getStore, "content-length", inFlight, settings);
         } catch {
         }
       } else {
@@ -13072,7 +14497,7 @@ async function runMcpServer() {
         if (!line) continue;
         try {
           const parsed = JSON.parse(line);
-          void handleRpcMessage(parsed, getStore, "line", inFlight);
+          void handleRpcMessage(parsed, getStore, "line", inFlight, settings);
         } catch {
         }
       }
@@ -13093,10 +14518,10 @@ async function runMcpServer() {
 }
 
 // src/surfaces/spine-bridge.ts
-import fs8 from "node:fs";
+import fs10 from "node:fs";
 import http2 from "node:http";
 import https from "node:https";
-import path6 from "node:path";
+import path8 from "node:path";
 import { URL as URL2 } from "node:url";
 import zlib from "node:zlib";
 function decodeCompressedBuffer(raw, contentEncoding) {
@@ -13304,7 +14729,7 @@ async function startSpineBridge(opts = {}) {
   const host = opts.host ?? "127.0.0.1";
   const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
   ensureSecureSpineDir(initialSettings.shadowDir);
-  const pidFile = path6.join(initialSettings.shadowDir, "bridge.pid");
+  const pidFile = path8.join(initialSettings.shadowDir, "bridge.pid");
   const keepAliveHttpsAgent = new https.Agent({
     keepAlive: true,
     maxSockets: 32,
@@ -13555,7 +14980,7 @@ async function startSpineBridge(opts = {}) {
     server.listen(port, host, () => resolve3());
   });
   try {
-    fs8.writeFileSync(
+    fs10.writeFileSync(
       pidFile,
       JSON.stringify({ pid: process.pid, port, host, startedAt: (/* @__PURE__ */ new Date()).toISOString() }) + "\n",
       { encoding: "utf8", mode: 384 }
@@ -13577,9 +15002,9 @@ async function startSpineBridge(opts = {}) {
     keepAliveHttpAgent.destroy();
     keepAliveHttpsAgent.destroy();
     try {
-      if (fs8.existsSync(pidFile)) {
-        const info = JSON.parse(fs8.readFileSync(pidFile, "utf8"));
-        if (info.pid === process.pid) fs8.unlinkSync(pidFile);
+      if (fs10.existsSync(pidFile)) {
+        const info = JSON.parse(fs10.readFileSync(pidFile, "utf8"));
+        if (info.pid === process.pid) fs10.unlinkSync(pidFile);
       }
     } catch {
     }
@@ -13708,11 +15133,11 @@ var isDirectEntry = (() => {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    const selfPath = fs9.realpathSync(fileURLToPath2(import.meta.url));
-    const entryPath = fs9.realpathSync(path7.resolve(argv1));
+    const selfPath = fs11.realpathSync(fileURLToPath2(import.meta.url));
+    const entryPath = fs11.realpathSync(path9.resolve(argv1));
     return selfPath === entryPath;
   } catch {
-    return path7.resolve(argv1) === path7.resolve(fileURLToPath2(import.meta.url));
+    return path9.resolve(argv1) === path9.resolve(fileURLToPath2(import.meta.url));
   }
 })();
 if (isDirectEntry) {

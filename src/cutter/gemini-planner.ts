@@ -677,6 +677,21 @@ export function applyGeminiLocalCuts(
   }
 
   const conversationKey = resolveAndBindConversationKey(payload, origContents, store);
+  if (conversationKey === "session-empty") {
+    const tok = headerTokens + surfaceTokens(origContents);
+    return {
+      payload,
+      conversationKey,
+      activeModel,
+      replayedCuts: 0,
+      newCuts: 0,
+      stageFoldsBound: 0,
+      stageFoldNoticeAttached: false,
+      beforeTokens: tok,
+      afterTokens: tok,
+      skipReason: "session-empty",
+    };
+  }
   const sess = store.touchGatewayLease(conversationKey, 600_000, settings.mode);
 
   // Hydrate upstream `PolicyController` + `SessionEstimators` upfront so persistent `firstStepPrefixCommit`

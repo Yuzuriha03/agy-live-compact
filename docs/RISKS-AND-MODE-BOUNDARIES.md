@@ -55,6 +55,8 @@ Search with `find`. Pass `refId`, `line` and optional `column` to `read` as `tar
 | `fold:<id>:catalog` | Sources for a stage |
 | `fold:<id>#L12-L40` | Lines 12 through 40 of an archived stage |
 
+A fork inherits a prefix of events. The adapter compares the shared steps, original messages, archive previews and fork boundary before granting read-only access to a parent's backup. A child can recall a verified pre-fork source. An unverified reference or a later parent result stays outside that grant.
+
 ## Local cuts and cache behavior
 
 The upstream planner uses `selectNewestChunk` and `midTurnSkipReason`. The default thresholds are 48,000 tokens during a turn and 20,000 at turn end. Each candidate must also pass the savings, retained-window and tool-group checks. `plan.js` builds the card locally. A large result can shrink to a pointer. The prefix before a cut survives, while rewriting a suffix can affect later cache hits.

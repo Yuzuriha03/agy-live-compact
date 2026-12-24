@@ -15,6 +15,18 @@
         "timeout": 5
       }
     ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?:mcp_agy-live-compact_spine_context|call_mcp_tool|CallMcpTool)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node --no-warnings ./dist/agy-live-compact.mjs hook pre-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "read_file|view_file|view_content_chunk|grep_search|find_by_name|list_dir|read_url_content|run_command|execute_command|execute_bash|manage_task|command_status|search_web|browser_.*|call_mcp_tool|mcp_.*",
