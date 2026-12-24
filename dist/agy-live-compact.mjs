@@ -13289,7 +13289,9 @@ var MAX_INHERITED_STEPS = 1e5;
 var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
 var MAX_PARENT_REF_BYTES = 512;
 var CASCADE_TRAJECTORY_TYPE = 4;
+var CORTEX_SOURCE_APP = 1;
 var CORTEX_SOURCE_ACP = 17;
+var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
 var USER_INPUT_STEP_TYPE = 14;
 var TOOL_RESULT_STEP_TYPE = 132;
 function isRecord4(value) {
@@ -13468,14 +13470,15 @@ function readTrajectoryMeta(db) {
   const rows = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
   if (rows.length !== 1) return void 0;
   const row = rows[0];
-  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || asInt(row.source) !== CORTEX_SOURCE_ACP) {
+  const source = asInt(row.source);
+  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === void 0 || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
     return void 0;
   }
   const rawTrajectoryId = asString(row.trajectory_id);
   const rawCascadeId = asString(row.cascade_id);
   const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
   const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
-  return trajectoryId && cascadeId ? { trajectoryId, cascadeId } : void 0;
+  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : void 0;
 }
 function readParentReference(db) {
   const rows = db.prepare("SELECT idx, data FROM parent_references").all();
@@ -13552,7 +13555,7 @@ function verifyForkBoundary(store, layout) {
     if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
     parentDb = openReadonlyConversationDb(parentDbPath);
     const parentMeta = readTrajectoryMeta(parentDb);
-    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
+    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.source !== childMeta.source || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
       return void 0;
     }
     const boundary = ref.lastInheritedIdx + 1;

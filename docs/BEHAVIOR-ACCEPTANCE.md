@@ -8,13 +8,13 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 ## Test environment and build
 
-This community release uses DSH Live Compact v1.2.4 at `4800a97b1953385061340ee2454c27614f13f5e6`. Windows ran Node.js 24.22.1 and Antigravity CLI 1.6.3. A separate directory populated from the Git index ran `npm ci` and rebuilt the entry point. The two bundles had matching SHA-256 digests. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
+The core uses commit `4800a97b1953385061340ee2454c27614f13f5e6`. The Windows environment used Node.js 24.22.1, Antigravity CLI 1.6.3, App 2.43.1 and IDE 2.10.0. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
 
-**v1.2.4 results.** All 162 adapter regressions passed. Two DSH meters passed 32 comparisons each. The CLI with a Helium Medium subscription exercised native automatic compaction, Thunder `attach`, two folds and cross-process replay. The App and IDE 512K tests used native direct routing. Desktop Bridge behavior, provider KV billing and DSH V4 cross-session archive inheritance still require host evidence.
+The adapter passed 224 regressions and the three clients passed 72 live fork and isolation checks. Two DSH meters each passed 32 comparisons. The CLI exercised automatic compaction, Thunder `attach`, two folds and cross-process replay. Desktop 512K blind tests used direct native compaction. Desktop Bridge routing and provider KV billing still need host evidence.
 
-### Subscription run for this release
+## Compression and recovery with a CLI subscription
 
-A fresh isolated `gemini-helium-medium` conversation ran with the global plugin disabled. The project copy and release entry point had identical SHA-256 digests. Bridge listened on a temporary loopback port and only the test process used it.
+A fresh `gemini-helium-medium` session used an isolated project, a disabled global plugin and a temporary Bridge address scoped to the test process.
 
 | Step | Result |
 | --- | --- |
@@ -25,17 +25,23 @@ A fresh isolated `gemini-helium-medium` conversation ran with the global plugin 
 
 Additional regression cases covered activating and releasing signed reasoning protection, detecting cache use through proxies, local and cloud turn-end gain floors, rewrite counts, sequence-qualified duplicate IDs, visible checkpoints and recovery from repeated rejection. The default summary path also passed the 82% threshold, pass-through on backup failure and at most one shorter retry after explicit overflow. [Subscription checks](../tests/subscription-acceptance.test.mjs) · [Bridge tests](../tests/summary-bridge.test.mjs) · [Integration tests](../tests/integration.test.mjs)
 
-### Archive inheritance across forks in the workspace build
+## Archive access across forks
 
-The workspace build passed 223 cases, including 60 in `fork-*.test.mjs`, with 0 failures and 0 skips. Type checking and strict plugin validation passed.
+On 2026-12-24 all three Windows clients used `gemini-helium-medium` on a direct subscription route and the same `dist/agy-live-compact.mjs` (SHA-256 `e949f5f8f97c65e2d4b2239e40e7f2aa45b4c9388513da134c232fc603fb6f66`). Each used a separate project and archive. A test copy named `live-compact` adjusted the `PreToolUse` matcher to isolate the global plugin. A recorder forwarded hook and MCP calls and replies verbatim. Counts include only results the host delivered.
 
-On Windows, AGY CLI 1.6.3 forked a child using ACP `session/fork`. The parent archived Alpha at step 2 (counting from 0) and Beta after the fork at step 6. The first 4 steps matched byte for byte. The child started local records at step 4. Its hook provided only the current identity and log path. The adapter used both databases to verify fork records, step ownership and archive previews. [Fork boundaries](../src/host/fork-lineage.ts)
+The parent archived Alpha before the fork and Beta afterward. In all three children, native MCP `find` returned Alpha and excluded Beta. `read` restored the Alpha marker and rejected a direct Beta reference. Each child received one grant. Step numbering starts at 0 and the boundary marks the first child-local step.
 
-| Scope | Result |
-| --- | --- |
-| Isolated replay of a live sample | The built hook and MCP server passed 25 checks. Only Alpha was inherited and remained readable after restarting MCP. A recorded hook with new queries and no `_meta` allowed a one-time read and search of Alpha. It rejected repeated calls and Beta reads, and excluded Beta from search. |
-| Local regression | Synthetic stores covered multigeneration forks, duplicate IDs, invalid boundaries, subagent exclusion and Bridge indices. MCP rejected ambiguous ownership across sessions. Before a session view existed, `fold:index` reported that the directory was unavailable. [Hooks and MCP](../tests/fork-lineage.test.mjs) · [Concurrent bindings](../tests/fork-mcp-binding.test.mjs) · [Directories and recall](../tests/fork-vault.test.mjs) |
-| Pending live checks | An ACP permission prompt ended this MCP call. Complete host-authorized calls, desktop forks and live `cut` and `fold` inheritance still need testing. Older archives without preview digests remain available in the original session. Inheritance requires verifiable previews. |
+| Host | Fork method | Alpha step | Boundary | Beta step | Passed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| CLI 1.6.3 | ACP `session/fork` | 10 | 20 | 26 | 24/24 |
+| App 2.43.1 | `Fork in Current Folder` | 4 | 6 | 8 | 22/22 |
+| IDE 2.10.0 | `Fork in Current Folder` | 2 | 4 | 6 | 22/22 |
+
+The CLI's 40 KB sample delivered through `read_file` fell below the 12,000-token threshold. A read-only command supplied the archived receipts at 10,240 bytes each. All 4 process-restart checks passed. Resuming the child with `agy --conversation` retrieved Alpha through native MCP again. The read count rose from 1 to 2 and all one-time bindings were consumed. On the first ACP `session/load` attempt, project MCP was still starting.
+
+Each desktop client used a read-only MCP fixture returning two independent 9,300-byte texts. File, hook input and archived text had matching SHA-256 digests. Previews hid the random values. Each parent and child ran `find` once and `read` twice. Children used only archive tools. `trajectory_meta.source` was 1 on both desktops and 17 for ACP. The adapter required matching sources, conversation type 4 and a byte-identical prefix, then checked the fork record, boundary ownership and preview digest. [Fork boundaries](../src/host/fork-lineage.ts)
+
+Live coverage used `ingress` archives. Local tests covered cross-session `cut` and `fold` access. Old archives without a preview digest remained readable in their original session. [Hooks and MCP](../tests/fork-lineage.test.mjs) · [Concurrent bindings](../tests/fork-mcp-binding.test.mjs) · [Directories and recall](../tests/fork-vault.test.mjs)
 
 ---
 
@@ -69,7 +75,7 @@ The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all 
 
 Integration numbers refer to the ordered output of `integration.test.mjs`. For other suites, locate the named test in the linked file. A single run may establish several conditions. [integration.test.mjs](../tests/integration.test.mjs)
 
-With `SPINE_UPSTREAM_REF_DIR` set, Node reported 162 passes, 0 failures and 0 skips for `npm test`. Counts include subtests and script totals, with 13,440 `midTurnSkipReason` combinations in one test. Metering ran separately. The workspace `dist/agy-live-compact.mjs` had SHA-256 `7bb6c6f8daccb959b5d6eadc39770a16cbbcc60949fbe4ed4df0d65bd9bde13f`.
+With `SPINE_UPSTREAM_REF_DIR` set, `npm test` passed 224 cases with 0 failures and 0 skips. Type checking and strict validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Metering ran separately.
 
 All 10 initial Penro audit cases reproduced discrepancies. The fixes passed those cases and 4 new boundary cases. Run `node --test tests/penro-audit.test.mjs` to repeat them.
 

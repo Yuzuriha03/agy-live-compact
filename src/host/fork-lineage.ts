@@ -27,6 +27,7 @@ interface PbField {
 interface TrajectoryMeta {
   trajectoryId: string;
   cascadeId: string;
+  source: number;
 }
 
 interface ParentReference {
@@ -63,7 +64,9 @@ const MAX_INHERITED_STEPS = 100_000;
 const MAX_PREFIX_BYTES = 256 * 1024 * 1024;
 const MAX_PARENT_REF_BYTES = 512;
 const CASCADE_TRAJECTORY_TYPE = 4;
+const CORTEX_SOURCE_APP = 1;
 const CORTEX_SOURCE_ACP = 17;
+const SUPPORTED_TRAJECTORY_SOURCES = new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
 const USER_INPUT_STEP_TYPE = 14;
 const TOOL_RESULT_STEP_TYPE = 132;
 
@@ -287,19 +290,17 @@ function readTrajectoryMeta(db: ReadonlySqliteDb): TrajectoryMeta | undefined {
     .all();
   if (rows.length !== 1) return undefined;
   const row = rows[0]!;
-  // Explicit ACP Cascade sessions only. Subagent trajectories use type 22 even
-  // when they also carry parent_references.
-  if (
-    asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE ||
-    asInt(row.source) !== CORTEX_SOURCE_ACP
-  ) {
+  // Cascade conversations from native App (source=1) or ACP (source=17).
+  // Subagent trajectories use type 22 even when they carry parent_references.
+  const source = asInt(row.source);
+  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === undefined || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
     return undefined;
   }
   const rawTrajectoryId = asString(row.trajectory_id);
   const rawCascadeId = asString(row.cascade_id);
   const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : undefined;
   const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : undefined;
-  return trajectoryId && cascadeId ? { trajectoryId, cascadeId } : undefined;
+  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : undefined;
 }
 
 function readParentReference(db: ReadonlySqliteDb): ParentReference | undefined {
@@ -411,6 +412,7 @@ function verifyForkBoundary(
       !parentMeta ||
       parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() ||
       parentMeta.trajectoryId !== ref.parentTrajectoryId ||
+      parentMeta.source !== childMeta.source ||
       parentMeta.cascadeId === childMeta.cascadeId ||
       parentMeta.trajectoryId === childMeta.trajectoryId
     ) {

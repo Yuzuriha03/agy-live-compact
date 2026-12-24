@@ -55,7 +55,7 @@ The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/
 
 Archives and `settings.json` live under `~/.gemini/compaction-spine` by default. Set `SPINE_SHADOW_DIR` to choose another location. Use `find` to locate a passage, then `read` with the returned reference and line number to verify it.
 
-CLI forks can read verified pre-fork archives. The adapter checks the shared ACP history and preview before granting access.
+For forks in the CLI, App and IDE, the adapter verifies shared steps and previews before granting access to pre-fork archives. Later parent results stay private to the parent.
 
 - [Request diagnostics](skills/live-compact-doctor/SKILL.md) · [Statistics](skills/live-compact-stats/SKILL.md) · [Compression modes](skills/live-compact-mode/SKILL.md)
 - [MCP recall and stage folding](rules/live-compact-protocol.md)
