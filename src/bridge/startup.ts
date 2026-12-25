@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { loadSettings } from "../config/settings.js";
 import { probeBridgeHealth } from "../surfaces/bridge-manager.js";
 import type { LiveCompactSettings } from "../types.js";
+import type { I18nKey } from "../i18n/en.js";
 import { openClientEndpoint } from "./endpoint.js";
 import { isPluginDisabled, startHostedBridge, watchPluginRemoval } from "./host.js";
 import { clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
@@ -14,8 +15,20 @@ import { readStartupState, writeStartupState, type StartupRecord, type StartupSt
 import { loginTaskDigest, windowsLogin } from "./windows-login.js";
 
 const launchTimeout = 12_000;
-const restartNote = "已开启。完全退出并重新打开 AGY 后生效。";
-const conflictNote = "当前用户已有其他模型地址或启动配置，无法开启 Bridge。";
+// Keep the existing plain-text replies for older views and send a stable key
+// so an open panel can translate a notice again after a language change.
+const bridgeNotes = {
+  bridgeRestart: "已开启。完全退出并重新打开 AGY 后生效。",
+  bridgeConflict: "当前用户已有其他模型地址或启动配置，无法开启 Bridge。",
+  bridgeLegacy: "检测到旧版 Bridge 配置，请先恢复旧版设置。",
+  bridgeDenied: "Windows 未允许为当前用户添加登录任务。",
+  bridgeFailed: "Bridge 启动失败，已撤销本次更改。",
+  bridgeChanged: "设置已在另一窗口更新。",
+  bridgeDraining: "已关闭。现有会话可继续使用，退出 AGY 后释放连接。",
+  bridgeReverted: "Windows 中的配置已更改，Bridge 已关闭。",
+  bridgeRestoring: "正在恢复 Bridge。",
+  off: "已关闭。",
+} satisfies Partial<Record<I18nKey, string>>;
 
 function installationHome(bundle: string) {
   const root = path.dirname(path.dirname(bundle));
@@ -64,8 +77,9 @@ async function turnOff(dir: string) {
   return state;
 }
 
-function view(state: StartupState, message?: string) {
-  return { enabled: state.phase === "on", revision: state.id, message };
+function view(state: StartupState, messageKey?: keyof typeof bridgeNotes) {
+  const message = messageKey && bridgeNotes[messageKey];
+  return { enabled: state.phase === "on", revision: state.id, message, messageKey };
 }
 
 function url(state: StartupRecord) {
@@ -78,9 +92,30 @@ async function freePort() {
   return candidate.port;
 }
 
-async function listening(state: StartupRecord) {
+async function ownedListener(state: StartupRecord) {
   const health = await probeBridgeHealth(state.port, 1500, state.dir);
-  return health.alive && health.owner === "startup" && health.instance === state.id;
+  if (health.alive && health.owner === "startup" && health.instance === state.id) return health;
+}
+
+async function listening(state: StartupRecord) {
+  return !!(await ownedListener(state));
+}
+
+// Poll the current worker without invoking the Windows task manager or changing
+// the registration. Only the aggregate generation counts belong in the panel.
+export async function bridgeActivity(settings: LiveCompactSettings) {
+  if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Bridge unavailable");
+  const state = ownState(settings.shadowDir);
+  if (state?.phase !== "on") return { enabled: false, revision: state?.id ?? "new" };
+  const health = await ownedListener(state);
+  const activity = health && {
+    mode: health.mode,
+    layers: health.layers,
+    received: health.receivedGenerations,
+    successful: health.successfulGenerations,
+    shortened: health.shortenedGenerations,
+  };
+  return { enabled: true, revision: state.id, activity };
 }
 
 // Registered tasks contain a copy of the launch command. Updating only the
@@ -124,7 +159,7 @@ async function restore(state: StartupRecord, pause = false) {
 
 async function enable(dir: string, paused?: StartupRecord) {
   if (fs.existsSync(path.join(dir, "bridge-setup-backup.json"))) {
-    return view(await turnOff(dir), "检测到旧版 Bridge 配置，请先恢复旧版设置。");
+    return view(await turnOff(dir), "bridgeLegacy");
   }
   const bundle = resolveInstalledBundlePath();
   const installation = installationId(bundle);
@@ -140,21 +175,21 @@ async function enable(dir: string, paused?: StartupRecord) {
   await writeStartupState(dir, state);
   try {
     if (await windowsLogin(reuse ? "resume" : "install", state) !== "owned") {
-      return view(await turnOff(dir), conflictNote);
+      return view(await turnOff(dir), "bridgeConflict");
     }
     await waitForListener(state, launchTimeout);
     state.phase = "publishing";
     await writeStartupState(dir, state);
-    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), conflictNote);
+    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), "bridgeConflict");
     await waitForListener(state, 3500);
     state.phase = "on";
     await writeStartupState(dir, state);
-    return view(state, process.env.CLOUD_CODE_URL === url(state) ? undefined : restartNote);
+    return view(state, process.env.CLOUD_CODE_URL === url(state) ? undefined : "bridgeRestart");
   } catch (error) {
     const off = await restore(state);
     return view(off, (error as NodeJS.ErrnoException).code === "EACCES"
-      ? "Windows 未允许为当前用户添加登录任务。"
-      : "Bridge 启动失败，已撤销本次更改。");
+      ? "bridgeDenied"
+      : "bridgeFailed");
   }
 }
 
@@ -178,21 +213,20 @@ export async function bridgePreference(
       return view(state);
     }
     if (state.phase !== "off" && state.phase !== "on") return view(await restore(state));
-    if (change && change.revision !== state.id) return view(state, "设置已在另一窗口更新。");
+    if (change && change.revision !== state.id) return view(state, "bridgeChanged");
     if (state.phase === "off") return change?.enabled ? enable(dir) : view(state);
     if (change?.enabled === false) {
       const off = await restore(state);
-      return view(off, process.env.CLOUD_CODE_URL === url(state)
-        ? "已关闭。现有会话可继续使用，退出 AGY 后释放连接。" : "已关闭。");
+      return view(off, process.env.CLOUD_CODE_URL === url(state) ? "bridgeDraining" : "off");
     }
     if (await inspectRegistration(state) !== "published") {
-      return view(await restore(state), "Windows 中的配置已更改，Bridge 已关闭。");
+      return view(await restore(state), "bridgeReverted");
     }
     if (!await listening(state)) {
       await windowsLogin("run", state);
-      return view(state, "正在恢复 Bridge。");
+      return view(state, "bridgeRestoring");
     }
-    return view(state, process.env.CLOUD_CODE_URL !== url(state) ? restartNote : undefined);
+    return view(state, process.env.CLOUD_CODE_URL !== url(state) ? "bridgeRestart" : undefined);
   }, 20_000);
 }
 

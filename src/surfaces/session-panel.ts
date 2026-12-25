@@ -1,19 +1,27 @@
+import { CATALOGS, LOCALE_NATIVE_NAMES } from "../i18n/index.js";
+
+function scriptData(value: unknown): string {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
 /** Self-contained MCP Apps view. Keep the view identifier out of HTML markup. */
 export function sessionPanel(viewId: string, hasBridge: boolean): string {
-  const encodedId = JSON.stringify(viewId).replace(/</g, "\\u003c");
+  const encodedId = scriptData(viewId);
   const bridge = hasBridge ? `
     <div class="bridge">
       <button type="button" id="bridge-switch" role="switch" aria-checked="false"
-              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback" disabled>
+              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback bridge-mode bridge-activity" disabled>
         <span class="bridge-track" aria-hidden="true"></span>
-        <span id="bridge-label">Bridge 请求压缩</span>
+        <span id="bridge-label" data-i18n="bridge"></span>
         <span id="bridge-state" aria-hidden="true"></span>
       </button>
-      <p id="bridge-intro" hidden>开启后，Bridge 会在本机压缩模型请求。插件会为当前 Windows 用户添加登录任务并设置模型地址，关闭或卸载后自动恢复。</p>
-      <p id="bridge-feedback" role="status" aria-live="polite">正在读取 Bridge 状态…</p>
+      <p id="bridge-intro" data-i18n="bridgeIntro" hidden></p>
+      <p id="bridge-feedback" role="status" aria-live="polite"></p>
+      <p id="bridge-mode" class="hint"></p>
+      <p id="bridge-activity" class="hint"></p>
     </div>` : "";
   return String.raw`<!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -105,7 +113,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   .bridge-track::before {
     content: ""; width: 14px; height: 14px; border-radius: 50%; background-color: var(--muted);
   }
-  #bridge-state { flex: none; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
+  #bridge-state { flex: none; max-width: 35%; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
   #bridge-switch:disabled #bridge-state { display: none; }
   #bridge-switch:hover:enabled .bridge-track { border-color: var(--focus); }
   #bridge-switch[aria-checked="true"] .bridge-track { background-color: var(--accent); border-color: var(--accent); }
@@ -114,7 +122,8 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   #bridge-intro, #bridge-feedback, .hint, .feedback, .empty, .adv-status {
     color: var(--muted); font-size: var(--small); line-height: var(--font-text-sm-line-height, 1.55);
   }
-  #bridge-intro, #bridge-feedback:not(:empty) { margin: 4px 0 0 50px; }
+  .bridge p:not(:empty) { margin: 4px 0 0 50px; }
+  #bridge-activity[data-shortened="true"] { color: var(--success); }
   .feedback:not(:empty), .error { margin-top: 10px; }
   .error, #bridge-feedback[data-error="true"], .field-hint[data-invalid="true"] { color: var(--error); font-size: var(--small); }
 
@@ -124,7 +133,6 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   }
   .capsule { min-width: 0; padding: 4px var(--inset); font-variant-numeric: tabular-nums; }
   .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background-color: var(--muted); }
-  .dot[data-state="active"] { background-color: var(--success); }
   .dot[data-state="frozen"] { background-color: var(--warn); }
   .dot[data-state="error"] { background-color: var(--error); }
   .capsule-text, .session-id, .summary-note {
@@ -149,8 +157,12 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
     gap: 14px 18px; padding-block: 8px 16px;
   }
   .field { min-width: 0; }
+  .language-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 14px; }
+  .language-row > div { flex: 1 1 240px; min-width: 0; }
+  .language-row select { flex: 0 1 260px; min-width: 0; }
   .field-top { gap: 2px 8px; margin-bottom: 5px; }
   .field label { font-size: var(--small); font-weight: var(--medium); }
+  .field select { text-overflow: ellipsis; }
   .reset-field { font-size: var(--caption); padding: 3px 6px; margin-right: -6px; }
   .field input, .field select {
     width: 100%; min-height: 32px; padding: 6px 10px; font-size: var(--small);
@@ -184,7 +196,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   .target-info { flex: 1 1 250px; min-width: 0; }
   .target-id { display: block; margin-top: 4px; }
   .eyebrow, .current-preset, .stats dt { color: var(--muted); font-size: var(--caption); }
-  .badge { margin-left: 10px; font-size: var(--caption); color: var(--success); }
+  .badge { margin-left: 10px; font-size: var(--caption); color: var(--muted); }
   .preset-row { gap: 10px; margin-block: 18px; }
   .presets {
     display: flex; flex-wrap: wrap; gap: 2px; padding: 2px;
@@ -213,7 +225,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   @media (max-width: 640px) {
     main { padding: 16px 14px 32px; }
     .bridge { padding: 10px 12px; }
-    #bridge-intro, #bridge-feedback:not(:empty) { margin-left: 0; }
+    .bridge p:not(:empty) { margin-left: 0; }
     .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 540px) {
@@ -223,6 +235,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
     .target-info { flex-basis: 100%; }
     .stats:not(.totals) { grid-template-columns: minmax(0, 1fr); }
     .capsule { flex: 1; }
+    .language-row select { flex-basis: 100%; }
     .capsule-text { white-space: normal; }
   }
   @media (max-width: 360px) {
@@ -249,64 +262,74 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   <h1>Live Compact</h1>
   <button id="capsule" class="capsule" type="button" aria-expanded="true" aria-controls="panel">
     <span id="status-dot" class="dot" aria-hidden="true"></span>
-    <span id="capsule-text" class="capsule-text">正在连接 AGY…</span>
+    <span id="capsule-text" class="capsule-text"></span>
   </button>
 </header>
 <main>${bridge}
-  <section id="panel" class="panel" aria-label="Live Compact 会话控制面板">
-    <details id="advanced" aria-label="高级设置">
-      <summary><span>高级设置</span><span id="advanced-badge" class="summary-note">所有会话</span></summary>
+  <section id="panel" class="panel" data-i18n-aria-label="controls">
+    <details id="advanced" data-i18n-aria-label="advanced">
+      <summary><span data-i18n="advanced"></span><span id="advanced-badge" class="summary-note"></span></summary>
       <div id="advanced-body">
-        <p class="hint">只保存改动的项。留空或选择“恢复默认”可继承配置。</p>
+        <div class="field language-row">
+          <div>
+            <label for="cfg-ui-locale" data-i18n="language"></label>
+            <p id="language-hint" class="field-hint" data-i18n="languageHint"></p>
+          </div>
+          <select id="cfg-ui-locale" name="uiLocale" aria-describedby="language-hint" disabled>
+            <option value="auto" data-i18n="languageAuto"></option>
+          </select>
+        </div>
+        <p class="hint" data-i18n="settingsHint"></p>
         <div id="advanced-groups"></div>
         <div class="adv-actions">
-          <button id="advanced-save" type="button" class="action-button" disabled>保存设置</button>
-          <button id="advanced-discard" type="button" class="quiet" disabled>放弃修改</button>
-          <button id="advanced-reload" type="button" class="quiet">刷新</button>
-          <span id="advanced-status" class="adv-status" role="status" aria-live="polite">展开后读取…</span>
+          <button id="advanced-save" type="button" class="action-button" disabled data-i18n="save"></button>
+          <button id="advanced-discard" type="button" class="quiet" disabled data-i18n="discard"></button>
+          <button id="advanced-reload" type="button" class="quiet" data-i18n="refresh"></button>
+          <span id="advanced-status" class="adv-status" role="status" aria-live="polite"></span>
         </div>
         <p id="advanced-error" class="error" role="alert" hidden></p>
       </div>
     </details>
     <div class="row-head">
-      <h2>最近会话<span id="session-count"></span></h2>
-      <button id="refresh-sessions" class="quiet" type="button">刷新列表</button>
+      <h2><span data-i18n="sessions"></span><span id="session-count"></span></h2>
+      <button id="refresh-sessions" class="quiet" type="button" data-i18n="refreshList"></button>
     </div>
-    <ul id="session-list" class="session-list" aria-label="最近会话列表"></ul>
-    <p id="sessions-empty" class="empty">正在读取最近会话…</p>
-    <section id="detail" aria-label="目标会话状态" hidden>
+    <ul id="session-list" class="session-list" data-i18n-aria-label="sessions"></ul>
+    <p id="sessions-empty" class="empty"></p>
+    <section id="detail" data-i18n-aria-label="controls" hidden>
       <div class="target-bar">
         <div class="target-info">
-          <span class="eyebrow">当前会话 ID</span><span id="state-badge" class="badge">读取中</span>
+          <span class="eyebrow" data-i18n="currentId"></span><span id="state-badge" class="badge"></span>
           <code id="target-id" class="target-id"></code>
         </div>
         <div class="controls-row">
-          <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
-          <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
+          <button id="freeze-toggle" class="action-button" type="button" disabled></button>
+          <button id="refresh-status" class="quiet" type="button" disabled data-i18n="refreshStatus"></button>
         </div>
       </div>
       <div class="controls-row preset-row">
-        <span class="hint" id="preset-label">压缩策略</span>
+        <span class="hint" id="preset-label" data-i18n="preset"></span>
         <div class="presets" role="group" aria-labelledby="preset-label">
-          <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
-          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
-          <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+          <button class="preset-button" type="button" data-preset="latest" title="latest" data-i18n="policyLatest" aria-pressed="false" disabled></button>
+          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" data-i18n="policyPaper" aria-pressed="false" disabled></button>
+          <button class="preset-button" type="button" data-preset="experimental" title="experimental" data-i18n="policyExperimental" aria-pressed="false" disabled></button>
         </div>
         <span id="current-preset" class="current-preset"></span>
       </div>
       <dl class="stats totals">
-        <div><dt>当前用量</dt><dd id="stat-active">—</dd></div>
-        <div><dt>峰值</dt><dd id="stat-peak">—</dd></div>
-        <div><dt>预计节省（token）</dt><dd id="stat-saved">—</dd></div>
-        <div><dt>缓存命中率</dt><dd id="stat-cache">—</dd></div>
+        <div><dt data-i18n="active"></dt><dd id="stat-active">—</dd></div>
+        <div><dt data-i18n="peak"></dt><dd id="stat-peak">—</dd></div>
+        <div><dt data-i18n="savedTokens"></dt><dd id="stat-saved">—</dd></div>
+        <div><dt data-i18n="cache"></dt><dd id="stat-cache">—</dd></div>
       </dl>
       <dl class="stats">
-        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
-        <div><dt>入站归档</dt><dd id="stat-offloads">—</dd></div>
-        <div><dt>本地小切</dt><dd id="stat-cuts">—</dd></div>
-        <div><dt>阶段折叠</dt><dd id="stat-folds">—</dd></div>
-        <div><dt>原生压缩</dt><dd id="stat-native">—</dd></div>
-        <div><dt title="τ / offload_q">复用间隔（步） / 预计回读概率</dt><dd id="stat-policy">—</dd></div>
+        <div><dt data-i18n="estimatedSavings"></dt><dd id="stat-savings">—</dd></div>
+        <div><dt data-i18n="window"></dt><dd id="stat-window">—</dd></div>
+        <div><dt data-i18n="offloads"></dt><dd id="stat-offloads">—</dd></div>
+        <div><dt data-i18n="cuts"></dt><dd id="stat-cuts">—</dd></div>
+        <div><dt data-i18n="folds"></dt><dd id="stat-folds">—</dd></div>
+        <div><dt data-i18n="native"></dt><dd id="stat-native">—</dd></div>
+        <div><dt data-i18n="policyMetrics" title="τ / offload_q"></dt><dd id="stat-policy">—</dd></div>
       </dl>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
@@ -316,56 +339,129 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
 <script>
 "use strict";
 const viewId = ${encodedId};
-const POLICY_LABELS = { latest: "自动调节", "paper-v1": "论文基准", experimental: "实验功能" };
+const CATALOGS = ${scriptData(CATALOGS)};
+const LOCALE_NATIVE_NAMES = ${scriptData(LOCALE_NATIVE_NAMES)};
+const POLICY_LABELS = { latest: "policyLatest", "paper-v1": "policyPaper", experimental: "policyExperimental" };
 const PRESETS = Object.keys(POLICY_LABELS);
 function policyName(preset) {
-  return PRESETS.includes(preset) ? POLICY_LABELS[preset] : preset;
+  return PRESETS.includes(preset) ? t(POLICY_LABELS[preset]) : preset;
+}
+function modeName(mode) {
+  if (mode === "fusion") return t("modeFusion");
+  if (mode === "penro") return t("modePenro");
+  if (mode === "classic") return t("modeClassic");
+  return mode;
 }
 const ADVANCED_GROUPS = [
-  { id: "archive", title: "入站归档与阶段折叠", keys: [
-    ["ingressOffload", "大结果入站归档", "bool", true, "独立控制大工具结果的入站归档"],
-    ["ingressMinTokens", "工具结果归档附加下限", "int", 0, "默认 0，由 Penro 动态计算"],
-    ["stageFold", "阶段折叠", "bool", true, "独立控制 Penro 阶段折叠"],
-    ["penroPreset", "Penro 预设", "select", "latest", "默认 latest。会话预设优先于此设置。", PRESETS.map(preset => [preset, preset])],
-    ["activeWorkHysteresis", "活跃工作触发倍率", "float", 2, "输入正数，默认 2。paper-v1 固定为 2。"],
-    ["foldConservatism", "折叠保守程度", "conservatism", "auto", "选择自动、轻度、标准，或输入大于 0 的自定义倍率。"],
+  { id: "archive", keys: [
+    ["ingressOffload", "ingressOffload", "bool", true, "ingressOffloadHint"],
+    ["ingressMinTokens", "ingressMinTokens", "int", 0, "ingressMinTokensHint"],
+    ["stageFold", "stageFold", "bool", true, "stageFoldHint"],
+    ["penroPreset", "penroPreset", "select", "latest", "penroPresetHint"],
+    ["activeWorkHysteresis", "activeWorkHysteresis", "float", 2, "activeWorkHysteresisHint"],
+    ["foldConservatism", "foldConservatism", "conservatism", "auto", "foldConservatismHint"],
   ]},
-  { id: "limits", title: "小切限制与冷却", keys: [
-    ["chunkMin", "一刀最小 token", "int", 1000, "不小于 0，默认 1000"],
-    ["chunkMax", "一刀最大 token", "int", 32000, "不小于 1，默认 32000"],
-    ["turnEndMinGain", "轮末批次净减下限", "int", 0, "默认 0 关闭。本地和云端均在窗口有余量且预计重写量大于净减量时推迟。"],
-    ["keepRoundTokens", "收尾停止线", "int", 32000, "不小于 0，默认 32000"],
-    ["bigGate", "绝对停切线", "int", 650000, "不小于 1，默认 650000"],
-    ["cooldownMs", "官方压缩后冷却 ms", "int", 0, "默认 0，仅跳过一次"],
+  { id: "limits", keys: [
+    ["localCut", "localCut", "bool", true, "localCutHint"],
+    ["chunkMin", "chunkMin", "int", 1000, "atLeast"],
+    ["chunkMax", "chunkMax", "int", 32000, "atLeast"],
+    ["turnEndMinGain", "turnEndMinGain", "int", 0, "turnEndMinGainHint"],
+    ["keepRoundTokens", "keepRoundTokens", "int", 32000, "atLeast"],
+    ["bigGate", "bigGate", "int", 650000, "atLeast"],
+    ["cooldownMs", "cooldownMs", "int", 0, "cooldownMsHint"],
   ]},
-  { id: "summary", title: "大压缩与重试", keys: [
-    ["thresholdRatio", "官方大压缩触发比例", "ratio", 0.82, "大于 0 且小于 1。AGY 决定原生压缩时机。此处用于判断摘要输入是否需要精简，默认 0.82"],
-    ["headroomTokens", "官方大压缩预留", "int", 65536, "用于判断窗口余量"],
-    ["retainTokens", "官方大压缩保留", "int", 8192, "按 token 限制，保留完整的近期对话轮次"],
-    ["maxOverflowRetries", "上溢重试次数", "retry", 1, "AGY 生成请求超窗重试：关闭或重试 1 次", [["0","关闭"],["1","重试 1 次（默认）"]]],
+  { id: "summary", keys: [
+    ["thresholdRatio", "thresholdRatio", "ratio", 0.82, "thresholdRatioHint"],
+    ["headroomTokens", "headroomTokens", "int", 65536, "headroomTokensHint"],
+    ["retainTokens", "retainTokens", "int", 8192, "retainTokensHint"],
+    ["maxOverflowRetries", "maxOverflowRetries", "retry", 1, "maxOverflowRetriesHint"],
   ]},
 ];
 const SPECS = Object.fromEntries(ADVANCED_GROUPS.flatMap(group => group.keys.map(spec => [spec[0], spec])));
 const $ = id => document.getElementById(id);
 const bridgeToggle = $("bridge-switch");
 const bridgeFeedback = $("bridge-feedback");
+const bridgeMode = $("bridge-mode"), bridgeActivity = $("bridge-activity");
 const capsule = $("capsule"), capsuleText = $("capsule-text"), statusDot = $("status-dot");
 const sessionList = $("session-list"), sessionsEmpty = $("sessions-empty"), refreshSessionsButton = $("refresh-sessions");
 const detail = $("detail"), targetIdEl = $("target-id"), stateBadge = $("state-badge");
 const freezeButton = $("freeze-toggle"), refreshStatusButton = $("refresh-status"), currentPresetEl = $("current-preset");
 const presetButtons = Array.from(document.querySelectorAll("[data-preset]"));
 const feedback = $("feedback"), errorBox = $("error");
-const statEls = Object.fromEntries(["active","peak","saved","cache","offloads","cuts","folds","native","policy","window"].map(k => [k, $("stat-" + k)]));
+const statEls = Object.fromEntries(["active","peak","saved","savings","cache","offloads","cuts","folds","native","policy","window"].map(k => [k, $("stat-" + k)]));
 const advancedEl = $("advanced"), advancedGroupsEl = $("advanced-groups"), advancedStatusEl = $("advanced-status"), advancedErrorEl = $("advanced-error");
 const advancedBadge = $("advanced-badge"), saveAdvancedButton = $("advanced-save"), discardAdvancedButton = $("advanced-discard"), reloadAdvancedButton = $("advanced-reload");
-const integerFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const localeSelect = $("cfg-ui-locale");
+let currentLocale, hostLocale, numberFormat, compactFormat, percentFormat, dateFormat, usdFormat;
+const notices = new Map();
 
 const requests = new Map(), sessionButtons = new Map(), fieldControls = new Map();
 let origin = "*", sequence = 0, connected = false, panelOpen = true;
 let sessions = [], sessionSignature = "", listGeneration = 0, listLoading = false;
 let selectedId = "", targetEpoch = 0, statusGeneration = 0, readInFlight = null, writeInFlight = null, statusData = null, pollTicks = 0;
 let prefRevision = "", prefValues = {}, draft = {}, prefLoaded = false, prefLoading = false, prefSaving = false, prefGeneration = 0, prefTimer = null;
+let layerDefaults = {};
+
+const latinAmerica = new Set(["419", "ar", "bo", "cl", "co", "cr", "cu", "do", "ec", "gt", "hn", "mx", "ni", "pa", "pe", "pr", "py", "sv", "us", "uy", "ve"]);
+function resolveLocale(raw) {
+  if (typeof raw !== "string") return "en";
+  const [language, ...region] = raw.trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
+  if (language === "zh") return region.some(code => ["hant", "tw", "hk", "mo"].includes(code)) ? "zh-TW" : "zh-CN";
+  if (language === "es") return region.some(code => latinAmerica.has(code)) ? "es-419" : "es";
+  if (language === "pt") return "pt-BR";
+  if (language === "tl") return "fil";
+  if (language === "in") return "id";
+  return Object.hasOwn(LOCALE_NATIVE_NAMES, language) ? language : "en";
+}
+
+function t(key, params) {
+  const text = CATALOGS[currentLocale]?.[key] ?? CATALOGS.en[key] ?? key;
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (match, name) => String(params[name] ?? match));
+}
+
+// Store message keys so changing language also updates in-flight notices.
+function notice(node, key, params) {
+  if (key) notices.set(node, { key, params });
+  else notices.delete(node);
+  node.textContent = key ? t(key, params) : "";
+}
+
+function applyStaticI18n() {
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.getAttribute("data-i18n"));
+  for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
+    node.setAttribute("aria-label", t(node.getAttribute("data-i18n-aria-label")));
+  }
+  for (const [node, message] of notices) node.textContent = t(message.key, message.params);
+  for (const { spec, control, reset, custom } of fieldControls.values()) {
+    const [, label, , fallback] = spec;
+    reset.setAttribute("aria-label", t("reset") + " · " + t(label));
+    if (control.type === "number") control.placeholder = t("defaultValue", { value: numberFormat.format(fallback) });
+    if (custom) {
+      custom.placeholder = t("positive");
+      custom.setAttribute("aria-label", t(label) + " · " + t("custom"));
+    }
+  }
+}
+
+function applyEffectiveLocale() {
+  const preference = draft.uiLocale ?? prefValues.uiLocale ?? "auto";
+  localeSelect.value = preference;
+  const source = preference === "auto" ? hostLocale || navigator.language || navigator.languages?.[0] : preference;
+  const next = resolveLocale(source);
+  if (next === currentLocale) return;
+  currentLocale = next;
+  document.documentElement.lang = next;
+  numberFormat = new Intl.NumberFormat(next, { maximumFractionDigits: 4 });
+  compactFormat = new Intl.NumberFormat(next, { notation: "compact", maximumFractionDigits: 1 });
+  percentFormat = new Intl.NumberFormat(next, { style: "percent", maximumFractionDigits: 1 });
+  usdFormat = new Intl.NumberFormat(next, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+  dateFormat = new Intl.DateTimeFormat(next, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  applyStaticI18n();
+  sessionSignature = "";
+  renderActivity();
+  renderAll();
+}
 
 function send(message) { window.parent.postMessage({ jsonrpc: "2.0", ...message }, origin); }
 function request(method, params) {
@@ -381,6 +477,66 @@ function callTool(args) { return request("tools/call", { name: "session_control"
 // A focus refresh can race with a click. Only the last request can update the
 // switch, and the host checks that the submitted revision still owns it.
 let bridgeState, bridgeGeneration = 0, bridgeSaving = false;
+let activity, activityPending = false;
+
+function renderActivity() {
+  if (!bridgeActivity) return;
+  bridgeActivity.removeAttribute("data-shortened");
+  bridgeMode.textContent = "";
+  bridgeActivity.textContent = "";
+  if (!bridgeState?.enabled || activity === undefined) return;
+  if (!activity) {
+    bridgeActivity.textContent = t("bridgeReadError");
+    return;
+  }
+  const { mode, layers, received, successful, shortened } = activity;
+  const labels = [];
+  if (mode && !layers) labels.push(t("mode") + " " + modeName(mode));
+  if (layers) {
+    const effective = layers.ingressOffload && layers.stageFold ? (layers.localCut ? "fusion" : "penro")
+      : layers.localCut && !layers.ingressOffload && !layers.stageFold ? "classic" : "";
+    if (effective) labels.push(t("mode") + " " + modeName(effective));
+    labels.push(t("offloads") + " " + t(layers.ingressOffload ? "on" : "off"));
+    labels.push(t("cuts") + " " + t(layers.localCut ? "on" : "off"));
+    labels.push(t("folds") + " " + t(layers.stageFold ? "on" : "off"));
+  }
+  bridgeMode.textContent = labels.join(" · ");
+  if (![received, successful, shortened].every(nonNegative) || shortened > successful || successful > received) {
+    bridgeActivity.textContent = t("bridgeReadError");
+    return;
+  }
+  if (!received) {
+    if (!bridgeState.messageKey) bridgeActivity.textContent = t("waiting");
+    return;
+  }
+  bridgeActivity.dataset.shortened = String(shortened > 0);
+  bridgeActivity.textContent = t("traffic", {
+    received: formatInteger(received), successful: formatInteger(successful), shortened: formatInteger(shortened),
+  });
+}
+
+async function refreshActivity() {
+  if (!bridgeState?.enabled || bridgeSaving || activityPending || document.hidden) return;
+  const revision = bridgeState.revision;
+  activityPending = true;
+  try {
+    const result = await request("tools/call", { name: "bridge_switch", arguments: { viewId, activity: true } });
+    if (revision !== bridgeState?.revision || bridgeSaving) return;
+    const state = result?.structuredContent;
+    if (state && (!state.enabled || state.revision !== revision)) {
+      activity = undefined;
+      void syncBridge();
+    } else {
+      activity = state?.activity ?? null;
+    }
+  } catch {
+    if (revision === bridgeState?.revision) activity = null;
+  } finally {
+    activityPending = false;
+    renderActivity();
+  }
+}
+
 async function syncBridge(change = false) {
   if (!bridgeToggle || !connected || bridgeSaving || document.hidden) return;
   if (change && !bridgeState) return;
@@ -391,7 +547,7 @@ async function syncBridge(change = false) {
     args.revision = bridgeState.revision;
     bridgeSaving = true;
     bridgeToggle.disabled = true;
-    bridgeFeedback.textContent = "正在保存…";
+    notice(bridgeFeedback, "saving");
   }
   let retry = false;
   try {
@@ -399,24 +555,26 @@ async function syncBridge(change = false) {
     if (generation !== bridgeGeneration) return;
     const next = result?.structuredContent;
     if (typeof next?.enabled !== "boolean" || typeof next.revision !== "string") throw Error("Invalid switch state");
+    if (bridgeState?.revision !== next.revision || !next.enabled) activity = undefined;
     bridgeState = next;
-    const label = next.enabled ? "已开启" : "已关闭";
     bridgeToggle.setAttribute("aria-checked", String(next.enabled));
-    $("bridge-state").textContent = label;
+    notice($("bridge-state"), next.enabled ? "on" : "off");
     $("bridge-intro").hidden = next.enabled;
     bridgeFeedback.dataset.error = String(!!result.isError);
-    const message = next.message || "";
-    bridgeFeedback.textContent = message.startsWith(label + "。") ? message.slice(label.length + 1) : message;
+    notice(bridgeFeedback, next.messageKey === "off" ? "" : next.messageKey);
   } catch {
     if (generation !== bridgeGeneration) return;
     retry = change;
     bridgeState = undefined;
+    activity = undefined;
     bridgeFeedback.dataset.error = "true";
-    bridgeFeedback.textContent = retry ? "正在重新确认 Bridge 状态…" : "暂时无法读取 Bridge 状态。";
+    notice(bridgeFeedback, retry ? "bridgeRetry" : "bridgeReadError");
   } finally {
     if (generation === bridgeGeneration) {
       bridgeSaving = false;
       bridgeToggle.disabled = !bridgeState;
+      renderActivity();
+      void refreshActivity();
       if (retry) void syncBridge();
     }
   }
@@ -424,7 +582,11 @@ async function syncBridge(change = false) {
 bridgeToggle?.addEventListener("click", event => {
   if (event.isTrusted) void syncBridge(true);
 });
-function theme(context) {
+function applyHostContext(context) {
+  if (typeof context?.locale === "string") {
+    hostLocale = context.locale.trim();
+    applyEffectiveLocale();
+  }
   const root = document.documentElement;
   if (context?.theme === "light" || context?.theme === "dark") root.dataset.theme = context.theme;
   // Host context notifications can update just a subset of the theme.
@@ -438,63 +600,69 @@ function theme(context) {
 }
 function finiteNumber(value) { return typeof value === "number" && Number.isFinite(value); }
 function nonNegative(value) { return finiteNumber(value) && value >= 0; }
-function formatCompact(value) {
-  if (!nonNegative(value)) return "—";
-  if (value < 1000) return String(Math.round(value));
-  if (value < 1e6) return String(Number((value / 1000).toFixed(1))) + "K";
-  return String(Number((value / 1e6).toFixed(1))) + "M";
-}
-function formatInteger(value) { return nonNegative(value) ? integerFormat.format(Math.round(value)) : "—"; }
-function formatRatio(value) { return nonNegative(value) ? String(Number((value * 100).toFixed(1))) + "%" : "—"; }
-function formatPolicy(value) { return finiteNumber(value) ? String(Number(value.toFixed(4))) : "—"; }
+function formatCompact(value) { return nonNegative(value) ? compactFormat.format(value) : "—"; }
+function formatInteger(value) { return nonNegative(value) ? numberFormat.format(Math.round(value)) : "—"; }
+function formatRatio(value) { return nonNegative(value) ? percentFormat.format(value) : "—"; }
+function formatPolicy(value) { return finiteNumber(value) ? numberFormat.format(value) : "—"; }
 function shortId(id) { return id.length > 14 ? id.slice(0, 12) + "…" : id; }
 function dateMillis(value) { return value > 0 && value < 1e11 ? value * 1000 : value; }
 function formatDate(value) {
   const date = new Date(dateMillis(value));
   return Number.isFinite(date.getTime()) ? dateFormat.format(date) : String(value);
 }
-function toolErrorText(result) {
-  const text = result?.content?.find?.(item => item?.type === "text" && item.text)?.text;
-  return typeof text === "string" && text.trim() ? text.trim().slice(0, 300) : "";
-}
-function report(text) { feedback.textContent = text || ""; }
-function showError(text) { errorBox.textContent = text || ""; errorBox.hidden = !text; }
+function report(key, params) { notice(feedback, key, params); }
+function showError(key) { notice(errorBox, key); errorBox.hidden = !key; }
 function clearError() { showError(""); }
-function prefError(text) { advancedErrorEl.textContent = text || ""; advancedErrorEl.hidden = !text; }
+function prefError(key) { notice(advancedErrorEl, key); advancedErrorEl.hidden = !key; }
 
 function buildAdvancedForm() {
+  for (const [locale, name] of Object.entries(LOCALE_NATIVE_NAMES)) {
+    const option = document.createElement("option");
+    option.value = locale;
+    option.lang = locale;
+    option.textContent = name;
+    localeSelect.append(option);
+  }
   for (const group of ADVANCED_GROUPS) {
     const box = document.createElement("details"), summary = document.createElement("summary"), meta = document.createElement("span"), fields = document.createElement("div");
     box.className = "adv-group";
     box.dataset.group = group.id;
     meta.className = "summary-note";
     meta.dataset.groupMeta = group.id;
-    summary.append(document.createTextNode(group.title), meta);
+    const title = document.createElement("span");
+    title.dataset.i18n = group.id;
+    summary.append(title, meta);
     fields.className = "adv-fields";
     for (const spec of group.keys) {
-      const [name, label, kind, fallback, hint, options] = spec;
+      const [name, label, kind] = spec;
       const wrap = document.createElement("div"), top = document.createElement("div"), labelEl = document.createElement("label");
       const reset = document.createElement("button"), hintEl = document.createElement("p");
       wrap.className = "field";
       top.className = "field-top";
       labelEl.htmlFor = "pref-" + name;
-      labelEl.textContent = label;
+      labelEl.dataset.i18n = label;
       reset.type = "button";
       reset.className = "reset-field";
-      reset.textContent = "恢复默认";
+      reset.dataset.i18n = "reset";
       reset.dataset.resetField = name;
-      reset.setAttribute("aria-label", label + "：恢复默认");
       hintEl.className = "field-hint";
       hintEl.id = "pref-hint-" + name;
       let control, custom;
       if (kind === "select" || kind === "retry" || kind === "bool" || kind === "conservatism") {
         control = document.createElement("select");
-        const entries = kind === "bool" ? [["true", "开启"], ["false", "关闭"]]
-          : kind === "conservatism" ? [["auto", "auto（自动）"], ["light", "light（轻度）"], ["standard", "standard（标准）"], ["custom", "自定义倍率"]]
-          : options;
-        for (const [value, text] of [["", "继承默认"], ...entries]) {
+        const choices = {
+          bool: [["true", "on"], ["false", "off"]],
+          conservatism: [["auto", "auto"], ["light", "light"], ["standard", "standard"], ["custom", "custom"]],
+          retry: [["0", "off"], ["1", "retryOnce"]],
+          select: PRESETS.map(preset => [preset]),
+        };
+        // Boolean defaults are rendered with the inherited layer state.
+        const defaultKey = kind === "bool" ? undefined : "inherit";
+        for (const [value, key] of [["", defaultKey], ...choices[kind]]) {
           const option = document.createElement("option");
-          option.value = value; option.textContent = text;
+          option.value = value;
+          if (key) option.dataset.i18n = key;
+          else option.textContent = value;
           control.append(option);
         }
       } else {
@@ -502,7 +670,6 @@ function buildAdvancedForm() {
         control.type = "number";
         control.step = kind === "ratio" || kind === "float" ? "any" : "1";
         if (kind !== "ratio" && kind !== "float" && kind !== "conservatism") control.min = name === "chunkMax" || name === "bigGate" ? "1" : "0";
-        control.placeholder = "继承（默认 " + fallback + "）";
       }
       control.id = "pref-" + name;
       control.dataset.prefKey = name;
@@ -526,9 +693,8 @@ function buildAdvancedForm() {
       if (kind === "conservatism") {
         custom = document.createElement("input");
         custom.type = "number"; custom.min = "0"; custom.step = "any";
-        custom.placeholder = "正数倍率"; custom.className = "custom-input";
+        custom.className = "custom-input";
         custom.style.marginTop = "4px";
-        custom.setAttribute("aria-label", label + "自定义倍率");
         custom.addEventListener("input", () => {
           draft[name] = custom.value.trim() === "" ? "" : "custom:" + custom.value;
           renderAdvanced();
@@ -538,11 +704,10 @@ function buildAdvancedForm() {
         wrap.append(control);
       }
       top.append(labelEl, reset);
-      hintEl.textContent = hint;
       wrap.prepend(top);
       wrap.append(hintEl);
       fields.append(wrap);
-      fieldControls.set(name, { spec, control, custom, reset, hintEl, hint });
+      fieldControls.set(name, { spec, control, custom, reset, hintEl });
     }
     box.append(summary, fields);
     advancedGroupsEl.append(box);
@@ -550,6 +715,10 @@ function buildAdvancedForm() {
 }
 
 function parseField(name) {
+  if (name === "uiLocale") {
+    const language = draft.uiLocale ?? prefValues.uiLocale ?? "auto";
+    return { value: language === "auto" ? null : language, dirty: language !== (prefValues.uiLocale ?? "auto") };
+  }
   const spec = SPECS[name];
   const kind = spec[2], raw = draft[name];
   const hasSaved = Object.hasOwn(prefValues, name);
@@ -594,14 +763,15 @@ function syncField(name) {
 
 function renderAdvanced() {
   const disabled = !connected || !prefLoaded || prefSaving;
-  let dirtyCount = 0, invalidCount = 0;
+  localeSelect.disabled = disabled;
+  let dirtyCount = Number(parseField("uiLocale").dirty), invalidCount = 0;
   for (const group of ADVANCED_GROUPS) {
     let groupDirty = 0;
     for (const spec of group.keys) {
       if (parseField(spec[0]).dirty) groupDirty += 1;
     }
     const meta = advancedGroupsEl.querySelector('[data-group-meta="' + group.id + '"]');
-    if (meta) meta.textContent = groupDirty ? groupDirty + " 项未保存" : "";
+    if (meta) meta.textContent = groupDirty ? t("dirty", { count: formatInteger(groupDirty) }) : "";
   }
   for (const [name, refs] of fieldControls) {
     const result = parseField(name);
@@ -613,7 +783,13 @@ function renderAdvanced() {
     refs.reset.disabled = disabled;
     if (refs.custom) refs.custom.disabled = disabled;
     refs.hintEl.dataset.invalid = String(bad);
-    refs.hintEl.textContent = bad ? "输入无效：" + refs.hint : refs.hint;
+    if (refs.spec[2] === "bool") {
+      const inherited = layerDefaults[name] ?? refs.spec[3];
+      refs.control.options[0].textContent = t("inherit") + " · " + t(inherited ? "on" : "off");
+    }
+    const [, , , fallback, hint] = refs.spec;
+    const text = t(hint, { min: formatInteger(Number(refs.control.min)), value: formatPolicy(fallback) });
+    refs.hintEl.textContent = bad ? t("invalid") + " · " + text : text;
   }
   if (!prefSaving) {
     for (const [name] of fieldControls) {
@@ -624,30 +800,31 @@ function renderAdvanced() {
   discardAdvancedButton.disabled = !prefLoaded || prefSaving || dirtyCount === 0;
   reloadAdvancedButton.disabled = !connected || prefLoading || prefSaving;
   advancedStatusEl.dataset.dirty = String(dirtyCount > 0);
-  advancedBadge.textContent = invalidCount ? "有无效项" : dirtyCount ? dirtyCount + " 项待保存" : "所有会话";
-  if (prefSaving) advancedStatusEl.textContent = "保存中…";
-  else if (prefLoading && !prefLoaded) advancedStatusEl.textContent = "读取中…";
-  else if (invalidCount) advancedStatusEl.textContent = "请修正无效项";
-  else if (dirtyCount) advancedStatusEl.textContent = dirtyCount + " 项未保存";
-  else if (prefLoaded) advancedStatusEl.textContent = prefErrorText;
+  const dirty = dirtyCount ? t("dirty", { count: formatInteger(dirtyCount) }) : "";
+  advancedBadge.textContent = invalidCount ? t("invalid") : dirty || t("allSessions");
+  if (prefSaving) advancedStatusEl.textContent = t("saving");
+  else if (prefLoading && !prefLoaded) advancedStatusEl.textContent = t("loading");
+  else if (invalidCount) advancedStatusEl.textContent = t("fix");
+  else advancedStatusEl.textContent = dirty || (prefSaved ? t("saved") : "");
 }
-let prefErrorText = "";
+let prefSaved = false;
 
 function parsePrefs(result) {
   const data = result?.structuredContent;
   if (!data || typeof data.revision !== "string" || !data.values || typeof data.values !== "object" || Array.isArray(data.values)) return null;
   const values = {};
+  if (data.values.uiLocale && data.values.uiLocale !== "auto") values.uiLocale = resolveLocale(data.values.uiLocale);
   for (const key of Object.keys(SPECS)) {
     const value = data.values[key];
     if (typeof value === "boolean" || typeof value === "string" || finiteNumber(value)) values[key] = value;
   }
-  return { revision: data.revision, values };
+  return { revision: data.revision, values, defaults: data.defaults ?? {} };
 }
 
 async function loadPreferences(force = false) {
   if (!connected || prefSaving || (!force && prefLoading)) return;
   const gen = ++prefGeneration;
-  prefErrorText = "";
+  prefSaved = false;
   prefError("");
   prefLoading = true;
   renderAdvanced();
@@ -656,23 +833,25 @@ async function loadPreferences(force = false) {
     if (gen !== prefGeneration || !connected || prefSaving) return;
     const next = parsePrefs(result);
     if (result?.isError || !next) {
-      prefError(toolErrorText(result) || "无法读取高级设置，请点击“刷新”重试。");
+      prefError(result?._meta?.messageKey || "loadFailed");
       return;
     }
     const changedExternally = prefLoaded && next.revision !== prefRevision;
     prefRevision = next.revision;
     prefValues = next.values;
+    layerDefaults = next.defaults;
     for (const name of Object.keys(draft)) {
       const parsed = parseField(name);
       if (!parsed.invalid && !parsed.dirty) delete draft[name];
     }
     for (const name of fieldControls.keys()) syncField(name);
     prefLoaded = true;
+    applyEffectiveLocale();
     if (changedExternally && Object.keys(draft).length) {
-      prefError("配置已在外部更新，已保留你的未保存修改，请核对后再保存。");
+      prefError("changed");
     }
   } catch {
-    if (gen === prefGeneration && !prefSaving) prefError("读取高级设置超时或失败，请点击“刷新”。");
+    if (gen === prefGeneration && !prefSaving) prefError("loadFailed");
   } finally {
     if (gen === prefGeneration) {
       prefLoading = false;
@@ -686,7 +865,7 @@ async function savePreferences() {
   const changes = {};
   for (const name of Object.keys(draft)) {
     const parsed = parseField(name);
-    if (parsed.invalid) { prefError("请检查标红的无效设置项。"); renderAdvanced(); return; }
+    if (parsed.invalid) { prefError("fix"); renderAdvanced(); return; }
     if (parsed.dirty) changes[name] = parsed.value;
   }
   if (!Object.keys(changes).length) { draft = {}; renderAdvanced(); return; }
@@ -699,17 +878,19 @@ async function savePreferences() {
     if (gen !== prefGeneration || !connected) return;
     const next = parsePrefs(result);
     if (result?.isError || !next) {
-      prefError(toolErrorText(result) || "保存失败（配置可能已变化），修改已保留。可点击“重新读取”后再保存。");
+      prefError(result?._meta?.messageKey || "saveFailed");
       return;
     }
     prefRevision = next.revision;
     prefValues = next.values;
+    layerDefaults = next.defaults;
     draft = {};
     for (const name of fieldControls.keys()) syncField(name);
-    prefErrorText = "已保存全部改动。";
+    prefSaved = true;
+    applyEffectiveLocale();
     prefError("");
   } catch {
-    if (gen === prefGeneration) prefError("保存超时或失败，修改已保留，请重试。");
+    if (gen === prefGeneration) prefError("saveFailed");
   } finally {
     if (gen === prefGeneration) {
       prefSaving = false;
@@ -733,9 +914,9 @@ function renderSessionSelection() {
 }
 function renderSessionList() {
   refreshSessionsButton.disabled = !connected || listLoading;
-  $("session-count").textContent = sessions.length ? String(sessions.length) : "";
+  $("session-count").textContent = sessions.length ? formatInteger(sessions.length) : "";
   sessionsEmpty.hidden = sessions.length > 0;
-  sessionsEmpty.textContent = listLoading ? "正在读取最近会话…" : connected ? "暂无最近会话。" : "等待连接 AGY…";
+  sessionsEmpty.textContent = t(listLoading ? "loading" : connected ? "empty" : "connecting");
   const signature = sessions.map(item => item.sessionId + "\n" + item.updatedAt).join("\n");
   if (signature === sessionSignature) { renderSessionSelection(); return; }
   sessionSignature = signature;
@@ -747,7 +928,7 @@ function renderSessionList() {
     const label = formatDate(item.updatedAt);
     button.type = "button"; button.className = "session-item"; button.dataset.sessionId = item.sessionId;
     button.title = item.sessionId + " · " + label;
-    button.setAttribute("aria-label", "选择会话 " + item.sessionId + "，更新于 " + label);
+    button.setAttribute("aria-label", t("selectSession", { id: item.sessionId, date: label }));
     button.setAttribute("aria-pressed", String(item.sessionId === selectedId));
     idSpan.className = "session-id"; idSpan.textContent = item.sessionId;
     time.className = "session-date"; time.textContent = label;
@@ -767,29 +948,31 @@ function renderStatus() {
   capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
   if (!selectedId) {
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
-    capsuleText.textContent = connected ? "会话控制" : "正在连接 AGY…";
+    capsuleText.textContent = t(connected ? "controls" : "connecting");
     if (connected && sessions.length) capsuleText.textContent = panelOpen
-      ? "选择会话以查看用量或调整压缩策略"
-      : "最近会话（" + sessions.length + "）";
-    capsule.setAttribute("aria-label", capsuleText.textContent + "，" + (panelOpen ? "收起面板" : "展开面板"));
+      ? t("choose")
+      : t("sessions") + " (" + formatInteger(sessions.length) + ")";
+    capsule.setAttribute("aria-label", capsuleText.textContent + " · " + t(panelOpen ? "collapse" : "expand"));
     return;
   }
   targetIdEl.textContent = selectedId; targetIdEl.title = selectedId;
   const busy = !!writeInFlight, usable = !!statusData && statusData.sessionId === selectedId;
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
-  freezeButton.textContent = usable ? (statusData.frozen ? "恢复压缩" : "暂停压缩") : "读取状态…";
-  freezeButton.setAttribute("aria-label", (usable && statusData.frozen ? "恢复会话压缩 " : "暂停会话压缩 ") + selectedId);
-  stateBadge.textContent = usable ? (statusData.frozen ? "已暂停" : "运行中") : "读取中";
+  freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
+  freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
+  stateBadge.textContent = t(usable ? (statusData.frozen ? "frozen" : "notFrozen") : "loading");
   stateBadge.dataset.frozen = String(usable && statusData.frozen);
   for (const button of presetButtons) {
     button.disabled = !connected || !usable || busy;
     button.setAttribute("aria-pressed", String(usable && statusData.preset === button.dataset.preset));
   }
-  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? "当前：" + policyName(statusData.preset) : "";
+  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? statusData.preset : "";
   statEls.active.textContent = usable ? formatInteger(statusData.activeTokens) : "—";
   statEls.peak.textContent = usable ? formatInteger(statusData.peakTokens) : "—";
   statEls.saved.textContent = usable ? formatInteger(statusData.savedTokens) : "—";
+  statEls.savings.textContent = usable && finiteNumber(statusData.estimatedSavingsUsd)
+    ? usdFormat.format(statusData.estimatedSavingsUsd) : "—";
   statEls.cache.textContent = usable ? formatRatio(statusData.cacheHitRate) : "—";
   statEls.offloads.textContent = usable ? formatInteger(statusData.offloads) : "—";
   statEls.cuts.textContent = usable ? formatInteger(statusData.cuts) : "—";
@@ -798,12 +981,12 @@ function renderStatus() {
   statEls.policy.textContent = usable ? formatPolicy(statusData.tau) + " / " + formatPolicy(statusData.offload_q) : "—";
   statEls.window.textContent = usable ? formatInteger(statusData.window) : "—";
   const summary = usable
-    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · 缓存 " + formatRatio(statusData.cacheHitRate) + (statusData.frozen ? " · 已暂停" : "")
-    : shortId(selectedId) + " · 正在读取状态…";
-  statusDot.dataset.state = !errorBox.hidden ? "error" : usable ? (statusData.frozen ? "frozen" : "active") : "";
+    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · " + t("cache") + " " + formatRatio(statusData.cacheHitRate) + (statusData.frozen ? " · " + t("frozen") : "")
+    : shortId(selectedId) + " · " + t("loading");
+  statusDot.dataset.state = !errorBox.hidden ? "error" : usable && statusData.frozen ? "frozen" : "";
   capsuleText.textContent = summary;
-  capsule.title = selectedId + (usable ? " · 压缩策略 " + policyName(statusData.preset) : "");
-  capsule.setAttribute("aria-label", "Live Compact " + summary + "，" + (panelOpen ? "收起面板" : "展开面板"));
+  capsule.title = selectedId + (usable ? " · " + t("preset") + " " + policyName(statusData.preset) : "");
+  capsule.setAttribute("aria-label", "Live Compact " + summary + " · " + t(panelOpen ? "collapse" : "expand"));
 }
 function renderAll() { renderSessionList(); renderStatus(); renderAdvanced(); }
 
@@ -814,7 +997,7 @@ function selectSession(sessionId) {
   selectedId = sessionId;
   targetEpoch += 1; statusGeneration += 1;
   readInFlight = null; writeInFlight = null; statusData = null;
-  clearError(); report("正在读取所选会话状态…");
+  clearError(); report("loading");
   renderAll();
   void fetchStatus();
 }
@@ -827,7 +1010,7 @@ async function loadSessions(quiet = false) {
     const result = await callTool({ viewId });
     if (gen !== listGeneration || !connected) return;
     if (result?.isError || !Array.isArray(result?.structuredContent?.sessions)) {
-      if (!quiet) showError(toolErrorText(result) || "无法读取最近会话列表。");
+      if (!quiet) showError(result?._meta?.messageKey || "listFailed");
       if (!sessions.length) report("");
       return;
     }
@@ -836,9 +1019,9 @@ async function loadSessions(quiet = false) {
       .map(item => ({ sessionId: item.sessionId, updatedAt: item.updatedAt }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     if (!quiet) clearError();
-    if (selectedId && !sessions.some(item => item.sessionId === selectedId) && !quiet) report("当前目标不在最近会话列表中，仍可查看其状态。");
+    if (selectedId && !sessions.some(item => item.sessionId === selectedId) && !quiet) report("notRecent");
   } catch {
-    if (gen === listGeneration && !quiet) showError("无法读取最近会话，请点击“刷新列表”重试。");
+    if (gen === listGeneration && !quiet) showError("listFailed");
   } finally {
     if (gen === listGeneration) { listLoading = false; renderAll(); }
   }
@@ -853,16 +1036,16 @@ async function fetchStatus() {
     if (readInFlight !== req || req.epoch !== targetEpoch || req.id !== selectedId || req.gen !== statusGeneration) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, req.id);
     if (!next) {
-      showError(toolErrorText(result) || "无法读取该会话的状态，请稍后重试。");
+      showError(result?._meta?.messageKey || "statusFailed");
       renderStatus();
       return;
     }
     if (!statusData || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
-        feedback.textContent === "正在刷新状态…") report("");
+        notices.get(feedback)?.key === "refreshing") report("");
     statusData = next;
     clearError();
   } catch {
-    if (readInFlight === req && req.epoch === targetEpoch && req.id === selectedId) showError("读取会话状态超时或失败，请点击“刷新状态”重试。");
+    if (readInFlight === req && req.epoch === targetEpoch && req.id === selectedId) showError("statusFailed");
   } finally {
     if (readInFlight === req) { readInFlight = null; renderStatus(); }
   }
@@ -873,20 +1056,20 @@ async function sendAction(action, preset) {
   if (action === "preset" ? !PRESETS.includes(preset) : action !== "freeze" && action !== "unfreeze") return;
   const write = { sessionId: selectedId, epoch: targetEpoch, action, preset };
   writeInFlight = write; statusGeneration += 1; readInFlight = null;
-  clearError(); report("正在提交更改…"); renderStatus();
+  clearError(); report("saving"); renderStatus();
   try {
     const args = { viewId, sessionId: write.sessionId, action };
     if (action === "preset") args.preset = preset;
     const result = await callTool(args);
     if (writeInFlight !== write || write.epoch !== targetEpoch || selectedId !== write.sessionId) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, write.sessionId);
-    if (!next) showError(toolErrorText(result) || "更改未完成，正在重新读取当前状态。");
+    if (!next) showError(result?._meta?.messageKey || "actionFailed");
     else {
       statusData = next; statusGeneration += 1;
-      report(action === "preset" ? "已切换压缩策略为 " + policyName(next.preset) : next.frozen ? "已暂停该会话的压缩。" : "已恢复该会话的压缩。");
+      report(action === "preset" ? "presetChanged" : next.frozen ? "paused" : "resumed", { preset: policyName(next.preset) });
     }
   } catch {
-    if (writeInFlight === write && write.epoch === targetEpoch && selectedId === write.sessionId) showError("未能确认更改结果，正在重新读取当前状态。");
+    if (writeInFlight === write && write.epoch === targetEpoch && selectedId === write.sessionId) showError("actionFailed");
   } finally {
     if (writeInFlight === write) { writeInFlight = null; renderStatus(); void fetchStatus(); }
   }
@@ -906,7 +1089,7 @@ window.addEventListener("message", event => {
     return;
   }
   if (data.method === "ping" && data.id != null) send({ id: data.id, result: {} });
-  else if (data.method === "ui/notifications/host-context-changed") theme(data.params);
+  else if (data.method === "ui/notifications/host-context-changed") applyHostContext(data.params);
   else if (data.method === "ui/notifications/tool-result" && connected) {
     void syncBridge();
     const next = parsePrefs(data.params);
@@ -928,6 +1111,15 @@ capsule.addEventListener("click", event => {
     if (selectedId && !statusData) void fetchStatus();
   }
 });
+window.addEventListener("languagechange", () => {
+  if (!hostLocale) applyEffectiveLocale();
+});
+localeSelect.addEventListener("change", () => {
+  draft.uiLocale = localeSelect.value;
+  if (!parseField("uiLocale").dirty) delete draft.uiLocale;
+  applyEffectiveLocale();
+  renderAdvanced();
+});
 advancedEl.addEventListener("toggle", () => {
   if (advancedEl.open && !prefLoaded) void loadPreferences();
   renderAdvanced();
@@ -936,6 +1128,7 @@ saveAdvancedButton.addEventListener("click", event => { if (event.isTrusted) voi
 discardAdvancedButton.addEventListener("click", event => {
   if (!event.isTrusted || prefSaving) return;
   draft = {}; prefError("");
+  applyEffectiveLocale();
   for (const name of fieldControls.keys()) syncField(name);
   renderAdvanced();
 });
@@ -945,7 +1138,7 @@ reloadAdvancedButton.addEventListener("click", event => {
 });
 refreshSessionsButton.addEventListener("click", event => { if (event.isTrusted && connected) void loadSessions(false); });
 refreshStatusButton.addEventListener("click", event => {
-  if (event.isTrusted && connected && selectedId) { clearError(); report("正在刷新状态…"); void fetchStatus(); }
+  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
 });
 freezeButton.addEventListener("click", event => {
   if (event.isTrusted && connected && statusData && !writeInFlight && !document.hidden) void sendAction(statusData.frozen ? "unfreeze" : "freeze");
@@ -961,7 +1154,7 @@ window.addEventListener("focus", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
-  if (advancedEl.open && !prefSaving && Object.keys(draft).length === 0) void loadPreferences(true);
+  if (!prefSaving && !prefLoading && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
   void syncBridge();
@@ -970,6 +1163,7 @@ document.addEventListener("visibilitychange", () => {
   void loadSessions(true);
 });
 setInterval(() => {
+  void refreshActivity();
   if (!connected || document.hidden || !panelOpen) return;
   pollTicks += 1;
   if (selectedId) void fetchStatus();
@@ -977,16 +1171,17 @@ setInterval(() => {
 }, 4000);
 
 buildAdvancedForm();
-renderAdvanced();
+if (bridgeFeedback) notice(bridgeFeedback, "bridgeLoading");
+applyEffectiveLocale();
 
 async function initialize() {
   const result = await request("ui/initialize", {
     protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: "1.3.0" }, appCapabilities: {},
   });
-  theme(result.hostContext);
+  applyHostContext(result.hostContext);
   send({ method: "ui/notifications/initialized", params: {} });
   if (!result.hostCapabilities?.serverTools) {
-    report(""); showError("当前视图无法调用 Live Compact 会话控制工具。"); renderAll(); return;
+    report(""); showError("unavailable"); renderAll(); return;
   }
   connected = true;
   renderAll();
@@ -994,7 +1189,7 @@ async function initialize() {
   void loadSessions(false);
   void loadPreferences();
 }
-initialize().catch(() => { report(""); showError("无法连接 AGY，请重新打开面板。"); renderAll(); });
+initialize().catch(() => { report(""); showError("reopen"); renderAll(); });
 </script>
 </body>
 </html>`;

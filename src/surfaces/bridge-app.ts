@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { bridgePreference, canConfigureStartup } from "../bridge/startup.js";
+import { bridgeActivity, bridgePreference, canConfigureStartup } from "../bridge/startup.js";
 import type { LiveCompactSettings } from "../types.js";
+import type { I18nKey } from "../i18n/en.js";
 import { sessionPanel } from "./session-panel.js";
 import { applySessionControl } from "../host/session-controls.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
@@ -23,6 +24,7 @@ const bridgeSwitch = {
     type: "object",
     properties: {
       viewId: { type: "string" },
+      activity: { type: "boolean" },
       enabled: { type: "boolean" },
       revision: { type: "string" },
     },
@@ -67,8 +69,8 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function toolError(text: string) {
-  return { isError: true, content: [{ type: "text", text }] };
+function toolError(text: string, messageKey?: I18nKey) {
+  return { isError: true, content: [{ type: "text", text }], ...(messageKey && { _meta: { messageKey } }) };
 }
 
 /** One instance per stdio connection. The view ID travels only in the HTML resource. */
@@ -107,13 +109,13 @@ export class BridgeApp {
 
   async call(name: string, args: unknown, getStore: () => Promise<ISpineStore>) {
     if (!isObject(args)) return toolError("设置参数无效。");
-    if (!this.tools.some(t => t.name === name)) return toolError("当前视图不可用。");
+    if (!this.tools.some(t => t.name === name)) return toolError("当前视图不可用。", "unavailable");
     const keys = Object.keys(args);
     if (name === resource.name) {
       if (keys.length) return toolError("请从 AGY 插件菜单打开设置。");
       return { content: [{ type: "text", text: resource.title }] };
     }
-    if (!this.viewId || args.viewId !== this.viewId) return toolError("请重新打开 Live Compact。");
+    if (!this.viewId || args.viewId !== this.viewId) return toolError("请重新打开 Live Compact。", "reopen");
     if (name === "session_control") {
       if (args.action === "preferences") {
         if (keys.some(key => !["viewId", "action", "revision", "changes"].includes(key))) {
@@ -145,6 +147,14 @@ export class BridgeApp {
     }
     if (name !== "bridge_switch" || !this.hasBridge) {
       return toolError("请从 AGY 插件菜单重新打开设置。");
+    }
+    if (keys.length === 2 && args.activity === true) {
+      try {
+        const activity = await bridgeActivity(this.settings);
+        return { structuredContent: activity, content: [{ type: "text", text: "Bridge" }] };
+      } catch {
+        return toolError("暂时无法读取 Bridge 状态。", "bridgeReadError");
+      }
     }
     let change: { enabled: boolean; revision: string } | undefined;
     if (keys.length !== 1) {

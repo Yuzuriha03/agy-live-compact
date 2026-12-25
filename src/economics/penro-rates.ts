@@ -18,24 +18,10 @@ export interface ModelRateProfile {
   defaultContextWindow: number;
 }
 
-/**
- * Maps Antigravity Gemini 3 model IDs (`gemini-3-pro`, `gemini-3.1-pro-preview`, `gemini-3-flash`, etc.)
- * onto their Gemini Pro / Flash reference tariff cards while leaving every model already in
- * upstream `penro-rates.js` `MODEL_CATALOG` 100% untouched.
- */
-export function mapAntigravityCatalogAlias(modelId?: string): string | undefined {
-  if (!modelId) return modelId;
-  const bare = normalizeModelId(modelId);
-  if (/^gemini-3(?:\.\d+)?-flash-lite\b/.test(bare)) return "gemini-2.5-flash-lite";
-  if (/^gemini-3(?:\.\d+)?-flash\b/.test(bare)) return "gemini-2.5-flash";
-  if (/^gemini-3(?:\.\d+)?-pro\b/.test(bare)) return "gemini-2.5-pro";
-  return modelId;
-}
-
 export function getModelRateProfile(modelId?: string): ModelRateProfile {
-  const mapped = mapAntigravityCatalogAlias(modelId);
-  const rates = resolvePriceRates(mapped);
-  const cliff = resolvePricingCliff(mapped);
+  // Use the same model identifier as PenroSessionController.configure for both lookups.
+  const rates = resolvePriceRates(modelId);
+  const cliff = resolvePricingCliff(modelId);
   const norm = normalizeModelId(modelId);
   const isGemini = norm.startsWith("gemini-");
 

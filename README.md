@@ -56,6 +56,8 @@ Use `/live-compact-mode` to inspect or change the mode. Explicit layer settings 
 
 In **Live Compact**, select a conversation to see current usage, peak usage, the context window, estimated savings and KV cache hit rate. The selected policy applies to that conversation.
 
+Estimated cost savings cover one reuse at the current model's rates. The estimate adds avoided input and cached reads, then subtracts the extra cost of rewriting the affected suffix once per batch. It can be negative when one reuse saves less than the rewrite costs.
+
 | Command | Effect on this conversation |
 | --- | --- |
 | `/live-compact status` | Show usage, policy and compression state. |

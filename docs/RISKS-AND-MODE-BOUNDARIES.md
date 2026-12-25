@@ -74,6 +74,8 @@ When only arrivals increase, first check `activeRequests`. If the request has fi
 
 Open **Live Compact** in the AGY App and select the intended session. The panel reports usage, peak, context window, cache hit rate, savings and counts for each layer, native compactions, reuse interval in steps (`tau`) and estimated reread probability (`offload_q`). Cache metrics use requests reporting cache reads. Measured input includes ordinary input, cache reads and cache writes.
 
+**Estimated cost savings** uses the current model's rates across the conversation. It adds the cost of new input avoided by ingress archival and a single cached read avoided by local cuts and stage folding. It deducts the extra cost of rewriting the affected suffix once per batch. A negative figure means the rewrite costs more than that reuse saves. A missing rate displays as `—`.
+
 Use `/live-compact` on its own line in the current `lastUserInput`, or run the CLI with an exact session ID. The default command is `status`. A blank, placeholder, path-like or unknown ID is rejected.
 
 ```text
@@ -97,8 +99,10 @@ The panel writes changed, valid fields to the global `settings.json`. Clear a fi
 | Group | Fields |
 | --- | --- |
 | Ingress and stage folding | `ingressOffload`, `ingressMinTokens`, `stageFold`, `penroPreset`, `activeWorkHysteresis`, `foldConservatism` |
-| Cut limits and cooldown | `chunkMin`, `chunkMax`, `turnEndMinGain`, `keepRoundTokens`, `bigGate`, `cooldownMs` |
+| Cut limits and cooldown | `localCut`, `chunkMin`, `chunkMax`, `turnEndMinGain`, `keepRoundTokens`, `bigGate`, `cooldownMs` |
 | Compaction and retries | `thresholdRatio`, `headroomTokens`, `retainTokens`, `maxOverflowRetries` |
+
+**Enable deterministic local cuts** controls `localCut`. Use the default to inherit the mode and environment. The language selector supports 30 locales. Save the preview to keep the selected language.
 
 ## Archival and recall
 

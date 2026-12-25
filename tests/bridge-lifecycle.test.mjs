@@ -202,6 +202,14 @@ test("Bridge settings require an App view and one explicit switch, with stale wr
   const info = await (await fetch(endpoint + "/healthz")).json();
   assert.equal(info.owner, "startup");
   assert.equal(info.instance, enabled.revision);
+  const snapshot = (await call({ activity: true })).result.structuredContent;
+  assert.equal(snapshot.revision, enabled.revision);
+  assert.deepEqual(snapshot.activity, {
+    mode: info.mode,
+    layers: { localCut: info.layers.localCut, ingressOffload: info.layers.ingressOffload, stageFold: info.layers.stageFold },
+    received: 0, successful: 0, shortened: 0,
+  });
+  assert.equal((await call({ activity: true, enabled: false, revision: enabled.revision })).result.isError, true);
   fs.writeFileSync(f.route, "independent-endpoint");
   const off = (await call({ enabled: false, revision: enabled.revision })).result.structuredContent;
   assert.equal(off.enabled, false);

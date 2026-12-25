@@ -1,9 +1,11 @@
 import { withProfileLock } from "../bridge/lifecycle.js";
 import { hydratePenroRuntime, serializePenroRuntime } from "../economics/penro-estimators.js";
+import { modelPrice } from "../economics/model-price.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
-import type { LiveCompactSettings } from "../types.js";
+import type { LiveCompactSettings, SpineCutRecord } from "../types.js";
 import { changeControls, readControls } from "../upstream/penro-controls.js";
 import { resolvePreset } from "../upstream/penro-presets.js";
+import { drainRewrite } from "../upstream/shadow.js";
 
 export function effectiveSessionSettings(settings: LiveCompactSettings, conversationId: string): LiveCompactSettings {
   if (!conversationId) return settings;
@@ -35,6 +37,27 @@ function checkedSession(store: ISpineStore, id: string) {
   return canonical;
 }
 
+// Project one use at the session model's rates. Ingress avoids new input.
+// History avoids cache reads and pays for the changed suffix once per batch.
+function estimatedSavingsUsd(model: string, ingressTokens: number, entries: SpineCutRecord[]) {
+  const price = modelPrice(model);
+  if (!price) return null;
+  let savings = ingressTokens * price.input;
+  for (const batch of Map.groupBy(entries, row => row.createdAt).values()) {
+    const cuts = batch.filter(row => row.triggerType !== "stage-fold");
+    const rewrite = drainRewrite(cuts.map(row => ({
+      kind: "cut", saved: row.savedTokens, afterPrefix: row.rewriteTokens,
+    })));
+    // A fold may cover several disjoint spans. Only the longest affected suffix is rewritten.
+    const foldRewrite = batch.reduce((max, row) =>
+      row.triggerType === "stage-fold" ? Math.max(max, row.rewriteTokens) : max, 0);
+    const cutSavings = cuts.reduce((sum, row) => sum + row.savedTokens, 0);
+    const saved = batch.reduce((sum, row) => sum + row.savedTokens, 0);
+    savings += saved * price.cache - Math.max(rewrite, foldRewrite - cutSavings) * (price.input - price.cache);
+  }
+  return savings / 1_000_000;
+}
+
 export function sessionStatus(store: ISpineStore, settings: LiveCompactSettings, id: string) {
   const sessionId = checkedSession(store, id);
   const active = effectiveSessionSettings(settings, sessionId);
@@ -49,6 +72,7 @@ export function sessionStatus(store: ISpineStore, settings: LiveCompactSettings,
     sessionId, preset: active.preset, frozen: active.frozen, activeTokens,
     peakTokens: Math.max(activeTokens, usage?.peakTokens ?? 0),
     savedTokens: entries.reduce((sum, row) => sum + row.savedTokens, ingress.savedTokens),
+    estimatedSavingsUsd: estimatedSavingsUsd(runtime.model, ingress.savedTokens, entries),
     cacheHitRate: usage?.promptTokens ? (usage.cacheReads ?? 0) / usage.promptTokens : null,
     offloads: ingress.offloads, cuts: entries.length - folds, folds,
     nativeCompactions: usage?.nativeCompactions ?? 0,

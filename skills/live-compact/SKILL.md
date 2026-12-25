@@ -8,7 +8,7 @@ description: Show Live Compact statistics, freeze or resume compression, or choo
 Use the hook status from the current invocation. In the user's language, report the session policy, freeze state and requested statistics. Archive search and recall work while frozen.
 | Command | Effect |
 | --- | --- |
-| `/live-compact status` | Show compression and cache statistics for this session. |
+| `/live-compact status` | Show usage, context window, savings by layer, estimated cost savings and KV cache hit rate. Mark unavailable values as unknown. |
 | `/live-compact freeze` | Pause compression. |
 | `/live-compact unfreeze` | Clear the pause and resume compression if enabled. |
 | `/live-compact preset latest` | Use Automatic. `vnext` is an alias. |
