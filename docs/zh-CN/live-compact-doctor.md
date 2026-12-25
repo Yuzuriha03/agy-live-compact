@@ -25,6 +25,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 ## 实例没有流量时
 
-普通启动可能沿用原路由。先完全退出客户端，再执行 `node --no-warnings ./dist/agy-live-compact.mjs launch cli`。桌面应用和开发环境分别改用 `app` 或 `ide`，其他参数放在 `--` 之后。`cli bridge run` 为命令行兼容别名。仅新进程及其子进程继承本次端点。
+普通启动测试中，命令行、桌面应用和开发环境都能回答问题，但监听实例记录的已完成上传为零。显式路由对照使用独立端点。不能仅凭计数为零判定安装失败。
+
+插件缺失时使用 AGY 插件管理界面或 `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`。已停用时使用 `agy plugin enable agy-live-compact`。启用后打开新会话。不能仅凭零流量推断安装故障。
 
 仅在用户明确要求恢复旧版持久路由和启动设置时使用 `cli teardown`。在旧版托管环境之外使用原归档目录，随后完全重启受影响的后台进程和终端。

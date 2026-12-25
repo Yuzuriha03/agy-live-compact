@@ -16,6 +16,12 @@ Open a new conversation in AGY. The `PostToolUse` hook can archive eligible tool
 
 To install a specific version, check out its tag and run `agy plugin install .` from the repository root. The repository includes the built entry point in `dist/`.
 
+| Manage the plugin | Command |
+| --- | --- |
+| Disable | `agy plugin disable agy-live-compact` |
+| Enable | `agy plugin enable agy-live-compact` |
+| Uninstall | `agy plugin uninstall agy-live-compact` |
+
 ## Compress outgoing requests
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.

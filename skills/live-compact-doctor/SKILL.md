@@ -28,6 +28,8 @@ If sends increase without successes, check for pending, interrupted or failed re
 
 ## When the instance shows no traffic
 
-A normal launch can keep the original route. For a fresh process, fully exit the client first. Run `node --no-warnings ./dist/agy-live-compact.mjs launch cli`, substituting `app` or `ide` for the desktop clients. Pass arguments after `--`. `cli bridge run` is the CLI compatibility alias. Only the new process tree inherits this endpoint.
+In ordinary startup tests the CLI, App and IDE answered while listeners recorded zero completed uploads. Explicitly routed comparisons used a separate endpoint. A zero count alone cannot diagnose an installation failure.
+
+If the plugin is missing, use the AGY plugin manager or `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`. If it is disabled, use `agy plugin enable agy-live-compact`. Open a new conversation after activation. Do not infer an installation problem from zero traffic alone.
 
 Reserve `cli teardown` for explicitly requested restoration of persistent routing and startup settings from a previous installation. Use the original archive directory outside the old managed environment, then fully restart affected background processes and terminals.

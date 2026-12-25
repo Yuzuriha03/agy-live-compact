@@ -16,6 +16,12 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 如需指定版本，在本地仓库切换到对应标签，然后在仓库根目录执行 `agy plugin install .`。仓库的 `dist/` 目录已包含构建好的入口文件。
 
+| 管理插件 | 命令 |
+| --- | --- |
+| 停用 | `agy plugin disable agy-live-compact` |
+| 启用 | `agy plugin enable agy-live-compact` |
+| 卸载 | `agy plugin uninstall agy-live-compact` |
+
 ## 压缩发往模型的请求
 
 模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。

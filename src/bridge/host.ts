@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { createServer } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -42,9 +43,10 @@ function pluginFiles() {
     if (typeof name !== "string" || !name) return;
     const plugins = dirname(root);
     const profile = dirname(plugins);
-    // Workspace plugins and development checkouts have no adjacent AGY state.
-    const installed = basename(root) === name && basename(plugins) === "plugins" && basename(profile) === "config";
-    const disabled = installed ? disabledReader(join(profile, "config.json"), name) : () => false;
+    // AGY keys installed plugins by directory (including numeric names and
+    // marketplace suffixes). Workspace plugins have no adjacent profile.
+    const installed = name === "agy-live-compact" && basename(plugins) === "plugins" && basename(profile) === "config";
+    const disabled = installed ? disabledReader(join(profile, "config.json"), basename(root)) : () => false;
     return { entry, manifest, disabled };
   } catch {
     return;
@@ -60,9 +62,9 @@ function disabledReader(file: string, name: string) {
       if (!stat.isFile()) return false;
       const revision = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
       if (revision !== stamp) {
-        const text = readFileSync(file, "utf8");
+        const plugins = JSON.parse(readFileSync(file, "utf8"))?.plugins;
+        disabled = !!plugins && !Array.isArray(plugins) && Object.hasOwn(plugins, name) && plugins[name]?.enabled === false;
         stamp = revision;
-        disabled = JSON.parse(text)?.plugins?.[name]?.enabled === false;
       }
       return disabled;
     } catch {
@@ -109,67 +111,78 @@ export function watchPluginRemoval(stop: AbortController) {
 function liveOwner(dir: string, port: number): string | undefined {
   try {
     const info = JSON.parse(readFileSync(listenerRecord(dir), "utf8"));
-    if (info.port === port && typeof info.instance === "string" && info.instance && processExists(info.pid)) {
-      return info.instance;
+    if (info.port === port && info.host === "127.0.0.1" && typeof info.instance === "string" &&
+        /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(info.instance) && processExists(info.pid)) {
+      return info.pid + ":" + info.instance;
     }
   } catch {
     // Missing or stale metadata cannot decide who owns the socket.
   }
 }
 
+// A bind never contacts another listener. Release it immediately; only the
+// worker's subsequent bind can establish ownership and publish a record.
+async function portAvailable(port: number) {
+  const listener = createServer(socket => socket.destroy());
+  try {
+    listener.listen({ host: "127.0.0.1", port, exclusive: true });
+    await once(listener, "listening");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (listener.listening) listener.close();
+  }
+}
+
+// Keep contenders out of the store. Check for a released owner every half
+// second and allow a real bind every few seconds in case the PID was reused.
+async function waitForOwnerRelease(dir: string, port: number, signal: AbortSignal) {
+  let owner = liveOwner(dir, port);
+  let nextBind = performance.now() + 4000 + Math.random() * 1000;
+  while (!signal.aborted) {
+    if (!owner || performance.now() >= nextBind) {
+      if (await portAvailable(port)) return;
+      nextBind = performance.now() + 4000 + Math.random() * 1000;
+    }
+    await delay(400 + Math.random() * 200, undefined, { signal }).catch(() => {});
+    if (signal.aborted) return;
+    const current = liveOwner(dir, port);
+    if (current !== owner) nextBind = performance.now() + 4000 + Math.random() * 1000;
+    owner = current;
+  }
+}
+
 export async function runBridgeWorker(): Promise<void> {
   const channel = parentPort;
   if (!channel) throw Error("Bridge worker requires its host");
-  const { options, shadowDir } = workerData as { options: HostedOptions & Endpoint; shadowDir: string };
+  const { options } = workerData as { options: HostedOptions & Endpoint };
   const stop = new AbortController();
   const { signal } = stop;
   channel.once("message", () => stop.abort());
   channel.once("close", () => stop.abort());
   const pulse = setInterval(() => channel.postMessage("heartbeat"), 1000);
-  let retryMs = 500;
   try {
-    while (!signal.aborted) {
-      let server;
-      try {
-        server = await startSpineBridge({
-          ...options,
-          hosted: true,
-          onLease: (key, until) => channel.postMessage({ key, until }),
-        });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
-        // The launcher fails closed on first bind and retries after a crash.
-        if (options.scoped) return;
-        // Only a real bind decides ownership. Skip expensive store opens while
-        // a sibling owns the port, but periodically retry even with stale PID data.
-        const owner = liveOwner(shadowDir, options.port);
-        if (owner) {
-          for (let i = 0; i < 12 && !signal.aborted; i++) {
-            await delay(400 + Math.random() * 200, undefined, { signal });
-            if (liveOwner(shadowDir, options.port) !== owner) break;
-          }
-        } else {
-          await delay(retryMs + Math.random() * 200, undefined, { signal });
-          retryMs = Math.min(2500, retryMs * 2);
-        }
-        continue;
+    const server = await startSpineBridge({
+      ...options,
+      hosted: true,
+      onLease: (key, until) => channel.postMessage({ key, until }),
+    });
+    try {
+      const address = server.address();
+      if (!address) throw Error("Bridge did not bind a local endpoint");
+      if (!signal.aborted) {
+        channel.postMessage({ port: typeof address === "string" ? options.port : address.port, instance: server.instance });
+        await once(server, "close", { signal });
       }
-      try {
-        const address = server.address();
-        if (!address) throw Error("Bridge did not bind a local endpoint");
-        if (!signal.aborted) {
-          channel.postMessage({ port: typeof address === "string" ? options.port : address.port, instance: server.instance });
-          // A replacement bundle is loaded on the next start. Never retire
-          // a working listener just because the installed file changed.
-          await once(server, "close", { signal });
-        }
-      } finally {
-        await server.closeAll(BRIDGE_DRAIN_MS);
-        channel.postMessage("drained");
-      }
-      break;
+    } finally {
+      await server.closeAll(BRIDGE_DRAIN_MS);
+      channel.postMessage("drained");
     }
   } catch (error) {
+    // A racing owner or an unrelated listener won. Retry in the host so a
+    // waiting worker never starts serving an outdated copy after an upgrade.
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") return;
     if (!signal.aborted || (error as Error).name !== "AbortError") throw error;
   } finally {
     clearInterval(pulse);
@@ -177,12 +190,12 @@ export async function runBridgeWorker(): Promise<void> {
   }
 }
 
-async function recoverLeases(settings: LiveCompactSettings, leases: Map<string, number>) {
+async function recoverLeases(settings: LiveCompactSettings, leases: Map<string, number>, instance: string) {
   const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
   try {
     for (const [key, until] of leases) {
       try {
-        store.releaseGatewayLease(key, until);
+        store.releaseGatewayLease(key, until, instance);
       } catch {
         // Each lease also has a bounded TTL. Continue with independent keys.
       }
@@ -202,7 +215,7 @@ async function watchWorker(
   const { signal } = stop;
   const leases = new Map<string, number>();
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: { role: "agy-live-compact-bridge", options, shadowDir: settings.shadowDir },
+    workerData: { role: "agy-live-compact-bridge", options },
     // Do not replay launcher preloads or inherit an eval-only --input-type.
     execArgv: ["--no-warnings"],
     stdout: true,
@@ -263,7 +276,7 @@ async function watchWorker(
     } finally {
       if (!drained) {
         removeListenerRecord(listenerRecord(settings.shadowDir, options.scoped ? options.port : undefined), options.instance);
-        if (leases.size) await recoverLeases(settings, leases);
+        if (leases.size) await recoverLeases(settings, leases, options.instance);
       }
     }
   }
@@ -302,6 +315,10 @@ export function startHostedBridge(settings: LiveCompactSettings, options: Hosted
   async function supervise() {
     let backoff = 150;
     while (!signal.aborted) {
+      if (!binding.scoped && binding.port !== 0) {
+        await waitForOwnerRelease(settings.shadowDir, binding.port, signal);
+        if (signal.aborted) return;
+      }
       const started = Date.now();
       try {
         await watchWorker(settings, binding, stop, onReady, onUnavailable);

@@ -9029,7 +9029,7 @@ function readSettingsForPlanner(settings) {
     {}
   );
 }
-function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now(), onGatewayLease) {
+function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now(), onGatewayLease, leaseOwner) {
   const env = extractProtocolEnvelope(payload, urlPath);
   const origContents = env.contents;
   const activeModel = env.activeModel || settings.activeModel;
@@ -9081,7 +9081,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       skipReason: "session-empty"
     };
   }
-  const sess = store.touchGatewayLease(conversationKey, 6e5, settings.mode);
+  const sess = store.touchGatewayLease(conversationKey, 6e5, settings.mode, leaseOwner);
   onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
   const penro = hydratePenroRuntime(
     settings,
@@ -9684,8 +9684,75 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
 }
 
 // src/storage/shadow-db.ts
+import { randomUUID as randomUUID3 } from "node:crypto";
+import fs5 from "node:fs";
+import path4 from "node:path";
+
+// src/bridge/lifecycle.ts
+import { createHash as createHash4 } from "node:crypto";
 import fs4 from "node:fs";
 import path3 from "node:path";
+import { fileURLToPath } from "node:url";
+var BRIDGE_DRAIN_MS = 1e4;
+function clientScope() {
+  const marker = /^([1-9]\d*):([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(process.env.SPINE_SCOPED_BRIDGE ?? "");
+  const port = Number(process.env.SPINE_GATEWAY_PORT);
+  if (!marker || !Number.isInteger(port) || port < 1 || port > 65535) return;
+  if (process.env.CLOUD_CODE_URL !== "http://127.0.0.1:" + port) return;
+  return { pid: Number(marker[1]), instance: marker[2], port };
+}
+function listenerRecord(dir, clientPort) {
+  return path3.join(dir, clientPort ? `bridge-client-${clientPort}.pid` : "bridge.pid");
+}
+function removeListenerRecord(file, instance) {
+  try {
+    const info = JSON.parse(fs4.readFileSync(file, "utf8"));
+    if (info.pid === process.pid && info.instance === instance) fs4.unlinkSync(file);
+  } catch {
+  }
+}
+function resolveInstalledBundlePath() {
+  const self = fileURLToPath(import.meta.url);
+  if (self.endsWith(".mjs") || self.endsWith(".js")) return self;
+  return path3.resolve(path3.dirname(self), "..", "..", "dist", "agy-live-compact.mjs");
+}
+function bridgeBundleDigest() {
+  try {
+    return createHash4("sha256").update(fs4.readFileSync(resolveInstalledBundlePath())).digest("hex");
+  } catch {
+    return void 0;
+  }
+}
+function processExists(pid) {
+  if (!Number.isSafeInteger(pid) || pid < 1) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== "ESRCH";
+  }
+}
+async function withProfileLock(dir, work) {
+  if (!ensureSecureSpineDir(dir)) throw Error("Bridge configuration directory unavailable");
+  const lock = path3.join(dir, "bridge-wiring.lock");
+  const owner = String(process.pid);
+  try {
+    fs4.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    const previous = Number(fs4.readFileSync(lock, "utf8"));
+    if (!Number.isSafeInteger(previous) || previous < 1) throw Error("Invalid Bridge lock");
+    if (processExists(previous)) throw Error("Another Bridge restoration is running");
+    if (fs4.readFileSync(lock, "utf8") !== String(previous)) throw Error("Bridge lock changed");
+    fs4.unlinkSync(lock);
+    fs4.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
+  }
+  try {
+    return await work();
+  } finally {
+    if (fs4.existsSync(lock) && fs4.readFileSync(lock, "utf8") === owner) fs4.unlinkSync(lock);
+  }
+}
 
 // src/upstream/source.json
 var source_default = {
@@ -9763,6 +9830,9 @@ function toFts5PhraseQuery(rawQuery) {
 var RRF_K = 60;
 var SCHEMA_VERSION = 322;
 var ENGINE_VERSION = source_default.version;
+function missingLeaseOwner(pid, instance, until) {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 && typeof instance === "string" && instance.trim().length > 0 && typeof until === "number" && Number.isSafeInteger(until) && until > 0 && !processExists(pid);
+}
 function searchableText(blob) {
   return blob.refId.startsWith("cut:") ? blob.rawText.replace(/^# spine-session [^\n]*\n/, "") : blob.rawText;
 }
@@ -10291,7 +10361,24 @@ var SqliteSpineStore = class {
         updated_at INTEGER NOT NULL DEFAULT 0
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS gateway_lease_owners (
+        conversation_id TEXT PRIMARY KEY,
+        pid INTEGER NOT NULL,
+        instance TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
     `);
+    this.db.prepare("DELETE FROM gateway_lease_owners WHERE expires_at <= ?").run(Date.now());
+    const leases = this.db.prepare(`
+      SELECT o.conversation_id, o.pid, o.instance, o.expires_at
+      FROM gateway_lease_owners o JOIN session_state s USING (conversation_id)
+      WHERE o.expires_at = s.gateway_active_until
+    `).all();
+    for (const lease of leases) {
+      if (missingLeaseOwner(lease.pid, lease.instance, lease.expires_at)) {
+        this.clearGatewayLease(String(lease.conversation_id), Number(lease.expires_at));
+      }
+    }
     const cutCols = this.db.prepare("PRAGMA table_info(spine_cuts)").all();
     if (!cutCols.some((col) => col.name === "cut_span_hash")) {
       this.db.exec("ALTER TABLE spine_cuts ADD COLUMN cut_span_hash TEXT NOT NULL DEFAULT ''");
@@ -10560,13 +10647,11 @@ var SqliteSpineStore = class {
         const sess = this.getSessionState(cut.conversationKey);
         const prevLease = sess.gatewayActiveUntil;
         const now = Date.now();
-        sess.gatewayActiveUntil = Math.max(now + 6e4, prevLease);
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, Math.max(now + 6e4, prevLease));
         const write = this.writeBlobsInternal(blobs);
         if (!write.ok) throw new Error(write.reason || "cut-backup-write-failed");
         this.recordCutInternal(cut);
-        sess.gatewayActiveUntil = prevLease;
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, prevLease);
         return { ok: true, results: write.results, saved: (write.results || []).map((r) => r.refId) };
       });
     } catch (err) {
@@ -10658,16 +10743,14 @@ var SqliteSpineStore = class {
       for (const conv of touchedConvs) {
         const sess = this.getSessionState(conv);
         previousLeases.set(conv, sess.gatewayActiveUntil);
-        sess.gatewayActiveUntil = Math.max(sess.gatewayActiveUntil, protectedUntil);
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, Math.max(sess.gatewayActiveUntil, protectedUntil));
       }
       const currentSum = this.db.prepare("SELECT COALESCE(SUM(total_bytes), 0) AS total_bytes FROM shadow_blobs").get();
       const currentBytes = Number(currentSum?.total_bytes ?? 0);
       const evict = this.evictToBudget(Math.max(0, this.maxBytes - incomingBytes), void 0, false);
       for (const [conv, lease] of previousLeases) {
         const sess = this.getSessionState(conv);
-        sess.gatewayActiveUntil = lease;
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, lease);
       }
       const afterSum = this.db.prepare("SELECT COALESCE(SUM(total_bytes), 0) AS total_bytes FROM shadow_blobs").get();
       const remaining = Number(afterSum?.total_bytes ?? currentBytes);
@@ -11025,7 +11108,6 @@ var SqliteSpineStore = class {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(conversation_id) DO UPDATE SET
           mode = excluded.mode,
-          gateway_active_until = excluded.gateway_active_until,
           total_tokens_est = excluded.total_tokens_est,
           prev_measured_tokens = excluded.prev_measured_tokens,
           transcript_byte_cursor = excluded.transcript_byte_cursor,
@@ -11053,7 +11135,7 @@ var SqliteSpineStore = class {
     ).run(
       canonical,
       s.mode,
-      BigInt(Math.trunc(s.gatewayActiveUntil)),
+      0,
       BigInt(Math.trunc(s.totalTokensEst)),
       BigInt(Math.trunc(s.prevMeasuredTokens)),
       BigInt(Math.trunc(s.transcriptByteCursor)),
@@ -11080,14 +11162,48 @@ var SqliteSpineStore = class {
       BigInt(Math.trunc(now))
     );
   }
-  touchGatewayLease(conversationId, ttlMs, defaultMode = "fusion") {
-    const s = this.getSessionState(conversationId, defaultMode);
-    s.gatewayActiveUntil = Date.now() + ttlMs;
-    this.upsertSessionState(s);
-    return s;
+  // Ordinary session snapshots may be stale. Only lease writes and temporary
+  // archive pins inside a transaction may change the eviction deadline.
+  setGatewayExpiry(session, until) {
+    this.db.prepare(`
+      INSERT INTO session_state (conversation_id, mode, gateway_active_until, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET
+        gateway_active_until = excluded.gateway_active_until, updated_at = excluded.updated_at
+    `).run(session.conversationId, session.mode, BigInt(Math.trunc(until)), Date.now());
   }
-  releaseGatewayLease(conversationId, expectedUntil) {
-    this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?").run(conversationId, BigInt(expectedUntil));
+  touchGatewayLease(conversationId, ttlMs, defaultMode = "fusion", owner) {
+    return this.inTransaction(() => {
+      const session = this.getSessionState(conversationId, defaultMode);
+      session.gatewayActiveUntil = Date.now() + ttlMs;
+      this.setGatewayExpiry(session, session.gatewayActiveUntil);
+      if (owner) {
+        this.db.prepare(`
+          INSERT OR REPLACE INTO gateway_lease_owners (conversation_id, pid, instance, expires_at)
+          VALUES (?, ?, ?, ?)
+        `).run(session.conversationId, owner.pid, owner.instance, session.gatewayActiveUntil);
+      } else {
+        this.db.prepare("DELETE FROM gateway_lease_owners WHERE conversation_id = ?").run(session.conversationId);
+      }
+      return session;
+    });
+  }
+  clearGatewayLease(conversationId, expectedUntil) {
+    const result = this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?").run(conversationId, BigInt(expectedUntil));
+    if (Number(result.changes) > 0) {
+      this.db.prepare("DELETE FROM gateway_lease_owners WHERE conversation_id = ? AND expires_at = ?").run(conversationId, BigInt(expectedUntil));
+    }
+  }
+  releaseGatewayLease(conversationId, expectedUntil, instance) {
+    this.inTransaction(() => {
+      if (instance !== void 0) {
+        const owner = this.db.prepare(`
+          SELECT 1 FROM gateway_lease_owners WHERE conversation_id = ? AND expires_at = ? AND instance = ?
+        `).get(conversationId, BigInt(expectedUntil), instance);
+        if (!owner) return;
+      }
+      this.clearGatewayLease(conversationId, expectedUntil);
+    });
   }
   /**
    * Exact `#114` atomic shadow capacity admission & rotation (`test/penro-hybrid.mjs` lines 1328–1432):
@@ -11288,6 +11404,27 @@ var SqliteSpineStore = class {
     this.db.close();
   }
 };
+function removeFileLock(dir, marker) {
+  try {
+    if (marker) fs5.unlinkSync(path4.join(dir, marker));
+    fs5.rmdirSync(dir);
+  } catch {
+  }
+}
+function recoverFileLock(dir) {
+  try {
+    if (!fs5.lstatSync(dir).isDirectory()) return;
+    const entries = fs5.readdirSync(dir, { withFileTypes: true });
+    if (entries.length === 0) return removeFileLock(dir);
+    const marker = entries[0];
+    if (entries.length !== 1 || !marker?.isFile()) return;
+    const match = /^owner-([1-9]\d*)-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.exec(marker.name);
+    if (!match) return;
+    const pid = Number(match[1]);
+    if (Number.isSafeInteger(pid) && !processExists(pid)) removeFileLock(dir, marker.name);
+  } catch {
+  }
+}
 var FileSpineStore = class {
   backend = "fs-jsonl-fallback";
   dbPath;
@@ -11297,6 +11434,23 @@ var FileSpineStore = class {
     this.shadowDir = shadowDir;
     this.dbPath = storeFile;
     this.maxBytes = maxBytes;
+    if (!fs5.existsSync(storeFile) || !Object.keys(this.readState().gatewayLeases).length) return;
+    this.withFileLock(() => {
+      const state = this.readState();
+      const now = Date.now();
+      let changed = false;
+      for (const [id, lease] of Object.entries(state.gatewayLeases)) {
+        if (!lease || !Number.isSafeInteger(lease.until)) continue;
+        if (lease.until > now) {
+          const session = state.sessions[id];
+          if (session?.gatewayActiveUntil !== lease.until || !missingLeaseOwner(lease.pid, lease.instance, lease.until)) continue;
+          session.gatewayActiveUntil = 0;
+        }
+        delete state.gatewayLeases[id];
+        changed = true;
+      }
+      if (changed) this.writeState(state);
+    });
   }
   blobKey(conv, refId) {
     return `${conv}\0${refId}`;
@@ -11305,11 +11459,11 @@ var FileSpineStore = class {
     return b.byteLen + Buffer.byteLength(b.metaJson || "{}", "utf8");
   }
   readState() {
-    if (!fs4.existsSync(this.dbPath)) {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
+    if (!fs5.existsSync(this.dbPath)) {
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
     }
     try {
-      const parsed = JSON.parse(fs4.readFileSync(this.dbPath, "utf8"));
+      const parsed = JSON.parse(fs5.readFileSync(this.dbPath, "utf8"));
       const forkLineages = parsed.forkLineages && typeof parsed.forkLineages === "object" && !Array.isArray(parsed.forkLineages) ? parsed.forkLineages : {};
       return {
         blobs: parsed.blobs ?? {},
@@ -11317,16 +11471,17 @@ var FileSpineStore = class {
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
         sessions: parsed.sessions ?? {},
+        gatewayLeases: parsed.gatewayLeases ?? {},
         forkLineages
       };
     } catch {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
     }
   }
   writeState(data) {
     const tmp = `${this.dbPath}.tmp-${process.pid}-${Date.now()}`;
-    fs4.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 384 });
-    fs4.renameSync(tmp, this.dbPath);
+    fs5.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 384 });
+    fs5.renameSync(tmp, this.dbPath);
   }
   bindSessionAlias(aliasKey, canonicalId) {
     const a = aliasKey.trim();
@@ -11402,9 +11557,9 @@ var FileSpineStore = class {
   saveForkLineage(childId, lineage) {
     try {
       return this.withFileLock(() => {
-        if (fs4.existsSync(this.dbPath)) {
+        if (fs5.existsSync(this.dbPath)) {
           try {
-            const parsed = JSON.parse(fs4.readFileSync(this.dbPath, "utf8"));
+            const parsed = JSON.parse(fs5.readFileSync(this.dbPath, "utf8"));
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
           } catch {
             return false;
@@ -11477,15 +11632,15 @@ var FileSpineStore = class {
     return void 0;
   }
   deleteBlob(refId, conversationId) {
-    const canonical = this.resolveCanonicalSessionId(conversationId);
-    const state = this.readState();
-    const k = this.blobKey(canonical, refId.trim());
-    if (k in state.blobs) {
+    return this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(conversationId);
+      const state = this.readState();
+      const k = this.blobKey(canonical, refId.trim());
+      if (!(k in state.blobs)) return false;
       delete state.blobs[k];
       this.writeState(state);
       return true;
-    }
-    return false;
+    });
   }
   saveBlob(input) {
     const result = this.saveBlobsAtomic([input]);
@@ -11507,32 +11662,34 @@ var FileSpineStore = class {
       const saved = this.writeBlobsFileInternal(blobs, state);
       if (!saved.ok) throw Error("Unknown or unavailable session archive");
       if (fold) state.pendingFolds[fold.foldId] = fold;
-      state.sessions[session.conversationId] = session;
+      state.sessions[session.conversationId] = { ...session, gatewayActiveUntil: previous.gatewayActiveUntil };
       this.writeState(state);
     });
   }
   withFileLock(fn) {
-    const lockPath = `${this.dbPath}.lock`;
-    const deadline = Date.now() + 5e3;
-    let fd;
-    while (fd === void 0) {
-      try {
-        fd = fs4.openSync(lockPath, "wx", 384);
-      } catch (err) {
-        if (err.code !== "EEXIST" || Date.now() > deadline) {
-          throw err;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
-      }
-    }
+    const lockPath = this.dbPath + ".lock";
+    const deadline = performance.now() + 5e3;
+    const marker = "owner-" + process.pid + "-" + randomUUID3();
+    const staging = fs5.mkdtempSync(lockPath + ".tmp-");
+    let acquired = false;
     try {
+      fs5.writeFileSync(path4.join(staging, marker), "", { flag: "wx", mode: 384 });
+      while (!acquired) {
+        try {
+          fs5.renameSync(staging, lockPath);
+          acquired = true;
+        } catch (err) {
+          const code = err.code;
+          if (performance.now() >= deadline || !["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM", "EACCES", "EBUSY"].includes(code ?? "")) {
+            throw err;
+          }
+          recoverFileLock(lockPath);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+        }
+      }
       return fn();
     } finally {
-      fs4.closeSync(fd);
-      try {
-        fs4.unlinkSync(lockPath);
-      } catch {
-      }
+      removeFileLock(acquired ? lockPath : staging, marker);
     }
   }
   saveBlobsAtomic(inputs) {
@@ -11549,10 +11706,12 @@ var FileSpineStore = class {
         const state = this.readState();
         const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
         const sess = state.sessions[canonical] ?? defaultSessionState(canonical);
-        sess.gatewayActiveUntil = Date.now() + 6e4;
+        const previousLease = sess.gatewayActiveUntil;
+        sess.gatewayActiveUntil = Math.max(previousLease, Date.now() + 6e4);
         state.sessions[canonical] = sess;
         const write = this.writeBlobsFileInternal(blobs, state);
         if (!write.ok) return write;
+        sess.gatewayActiveUntil = previousLease;
         if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
           state.cuts.push({ ...cut, conversationKey: canonical });
         }
@@ -11735,12 +11894,13 @@ var FileSpineStore = class {
     return results;
   }
   recordCut(cut) {
-    const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
-    const state = this.readState();
-    if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
+      const state = this.readState();
+      if (state.cuts.some((c) => c.cutId === cut.cutId)) return;
       state.cuts.push({ ...cut, conversationKey: canonical });
       this.writeState(state);
-    }
+    });
   }
   bindStageFold(foldId, cuts) {
     this.withFileLock(() => {
@@ -11760,10 +11920,12 @@ var FileSpineStore = class {
     );
   }
   savePendingStageFold(fold) {
-    const canonical = this.resolveCanonicalSessionId(fold.conversationId);
-    const state = this.readState();
-    state.pendingFolds[fold.foldId] = { ...fold, conversationId: canonical };
-    this.writeState(state);
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(fold.conversationId);
+      const state = this.readState();
+      state.pendingFolds[fold.foldId] = { ...fold, conversationId: canonical };
+      this.writeState(state);
+    });
   }
   getPendingStageFold(foldId) {
     return this.readState().pendingFolds[foldId];
@@ -11773,12 +11935,13 @@ var FileSpineStore = class {
     return Object.values(this.readState().pendingFolds).filter((f) => !f.bound && (f.conversationId === canonical || f.conversationId === conversationId)).sort((a, b) => a.createdAt - b.createdAt);
   }
   markStageFoldBound(foldId) {
-    const state = this.readState();
-    const f = state.pendingFolds[foldId];
-    if (f) {
+    this.withFileLock(() => {
+      const state = this.readState();
+      const f = state.pendingFolds[foldId];
+      if (!f) return;
       f.bound = true;
       this.writeState(state);
-    }
+    });
   }
   getSessionState(conversationId, defaultMode = "fusion") {
     const canonical = this.resolveCanonicalSessionId(conversationId);
@@ -11789,23 +11952,37 @@ var FileSpineStore = class {
     };
   }
   upsertSessionState(s) {
-    const canonical = this.resolveCanonicalSessionId(s.conversationId);
-    const state = this.readState();
-    state.sessions[canonical] = { ...s, conversationId: canonical, updatedAt: Date.now() };
-    this.writeState(state);
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(s.conversationId);
+      const state = this.readState();
+      const until = state.sessions[canonical]?.gatewayActiveUntil ?? 0;
+      state.sessions[canonical] = { ...s, conversationId: canonical, gatewayActiveUntil: until, updatedAt: Date.now() };
+      this.writeState(state);
+    });
   }
-  touchGatewayLease(conversationId, ttlMs, defaultMode = "fusion") {
-    const s = this.getSessionState(conversationId, defaultMode);
-    s.gatewayActiveUntil = Date.now() + ttlMs;
-    this.upsertSessionState(s);
-    return s;
+  touchGatewayLease(conversationId, ttlMs, defaultMode = "fusion", owner) {
+    return this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(conversationId);
+      const state = this.readState();
+      const session = { ...defaultSessionState(canonical, defaultMode), ...state.sessions[canonical] };
+      session.updatedAt = Date.now();
+      session.gatewayActiveUntil = session.updatedAt + ttlMs;
+      state.sessions[canonical] = session;
+      if (owner) state.gatewayLeases[canonical] = { pid: owner.pid, instance: owner.instance, until: session.gatewayActiveUntil };
+      else delete state.gatewayLeases[canonical];
+      this.writeState(state);
+      return session;
+    });
   }
-  releaseGatewayLease(conversationId, expectedUntil) {
+  releaseGatewayLease(conversationId, expectedUntil, instance) {
     this.withFileLock(() => {
       const state = this.readState();
       const session = state.sessions[conversationId];
       if (session?.gatewayActiveUntil !== expectedUntil) return;
+      const lease = state.gatewayLeases[conversationId];
+      if (instance !== void 0 && (lease?.instance !== instance || lease.until !== expectedUntil)) return;
       session.gatewayActiveUntil = 0;
+      if (lease?.until === expectedUntil) delete state.gatewayLeases[conversationId];
       this.writeState(state);
     });
   }
@@ -11923,12 +12100,12 @@ var FileSpineStore = class {
 };
 async function openSpineStore(shadowDir, maxBytes = 268435456) {
   if (!ensureSecureSpineDir(shadowDir)) throw new Error("Shadow directory unavailable");
-  const sqlitePath = path3.join(shadowDir, "spine.db");
+  const sqlitePath = path4.join(shadowDir, "spine.db");
   const opened = await tryOpenNodeSqlite(sqlitePath);
   if (opened) {
     try {
-      if (process.platform !== "win32" && fs4.existsSync(sqlitePath)) {
-        fs4.chmodSync(sqlitePath, 384);
+      if (process.platform !== "win32" && fs5.existsSync(sqlitePath)) {
+        fs5.chmodSync(sqlitePath, 384);
       }
     } catch {
     }
@@ -11939,7 +12116,7 @@ async function openSpineStore(shadowDir, maxBytes = 268435456) {
       throw error;
     }
   }
-  const fallbackPath = path3.join(shadowDir, "spine-v3-fallback.json");
+  const fallbackPath = path4.join(shadowDir, "spine-v3-fallback.json");
   return new FileSpineStore(shadowDir, fallbackPath, maxBytes);
 }
 function createSqliteSpineStoreWithDriver(shadowDir, dbPath, db, hasFts5, maxBytes = 268435456) {
@@ -11948,77 +12125,11 @@ function createSqliteSpineStoreWithDriver(shadowDir, dbPath, db, hasFts5, maxByt
 
 // src/surfaces/bridge-manager.ts
 import { spawnSync } from "node:child_process";
-import { randomUUID as randomUUID3 } from "node:crypto";
+import { randomUUID as randomUUID4 } from "node:crypto";
 import fs7 from "node:fs";
 import http from "node:http";
 import os3 from "node:os";
 import path7 from "node:path";
-
-// src/bridge/lifecycle.ts
-import { createHash as createHash4 } from "node:crypto";
-import fs5 from "node:fs";
-import path4 from "node:path";
-import { fileURLToPath } from "node:url";
-var BRIDGE_DRAIN_MS = 1e4;
-function clientScope() {
-  const marker = /^([1-9]\d*):([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})$/.exec(process.env.SPINE_SCOPED_BRIDGE ?? "");
-  const port = Number(process.env.SPINE_GATEWAY_PORT);
-  if (!marker || !Number.isInteger(port) || port < 1 || port > 65535) return;
-  if (process.env.CLOUD_CODE_URL !== "http://127.0.0.1:" + port) return;
-  return { pid: Number(marker[1]), instance: marker[2], port };
-}
-function listenerRecord(dir, clientPort) {
-  return path4.join(dir, clientPort ? `bridge-client-${clientPort}.pid` : "bridge.pid");
-}
-function removeListenerRecord(file, instance) {
-  try {
-    const info = JSON.parse(fs5.readFileSync(file, "utf8"));
-    if (info.pid === process.pid && info.instance === instance) fs5.unlinkSync(file);
-  } catch {
-  }
-}
-function resolveInstalledBundlePath() {
-  const self = fileURLToPath(import.meta.url);
-  if (self.endsWith(".mjs") || self.endsWith(".js")) return self;
-  return path4.resolve(path4.dirname(self), "..", "..", "dist", "agy-live-compact.mjs");
-}
-function bridgeBundleDigest() {
-  try {
-    return createHash4("sha256").update(fs5.readFileSync(resolveInstalledBundlePath())).digest("hex");
-  } catch {
-    return void 0;
-  }
-}
-function processExists(pid) {
-  if (!Number.isSafeInteger(pid) || pid < 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code !== "ESRCH";
-  }
-}
-async function withProfileLock(dir, work) {
-  if (!ensureSecureSpineDir(dir)) throw Error("Bridge configuration directory unavailable");
-  const lock = path4.join(dir, "bridge-wiring.lock");
-  const owner = String(process.pid);
-  try {
-    fs5.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const previous = Number(fs5.readFileSync(lock, "utf8"));
-    if (!Number.isSafeInteger(previous) || previous < 1) throw Error("Invalid Bridge lock");
-    if (processExists(previous)) throw Error("Another Bridge restoration is running");
-    if (fs5.readFileSync(lock, "utf8") !== String(previous)) throw Error("Bridge lock changed");
-    fs5.unlinkSync(lock);
-    fs5.writeFileSync(lock, owner, { flag: "wx", mode: 384 });
-  }
-  try {
-    return await work();
-  } finally {
-    if (fs5.existsSync(lock) && fs5.readFileSync(lock, "utf8") === owner) fs5.unlinkSync(lock);
-  }
-}
 
 // src/bridge/ide-settings.ts
 import fs6 from "node:fs";
@@ -12385,7 +12496,7 @@ function restoreIde(backup) {
       fs7.unlinkSync(file);
     } else {
       const text = ide.changeEndpoint(item.prevJetskiUrl);
-      const temp = file + "." + randomUUID3() + ".tmp";
+      const temp = file + "." + randomUUID4() + ".tmp";
       try {
         fs7.writeFileSync(temp, text, { flag: "wx", mode: fs7.statSync(file).mode });
         if (!regularFile(file) || fs7.readFileSync(file, "utf8") !== source) continue;
@@ -14512,6 +14623,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
 }
 async function handleRpcMessage(msg, getStore, framingMode, inFlight = /* @__PURE__ */ new Map(), settings = loadSettings()) {
   const send = (payload) => {
+    if (!process.stdout.writable) return;
     const json = JSON.stringify(payload);
     if (framingMode === "content-length") {
       const byteLen = Buffer.byteLength(json, "utf8");
@@ -14570,6 +14682,7 @@ ${json}`);
       inFlight.set(msg.id, abort);
       try {
         const store = await getStore();
+        if (abort.signal.aborted) return;
         const metaExec = contextFromMcpMeta(msg.params?._meta);
         const exec = {
           ...metaExec,
@@ -14619,18 +14732,37 @@ ${json}`);
 }
 async function runMcpServer(bridge) {
   const settings = loadSettings();
-  let storeInstance = null;
+  let closed = false;
+  let store;
   const inFlight = /* @__PURE__ */ new Map();
-  const getStore = async () => {
-    if (!storeInstance) {
-      storeInstance = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
+  const pending = /* @__PURE__ */ new Set();
+  function getStore() {
+    if (closed) return Promise.reject(Error("MCP server is closing"));
+    if (!store) {
+      store = openSpineStore(settings.shadowDir, settings.shadowMaxBytes).catch((error) => {
+        store = void 0;
+        throw error;
+      });
     }
-    return storeInstance;
-  };
+    return store;
+  }
+  function dispatch(body, framing) {
+    let message;
+    try {
+      message = JSON.parse(body);
+    } catch {
+      return;
+    }
+    const task = handleRpcMessage(message, getStore, framing, inFlight, settings);
+    pending.add(task);
+    const finished = () => pending.delete(task);
+    void task.then(finished, finished);
+  }
   let buffer = Buffer.alloc(0);
   process.stdin.on("data", (chunk) => {
+    if (closed) return;
     buffer = Buffer.concat([buffer, chunk]);
-    while (buffer.length > 0) {
+    while (!closed && buffer.length > 0) {
       const headerProbe = buffer.subarray(0, Math.min(32, buffer.length)).toString("ascii");
       if (headerProbe.toLowerCase().startsWith("content-length:")) {
         const sepIdx = buffer.indexOf("\r\n\r\n");
@@ -14642,50 +14774,39 @@ async function runMcpServer(bridge) {
         if (buffer.length < totalFrameLen) break;
         const jsonBody = buffer.subarray(sepIdx + 4, totalFrameLen).toString("utf8");
         buffer = buffer.subarray(totalFrameLen);
-        try {
-          const parsed = JSON.parse(jsonBody);
-          void handleRpcMessage(parsed, getStore, "content-length", inFlight, settings);
-        } catch {
-        }
+        dispatch(jsonBody, "content-length");
       } else {
         const nlIdx = buffer.indexOf(10);
         if (nlIdx === -1) break;
         const line = buffer.subarray(0, nlIdx).toString("utf8").trim();
         buffer = buffer.subarray(nlIdx + 1);
         if (!line) continue;
-        try {
-          const parsed = JSON.parse(line);
-          void handleRpcMessage(parsed, getStore, "line", inFlight, settings);
-        } catch {
-        }
+        dispatch(line, "line");
       }
     }
   });
-  let closed = false;
+  async function closeStore() {
+    await Promise.allSettled(pending);
+    (await store)?.close();
+  }
   const cleanup = async () => {
     if (closed) return;
     closed = true;
     process.stdin.pause();
     for (const controller of inFlight.values()) controller.abort();
     inFlight.clear();
-    let exitCode = 0;
-    try {
-      storeInstance?.close();
-    } catch {
-      exitCode = 1;
-    }
-    storeInstance = null;
-    try {
-      await bridge?.close();
-    } catch {
-      exitCode = 1;
-    }
-    process.exit(exitCode);
+    const results = await Promise.allSettled([
+      closeStore(),
+      Promise.resolve().then(() => bridge?.close())
+    ]);
+    process.exit(results.some((result) => result.status === "rejected") ? 1 : 0);
   };
   bridge?.signal.addEventListener("abort", cleanup, { once: true });
   process.stdin.on("end", cleanup);
   process.stdin.on("close", cleanup);
   process.stdin.on("error", cleanup);
+  process.stdout.on("error", cleanup);
+  process.stdout.on("close", cleanup);
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
   if (bridge?.signal.aborted) await cleanup();
@@ -14694,7 +14815,7 @@ async function runMcpServer(bridge) {
 // src/surfaces/spine-bridge.ts
 import fs12 from "node:fs";
 import http4 from "node:http";
-import { createHash as createHash5, randomUUID as randomUUID4 } from "node:crypto";
+import { createHash as createHash5, randomUUID as randomUUID5 } from "node:crypto";
 
 // src/bridge/transport.ts
 import http3 from "node:http";
@@ -15203,7 +15324,8 @@ async function startSpineBridge(opts = {}) {
   const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
   ensureSecureSpineDir(initialSettings.shadowDir);
   const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : void 0);
-  const instance = opts.instance ?? randomUUID4();
+  const instance = opts.instance ?? randomUUID5();
+  const leaseOwner = { pid: process.pid, instance };
   const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : void 0;
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
@@ -15514,7 +15636,7 @@ async function startSpineBridge(opts = {}) {
           );
           const parsed = JSON.parse(decodedBuf.toString("utf8"));
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
-          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease);
+          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
           forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
           retrySummary = outcome.retrySummary;
           bodyWasRewritten = true;
@@ -15609,10 +15731,10 @@ async function startSpineBridge(opts = {}) {
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
-    if (port !== 0) removeListenerRecord(pidFile, instance);
+    if (!shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
     for (const [key, expiry] of leases) {
       try {
-        store.releaseGatewayLease(key, expiry);
+        store.releaseGatewayLease(key, expiry, instance);
       } catch {
       }
     }
@@ -15624,6 +15746,7 @@ async function startSpineBridge(opts = {}) {
   bridgeServer.closeAll = (graceMs = 0) => {
     if (closing) return closing;
     shuttingDown = true;
+    if (port !== 0) removeListenerRecord(pidFile, instance);
     if (idleTimer) clearInterval(idleTimer);
     closing = new Promise((resolve4) => {
       const abortRemaining = () => {
@@ -15808,7 +15931,7 @@ function agyClientArgs(client, args, bridgeUrl) {
 }
 
 // src/bridge/endpoint.ts
-import { randomInt, randomUUID as randomUUID5 } from "node:crypto";
+import { randomInt, randomUUID as randomUUID6 } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync as lstatSync3, mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import net5 from "node:net";
@@ -15830,7 +15953,7 @@ async function reserveLoopback(server, port) {
 }
 async function openClientEndpoint(port = 0) {
   const directory2 = process.platform === "win32" ? void 0 : mkdtempSync(path12.join(os4.tmpdir(), "agy-"));
-  const socketPath = directory2 ? path12.join(directory2, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID5();
+  const socketPath = directory2 ? path12.join(directory2, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID6();
   const pending = /* @__PURE__ */ new Set();
   const peers = /* @__PURE__ */ new Map();
   const sockets = /* @__PURE__ */ new Set();
@@ -15936,9 +16059,10 @@ async function openClientEndpoint(port = 0) {
 }
 
 // src/bridge/host.ts
-import { randomUUID as randomUUID6 } from "node:crypto";
+import { randomUUID as randomUUID7 } from "node:crypto";
 import { once as once2 } from "node:events";
 import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync3, realpathSync as realpathSync5 } from "node:fs";
+import { createServer } from "node:net";
 import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve3 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -15956,8 +16080,8 @@ function pluginFiles() {
     if (typeof name !== "string" || !name) return;
     const plugins = dirname2(root);
     const profile = dirname2(plugins);
-    const installed = basename2(root) === name && basename2(plugins) === "plugins" && basename2(profile) === "config";
-    const disabled = installed ? disabledReader(join2(profile, "config.json"), name) : () => false;
+    const installed = name === "agy-live-compact" && basename2(plugins) === "plugins" && basename2(profile) === "config";
+    const disabled = installed ? disabledReader(join2(profile, "config.json"), basename2(root)) : () => false;
     return { entry, manifest, disabled };
   } catch {
     return;
@@ -15972,9 +16096,9 @@ function disabledReader(file, name) {
       if (!stat.isFile()) return false;
       const revision = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
       if (revision !== stamp) {
-        const text = readFileSync3(file, "utf8");
+        const plugins = JSON.parse(readFileSync3(file, "utf8"))?.plugins;
+        disabled = !!plugins && !Array.isArray(plugins) && Object.hasOwn(plugins, name) && plugins[name]?.enabled === false;
         stamp = revision;
-        disabled = JSON.parse(text)?.plugins?.[name]?.enabled === false;
       }
       return disabled;
     } catch {
@@ -16014,72 +16138,80 @@ function watchPluginRemoval(stop) {
 function liveOwner(dir, port) {
   try {
     const info = JSON.parse(readFileSync3(listenerRecord(dir), "utf8"));
-    if (info.port === port && typeof info.instance === "string" && info.instance && processExists(info.pid)) {
-      return info.instance;
+    if (info.port === port && info.host === "127.0.0.1" && typeof info.instance === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(info.instance) && processExists(info.pid)) {
+      return info.pid + ":" + info.instance;
     }
   } catch {
+  }
+}
+async function portAvailable(port) {
+  const listener = createServer((socket) => socket.destroy());
+  try {
+    listener.listen({ host: "127.0.0.1", port, exclusive: true });
+    await once2(listener, "listening");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (listener.listening) listener.close();
+  }
+}
+async function waitForOwnerRelease(dir, port, signal) {
+  let owner = liveOwner(dir, port);
+  let nextBind = performance.now() + 4e3 + Math.random() * 1e3;
+  while (!signal.aborted) {
+    if (!owner || performance.now() >= nextBind) {
+      if (await portAvailable(port)) return;
+      nextBind = performance.now() + 4e3 + Math.random() * 1e3;
+    }
+    await delay(400 + Math.random() * 200, void 0, { signal }).catch(() => {
+    });
+    if (signal.aborted) return;
+    const current = liveOwner(dir, port);
+    if (current !== owner) nextBind = performance.now() + 4e3 + Math.random() * 1e3;
+    owner = current;
   }
 }
 async function runBridgeWorker() {
   const channel = parentPort;
   if (!channel) throw Error("Bridge worker requires its host");
-  const { options, shadowDir } = workerData2;
+  const { options } = workerData2;
   const stop = new AbortController();
   const { signal } = stop;
   channel.once("message", () => stop.abort());
   channel.once("close", () => stop.abort());
   const pulse = setInterval(() => channel.postMessage("heartbeat"), 1e3);
-  let retryMs = 500;
   try {
-    while (!signal.aborted) {
-      let server;
-      try {
-        server = await startSpineBridge({
-          ...options,
-          hosted: true,
-          onLease: (key, until) => channel.postMessage({ key, until })
-        });
-      } catch (error) {
-        if (error.code !== "EADDRINUSE") throw error;
-        if (options.scoped) return;
-        const owner = liveOwner(shadowDir, options.port);
-        if (owner) {
-          for (let i = 0; i < 12 && !signal.aborted; i++) {
-            await delay(400 + Math.random() * 200, void 0, { signal });
-            if (liveOwner(shadowDir, options.port) !== owner) break;
-          }
-        } else {
-          await delay(retryMs + Math.random() * 200, void 0, { signal });
-          retryMs = Math.min(2500, retryMs * 2);
-        }
-        continue;
+    const server = await startSpineBridge({
+      ...options,
+      hosted: true,
+      onLease: (key, until) => channel.postMessage({ key, until })
+    });
+    try {
+      const address = server.address();
+      if (!address) throw Error("Bridge did not bind a local endpoint");
+      if (!signal.aborted) {
+        channel.postMessage({ port: typeof address === "string" ? options.port : address.port, instance: server.instance });
+        await once2(server, "close", { signal });
       }
-      try {
-        const address = server.address();
-        if (!address) throw Error("Bridge did not bind a local endpoint");
-        if (!signal.aborted) {
-          channel.postMessage({ port: typeof address === "string" ? options.port : address.port, instance: server.instance });
-          await once2(server, "close", { signal });
-        }
-      } finally {
-        await server.closeAll(BRIDGE_DRAIN_MS);
-        channel.postMessage("drained");
-      }
-      break;
+    } finally {
+      await server.closeAll(BRIDGE_DRAIN_MS);
+      channel.postMessage("drained");
     }
   } catch (error) {
+    if (error.code === "EADDRINUSE") return;
     if (!signal.aborted || error.name !== "AbortError") throw error;
   } finally {
     clearInterval(pulse);
     channel.close();
   }
 }
-async function recoverLeases(settings, leases) {
+async function recoverLeases(settings, leases, instance) {
   const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
   try {
     for (const [key, until] of leases) {
       try {
-        store.releaseGatewayLease(key, until);
+        store.releaseGatewayLease(key, until, instance);
       } catch {
       }
     }
@@ -16091,7 +16223,7 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
   const { signal } = stop;
   const leases = /* @__PURE__ */ new Map();
   const worker = new Worker(new URL(import.meta.url), {
-    workerData: { role: "agy-live-compact-bridge", options, shadowDir: settings.shadowDir },
+    workerData: { role: "agy-live-compact-bridge", options },
     // Do not replay launcher preloads or inherit an eval-only --input-type.
     execArgv: ["--no-warnings"],
     stdout: true,
@@ -16151,7 +16283,7 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
     } finally {
       if (!drained) {
         removeListenerRecord(listenerRecord(settings.shadowDir, options.scoped ? options.port : void 0), options.instance);
-        if (leases.size) await recoverLeases(settings, leases);
+        if (leases.size) await recoverLeases(settings, leases, options.instance);
       }
     }
   }
@@ -16164,7 +16296,7 @@ function startHostedBridge(settings, options = {}) {
     ...serverOptions,
     scoped: options.scoped ?? false,
     port: options.port ?? (options.scoped ? 0 : settings.gatewayPort),
-    instance: options.instance ?? randomUUID6()
+    instance: options.instance ?? randomUUID7()
   };
   const ready = Promise.withResolvers();
   void ready.promise.catch(() => {
@@ -16189,6 +16321,10 @@ function startHostedBridge(settings, options = {}) {
   async function supervise() {
     let backoff = 150;
     while (!signal.aborted) {
+      if (!binding.scoped && binding.port !== 0) {
+        await waitForOwnerRelease(settings.shadowDir, binding.port, signal);
+        if (signal.aborted) return;
+      }
       const started = Date.now();
       try {
         await watchWorker(settings, binding, stop, onReady, onUnavailable);
@@ -16199,7 +16335,7 @@ function startHostedBridge(settings, options = {}) {
         stop.abort(Error("Scoped Bridge failed to start"));
         return;
       }
-      if (!binding.scoped) binding.instance = randomUUID6();
+      if (!binding.scoped) binding.instance = randomUUID7();
       if (Date.now() - started > 1e4) backoff = 150;
       await delay(backoff, void 0, { signal }).catch(() => {
       });

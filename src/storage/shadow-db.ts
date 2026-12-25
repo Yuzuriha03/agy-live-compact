@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { processExists } from "../bridge/lifecycle.js";
 import { ensureSecureSpineDir, isShadowSecurityTripped } from "../config/settings.js";
 import { sha256Hex } from "../cutter/encoding.js";
 import { estimateTokens } from "../cutter/token-estimator.js";
@@ -33,6 +35,15 @@ import {
 const RRF_K = 60;
 const SCHEMA_VERSION = 322;
 export const ENGINE_VERSION = upstream.version;
+
+type GatewayLeaseOwner = { pid: number; instance: string };
+type GatewayLease = GatewayLeaseOwner & { until: number };
+
+function missingLeaseOwner(pid: unknown, instance: unknown, until: unknown): boolean {
+  return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 &&
+    typeof instance === "string" && instance.trim().length > 0 &&
+    typeof until === "number" && Number.isSafeInteger(until) && until > 0 && !processExists(pid);
+}
 
 export interface SaveBlobsAtomicResultItem {
   refId: string;
@@ -259,8 +270,8 @@ export interface ISpineStore {
   bindStageFold(foldId: string, cuts: SpineCutRecord[]): void;
   getSessionState(conversationId: string, defaultMode?: CompactMode): SessionRuntimeState;
   upsertSessionState(state: SessionRuntimeState): void;
-  touchGatewayLease(conversationId: string, ttlMs: number, defaultMode?: CompactMode): SessionRuntimeState;
-  releaseGatewayLease(conversationId: string, expectedUntil: number): void;
+  touchGatewayLease(conversationId: string, ttlMs: number, defaultMode?: CompactMode, owner?: GatewayLeaseOwner): SessionRuntimeState;
+  releaseGatewayLease(conversationId: string, expectedUntil: number, instance?: string): void;
   evictToBudget(
     maxBytes: number,
     protectedConversationId?: string
@@ -798,7 +809,26 @@ class SqliteSpineStore implements ISpineStore {
         updated_at INTEGER NOT NULL DEFAULT 0
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS gateway_lease_owners (
+        conversation_id TEXT PRIMARY KEY,
+        pid INTEGER NOT NULL,
+        instance TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
     `);
+
+    // initSchema holds BEGIN IMMEDIATE. Legacy leases have no owner and keep their TTL.
+    this.db.prepare("DELETE FROM gateway_lease_owners WHERE expires_at <= ?").run(Date.now());
+    const leases = this.db.prepare(`
+      SELECT o.conversation_id, o.pid, o.instance, o.expires_at
+      FROM gateway_lease_owners o JOIN session_state s USING (conversation_id)
+      WHERE o.expires_at = s.gateway_active_until
+    `).all();
+    for (const lease of leases) {
+      if (missingLeaseOwner(lease.pid, lease.instance, lease.expires_at)) {
+        this.clearGatewayLease(String(lease.conversation_id), Number(lease.expires_at));
+      }
+    }
 
     // Preserve all data from v321 schemas; only append missing columns/triggers.
     const cutCols = this.db.prepare("PRAGMA table_info(spine_cuts)").all();
@@ -1116,13 +1146,11 @@ class SqliteSpineStore implements ISpineStore {
         const sess = this.getSessionState(cut.conversationKey);
         const prevLease = sess.gatewayActiveUntil;
         const now = Date.now();
-        sess.gatewayActiveUntil = Math.max(now + 60_000, prevLease);
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, Math.max(now + 60_000, prevLease));
         const write = this.writeBlobsInternal(blobs);
         if (!write.ok) throw new Error(write.reason || "cut-backup-write-failed");
         this.recordCutInternal(cut);
-        sess.gatewayActiveUntil = prevLease;
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, prevLease);
         return { ok: true, results: write.results, saved: (write.results || []).map((r) => r.refId) };
       });
     } catch (err) {
@@ -1228,8 +1256,7 @@ class SqliteSpineStore implements ISpineStore {
       for (const conv of touchedConvs) {
         const sess = this.getSessionState(conv);
         previousLeases.set(conv, sess.gatewayActiveUntil);
-        sess.gatewayActiveUntil = Math.max(sess.gatewayActiveUntil, protectedUntil);
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, Math.max(sess.gatewayActiveUntil, protectedUntil));
       }
 
       // Evict only enough non-protected entries to make room; evictToBudget operates in the same transaction.
@@ -1241,8 +1268,7 @@ class SqliteSpineStore implements ISpineStore {
 
       for (const [conv, lease] of previousLeases) {
         const sess = this.getSessionState(conv);
-        sess.gatewayActiveUntil = lease;
-        this.upsertSessionState(sess);
+        this.setGatewayExpiry(sess, lease);
       }
 
       const afterSum = this.db
@@ -1689,7 +1715,6 @@ class SqliteSpineStore implements ISpineStore {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(conversation_id) DO UPDATE SET
           mode = excluded.mode,
-          gateway_active_until = excluded.gateway_active_until,
           total_tokens_est = excluded.total_tokens_est,
           prev_measured_tokens = excluded.prev_measured_tokens,
           transcript_byte_cursor = excluded.transcript_byte_cursor,
@@ -1718,7 +1743,7 @@ class SqliteSpineStore implements ISpineStore {
       .run(
         canonical,
         s.mode,
-        BigInt(Math.trunc(s.gatewayActiveUntil)),
+        0,
         BigInt(Math.trunc(s.totalTokensEst)),
         BigInt(Math.trunc(s.prevMeasuredTokens)),
         BigInt(Math.trunc(s.transcriptByteCursor)),
@@ -1746,16 +1771,55 @@ class SqliteSpineStore implements ISpineStore {
       );
   }
 
-  public touchGatewayLease(conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
-    const s = this.getSessionState(conversationId, defaultMode);
-    s.gatewayActiveUntil = Date.now() + ttlMs;
-    this.upsertSessionState(s);
-    return s;
+  // Ordinary session snapshots may be stale. Only lease writes and temporary
+  // archive pins inside a transaction may change the eviction deadline.
+  private setGatewayExpiry(session: SessionRuntimeState, until: number): void {
+    this.db.prepare(`
+      INSERT INTO session_state (conversation_id, mode, gateway_active_until, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET
+        gateway_active_until = excluded.gateway_active_until, updated_at = excluded.updated_at
+    `).run(session.conversationId, session.mode, BigInt(Math.trunc(until)), Date.now());
   }
 
-  public releaseGatewayLease(conversationId: string, expectedUntil: number): void {
-    this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?")
+  public touchGatewayLease(
+    conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion", owner?: GatewayLeaseOwner
+  ): SessionRuntimeState {
+    return this.inTransaction(() => {
+      const session = this.getSessionState(conversationId, defaultMode);
+      session.gatewayActiveUntil = Date.now() + ttlMs;
+      this.setGatewayExpiry(session, session.gatewayActiveUntil);
+      if (owner) {
+        this.db.prepare(`
+          INSERT OR REPLACE INTO gateway_lease_owners (conversation_id, pid, instance, expires_at)
+          VALUES (?, ?, ?, ?)
+        `).run(session.conversationId, owner.pid, owner.instance, session.gatewayActiveUntil);
+      } else {
+        this.db.prepare("DELETE FROM gateway_lease_owners WHERE conversation_id = ?").run(session.conversationId);
+      }
+      return session;
+    });
+  }
+
+  private clearGatewayLease(conversationId: string, expectedUntil: number): void {
+    const result = this.db.prepare("UPDATE session_state SET gateway_active_until = 0 WHERE conversation_id = ? AND gateway_active_until = ?")
       .run(conversationId, BigInt(expectedUntil));
+    if (Number(result.changes) > 0) {
+      this.db.prepare("DELETE FROM gateway_lease_owners WHERE conversation_id = ? AND expires_at = ?")
+        .run(conversationId, BigInt(expectedUntil));
+    }
+  }
+
+  public releaseGatewayLease(conversationId: string, expectedUntil: number, instance?: string): void {
+    this.inTransaction(() => {
+      if (instance !== undefined) {
+        const owner = this.db.prepare(`
+          SELECT 1 FROM gateway_lease_owners WHERE conversation_id = ? AND expires_at = ? AND instance = ?
+        `).get(conversationId, BigInt(expectedUntil), instance);
+        if (!owner) return;
+      }
+      this.clearGatewayLease(conversationId, expectedUntil);
+    });
   }
 
   /**
@@ -1997,6 +2061,34 @@ class SqliteSpineStore implements ISpineStore {
   }
 }
 
+// The token is part of the filename, so two reclaimers that saw the same dead
+// PID cannot remove a successor's marker. rmdir only succeeds on an empty lock.
+function removeFileLock(dir: string, marker?: string): void {
+  try {
+    if (marker) fs.unlinkSync(path.join(dir, marker));
+    fs.rmdirSync(dir);
+  } catch {
+    // Another contender may have already removed or replaced the directory.
+  }
+}
+
+function recoverFileLock(dir: string): void {
+  try {
+    // A legacy zero-byte lock has no verifiable owner. Leave it alone.
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    if (entries.length === 0) return removeFileLock(dir);
+    const marker = entries[0];
+    if (entries.length !== 1 || !marker?.isFile()) return;
+    const match = /^owner-([1-9]\d*)-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.exec(marker.name);
+    if (!match) return;
+    const pid = Number(match[1]);
+    if (Number.isSafeInteger(pid) && !processExists(pid)) removeFileLock(dir, marker.name);
+  } catch {
+    // A changing or unreadable lock never grants permission to write.
+  }
+}
+
 class FileSpineStore implements ISpineStore {
   public readonly backend = "fs-jsonl-fallback" as const;
   public readonly dbPath: string;
@@ -2007,6 +2099,23 @@ class FileSpineStore implements ISpineStore {
     this.shadowDir = shadowDir;
     this.dbPath = storeFile;
     this.maxBytes = maxBytes;
+    if (!fs.existsSync(storeFile) || !Object.keys(this.readState().gatewayLeases).length) return;
+    this.withFileLock(() => {
+      const state = this.readState();
+      const now = Date.now();
+      let changed = false;
+      for (const [id, lease] of Object.entries(state.gatewayLeases)) {
+        if (!lease || !Number.isSafeInteger(lease.until)) continue;
+        if (lease.until > now) {
+          const session = state.sessions[id];
+          if (session?.gatewayActiveUntil !== lease.until || !missingLeaseOwner(lease.pid, lease.instance, lease.until)) continue;
+          session.gatewayActiveUntil = 0;
+        }
+        delete state.gatewayLeases[id];
+        changed = true;
+      }
+      if (changed) this.writeState(state);
+    });
   }
 
   private blobKey(conv: string, refId: string): string {
@@ -2023,10 +2132,11 @@ class FileSpineStore implements ISpineStore {
     pendingFolds: Record<string, PendingStageFoldRecord>;
     aliases: Record<string, string>;
     sessions: Record<string, SessionRuntimeState>;
+    gatewayLeases: Record<string, GatewayLease>;
     forkLineages: Record<string, ForkLineage>;
   } {
     if (!fs.existsSync(this.dbPath)) {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.dbPath, "utf8"));
@@ -2041,21 +2151,15 @@ class FileSpineStore implements ISpineStore {
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
         sessions: parsed.sessions ?? {},
+        gatewayLeases: parsed.gatewayLeases ?? {},
         forkLineages,
       };
     } catch {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, forkLineages: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
     }
   }
 
-  private writeState(data: {
-    blobs: Record<string, ShadowBlobRecord>;
-    cuts: SpineCutRecord[];
-    pendingFolds: Record<string, PendingStageFoldRecord>;
-    aliases: Record<string, string>;
-    sessions: Record<string, SessionRuntimeState>;
-    forkLineages: Record<string, ForkLineage>;
-  }): void {
+  private writeState(data: ReturnType<FileSpineStore["readState"]>): void {
     const tmp = `${this.dbPath}.tmp-${process.pid}-${Date.now()}`;
     fs.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 0o600 });
     fs.renameSync(tmp, this.dbPath);
@@ -2225,15 +2329,15 @@ class FileSpineStore implements ISpineStore {
   }
 
   public deleteBlob(refId: string, conversationId: string): boolean {
-    const canonical = this.resolveCanonicalSessionId(conversationId);
-    const state = this.readState();
-    const k = this.blobKey(canonical, refId.trim());
-    if (k in state.blobs) {
+    return this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(conversationId);
+      const state = this.readState();
+      const k = this.blobKey(canonical, refId.trim());
+      if (!(k in state.blobs)) return false;
       delete state.blobs[k];
       this.writeState(state);
       return true;
-    }
-    return false;
+    });
   }
 
   public saveBlob(input: SaveBlobInput): { ok: boolean; sha256: string; byteLen: number; tokenEst: number; reason?: string } {
@@ -2257,34 +2361,38 @@ class FileSpineStore implements ISpineStore {
       const saved = this.writeBlobsFileInternal(blobs, state);
       if (!saved.ok) throw Error("Unknown or unavailable session archive");
       if (fold) state.pendingFolds[fold.foldId] = fold;
-      state.sessions[session.conversationId] = session;
+      state.sessions[session.conversationId] = { ...session, gatewayActiveUntil: previous.gatewayActiveUntil };
       this.writeState(state);
     });
   }
 
   private withFileLock<T>(fn: () => T): T {
-    const lockPath = `${this.dbPath}.lock`;
-    const deadline = Date.now() + 5_000;
-    let fd: number | undefined;
-    while (fd === undefined) {
-      try {
-        fd = fs.openSync(lockPath, "wx", 0o600);
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST" || Date.now() > deadline) {
-          throw err;
-        }
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
-      }
-    }
+    const lockPath = this.dbPath + ".lock";
+    const deadline = performance.now() + 5_000;
+    const marker = "owner-" + process.pid + "-" + randomUUID();
+    const staging = fs.mkdtempSync(lockPath + ".tmp-");
+    let acquired = false;
     try {
+      // Publish a non-empty directory atomically. A crash before rename only
+      // leaves private staging data; a crash after rename leaves a known PID.
+      fs.writeFileSync(path.join(staging, marker), "", { flag: "wx", mode: 0o600 });
+      while (!acquired) {
+        try {
+          fs.renameSync(staging, lockPath);
+          acquired = true;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (performance.now() >= deadline ||
+              !["EEXIST", "ENOTEMPTY", "ENOTDIR", "EPERM", "EACCES", "EBUSY"].includes(code ?? "")) {
+            throw err;
+          }
+          recoverFileLock(lockPath);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+        }
+      }
       return fn();
     } finally {
-      fs.closeSync(fd);
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        // Non-fatal lock cleanup
-      }
+      removeFileLock(acquired ? lockPath : staging, marker);
     }
   }
 
@@ -2303,10 +2411,12 @@ class FileSpineStore implements ISpineStore {
         const state = this.readState();
         const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
         const sess = state.sessions[canonical] ?? defaultSessionState(canonical);
-        sess.gatewayActiveUntil = Date.now() + 60_000;
+        const previousLease = sess.gatewayActiveUntil;
+        sess.gatewayActiveUntil = Math.max(previousLease, Date.now() + 60_000);
         state.sessions[canonical] = sess;
         const write = this.writeBlobsFileInternal(blobs, state);
         if (!write.ok) return write;
+        sess.gatewayActiveUntil = previousLease;
         if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
           state.cuts.push({ ...cut, conversationKey: canonical });
         }
@@ -2518,12 +2628,13 @@ class FileSpineStore implements ISpineStore {
   }
 
   public recordCut(cut: SpineCutRecord): void {
-    const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
-    const state = this.readState();
-    if (!state.cuts.some((c) => c.cutId === cut.cutId)) {
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(cut.conversationKey);
+      const state = this.readState();
+      if (state.cuts.some((c) => c.cutId === cut.cutId)) return;
       state.cuts.push({ ...cut, conversationKey: canonical });
       this.writeState(state);
-    }
+    });
   }
 
   public bindStageFold(foldId: string, cuts: SpineCutRecord[]): void {
@@ -2546,10 +2657,12 @@ class FileSpineStore implements ISpineStore {
   }
 
   public savePendingStageFold(fold: PendingStageFoldRecord): void {
-    const canonical = this.resolveCanonicalSessionId(fold.conversationId);
-    const state = this.readState();
-    state.pendingFolds[fold.foldId] = { ...fold, conversationId: canonical };
-    this.writeState(state);
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(fold.conversationId);
+      const state = this.readState();
+      state.pendingFolds[fold.foldId] = { ...fold, conversationId: canonical };
+      this.writeState(state);
+    });
   }
 
   public getPendingStageFold(foldId: string): PendingStageFoldRecord | undefined {
@@ -2564,12 +2677,13 @@ class FileSpineStore implements ISpineStore {
   }
 
   public markStageFoldBound(foldId: string): void {
-    const state = this.readState();
-    const f = state.pendingFolds[foldId];
-    if (f) {
+    this.withFileLock(() => {
+      const state = this.readState();
+      const f = state.pendingFolds[foldId];
+      if (!f) return;
       f.bound = true;
       this.writeState(state);
-    }
+    });
   }
 
   public getSessionState(conversationId: string, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
@@ -2582,25 +2696,41 @@ class FileSpineStore implements ISpineStore {
   }
 
   public upsertSessionState(s: SessionRuntimeState): void {
-    const canonical = this.resolveCanonicalSessionId(s.conversationId);
-    const state = this.readState();
-    state.sessions[canonical] = { ...s, conversationId: canonical, updatedAt: Date.now() };
-    this.writeState(state);
+    this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(s.conversationId);
+      const state = this.readState();
+      const until = state.sessions[canonical]?.gatewayActiveUntil ?? 0;
+      state.sessions[canonical] = { ...s, conversationId: canonical, gatewayActiveUntil: until, updatedAt: Date.now() };
+      this.writeState(state);
+    });
   }
 
-  public touchGatewayLease(conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion"): SessionRuntimeState {
-    const s = this.getSessionState(conversationId, defaultMode);
-    s.gatewayActiveUntil = Date.now() + ttlMs;
-    this.upsertSessionState(s);
-    return s;
+  public touchGatewayLease(
+    conversationId: string, ttlMs: number, defaultMode: CompactMode = "fusion", owner?: GatewayLeaseOwner
+  ): SessionRuntimeState {
+    return this.withFileLock(() => {
+      const canonical = this.resolveCanonicalSessionId(conversationId);
+      const state = this.readState();
+      const session = { ...defaultSessionState(canonical, defaultMode), ...state.sessions[canonical] };
+      session.updatedAt = Date.now();
+      session.gatewayActiveUntil = session.updatedAt + ttlMs;
+      state.sessions[canonical] = session;
+      if (owner) state.gatewayLeases[canonical] = { pid: owner.pid, instance: owner.instance, until: session.gatewayActiveUntil };
+      else delete state.gatewayLeases[canonical];
+      this.writeState(state);
+      return session;
+    });
   }
 
-  public releaseGatewayLease(conversationId: string, expectedUntil: number): void {
+  public releaseGatewayLease(conversationId: string, expectedUntil: number, instance?: string): void {
     this.withFileLock(() => {
       const state = this.readState();
       const session = state.sessions[conversationId];
       if (session?.gatewayActiveUntil !== expectedUntil) return;
+      const lease = state.gatewayLeases[conversationId];
+      if (instance !== undefined && (lease?.instance !== instance || lease.until !== expectedUntil)) return;
       session.gatewayActiveUntil = 0;
+      if (lease?.until === expectedUntil) delete state.gatewayLeases[conversationId];
       this.writeState(state);
     });
   }
