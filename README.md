@@ -91,6 +91,7 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 ## Release notes
 
+- [v1.3.0](docs/releases/v1.3.0.md) · Session policy, progress recovery and Bridge updates
 - [v1.2.4](docs/releases/v1.2.4.md) · Windows routing and archive access across forks
 
 ## Build and verify
