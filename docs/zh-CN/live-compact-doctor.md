@@ -31,13 +31,18 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 发送增长、成功未增长时，排查仍在传输、中断或失败的响应。成功增长、缩短未增长时，用 `cli stats --review` 核对是否满足小切条件。词元和缓存用量以模型上报的数据为准。钩子归档与 MCP 回读可独立工作。`appliedToHost: false` 表示折叠仅生成了本地目录。
 
+## 检查目标会话
+
+有明确编号时运行 `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`。编号未知时，请用户在「Live Compact 会话」中选择会话，不得按更新时间推断。`frozen: true` 表示暂停入站归档、本地小切和阶段折叠。回读和原生压缩仍可用。收到成功响应后才能确认 `unfreeze` 已生效。预设影响折叠收益和检索上限。`maxOverflowRetries` 控制明确超窗后的重试，取 0 或 1。模型选择和其他重试由 AGY 管理。
+
 ## 实例没有流量时
 
 Windows 用户在「Live Compact 设置」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
 
 停用、移除或关闭开关会清理登录任务和匹配的端点。已登记的服务仍可能发送透传流量。重新启用同一份安装会恢复原先开启的开关。先前手动关闭或重新安装时默认关闭。
 
-Windows 桌面应用 2.43.1 和命令行 1.6.4 的实测使用已打开开关的桌面环境。当前会话需单独核对。
+v1.3.0 的桌面应用和命令行对照使用进程级端点。登录任务的实测来自 v1.2.4。当前会话需单独核对。
+
 插件缺失时使用 AGY 插件管理界面或 `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`。已停用时使用 `agy plugin enable agy-live-compact`。启用后打开新会话。不能仅凭零流量推断安装故障。
 
 仅在用户明确要求恢复旧版持久路由和启动设置时使用 `cli teardown`。在旧版托管环境之外使用原归档目录，随后完全重启受影响的后台进程和终端。

@@ -1,4 +1,5 @@
 export type CompactMode = "fusion" | "penro" | "classic";
+export type PenroPreset = "latest" | "paper-v1" | "experimental";
 export type FoldConservatism = "auto" | "standard" | "light" | number;
 export type ArchiveKind = "ingress" | "cut" | "fold";
 export type EngineKind = "cloud" | "local";
@@ -6,6 +7,9 @@ export type CutTriggerKind = "mid-turn" | "turn-end" | "stage-fold";
 
 export interface LiveCompactSettings {
   mode: CompactMode;
+  preset: PenroPreset;
+  activeWorkHysteresis: number;
+  frozen: boolean;
   standDown: boolean;
   firstStepPrefix: boolean;
   localCut: boolean;
@@ -29,8 +33,13 @@ export interface LiveCompactSettings {
   turnEndMinGain: number;
   cardUsage: boolean;
   thresholdRatio: number;
+  summaryTriggerRatio?: number;
   headroomTokens: number;
   retainTokens: number;
+  retainRatio?: number;
+  compactionRetries?: number;
+  maxOverflowRetries?: number;
+  forceCurrentModel?: boolean;
   shadowDir: string;
   shadowMaxBytes: number;
   gatewayPort: number;
@@ -45,6 +54,7 @@ export interface LiveCompactSettings {
 }
 
 export interface HookCommonInput {
+  lastUserInput?: string;
   conversationId?: string;
   rootConversationId?: string;
   modelName?: string;
@@ -62,6 +72,7 @@ export interface HookCommonInput {
 }
 
 export interface PostToolUseInput extends HookCommonInput {
+  ptcDispatches?: import("./economics/penro-ingress.js").IngressPtcDispatch[];
   stepIdx?: number;
   toolName?: string;
   toolCall?: {
@@ -88,6 +99,7 @@ export interface StopHookInput extends HookCommonInput {
 
 export interface PostToolUseOutput {
   overwriteResult?: string;
+  injectSteps?: Array<{ systemMessage: { systemMessage: string } }>;
 }
 
 export interface ShadowBlobRecord {
@@ -159,6 +171,9 @@ export interface SpineCutRecord {
 }
 
 export interface CommittedFoldSpanPlan {
+  /** A correction is appended after the matching tool receipt, never substituted in place. */
+  append?: boolean;
+  isDeleted?: boolean;
   receiptCallId?: string;
   target: string;
   compactionId: string;
@@ -172,7 +187,7 @@ export interface CommittedFoldSpanPlan {
   summaryTokens: number;
   summaryTextTokens?: number;
   observation: {
-    kind: "fold" | "append";
+    kind: "fold" | "append" | "delete" | "correction";
     removedTokens: number;
     summaryTokens: number;
     removedSummaryTokens: number;
@@ -195,6 +210,7 @@ export interface PendingStageFoldRecord {
 }
 
 export interface SerializedSurfaceGroupMessage {
+  isDeleted?: boolean;
   isError?: boolean;
   role: "user" | "assistant" | "tool";
   toolCallId?: string;

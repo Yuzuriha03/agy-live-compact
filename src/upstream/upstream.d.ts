@@ -9,6 +9,13 @@ declare module "*/upstream/shadow.js" {
   export function flushDrainStats(dir: string, notes: object[], meta: object): number;
   export function ensureShadowDir(dir: string, options?: {env: NodeJS.ProcessEnv}): string;
   export function shadowMaxBytes(env?: Record<string, string | undefined>): number;
+  export function shadowDirectory(): string;
+  export function sessionDir(root: string, key: string): string;
+  export function directoryIdentity(dir: string): string | undefined;
+  export function ensureShadowDirIdentity(dir: string): string | undefined;
+  export function shadowFileIdentity(file: string, fd: number): boolean;
+  export function tightenCreatedShadow(file: string, fd: number): void;
+  export function recordHybridStats(dir: string, count: string, savedTokens: number): void;
 }
 
 declare module "*/upstream/penro-economics.js" {
@@ -45,6 +52,7 @@ declare module "*/upstream/penro-ingress.js" {
       estimate: (text: string) => number;
       sealed: () => boolean;
       log: (kind: string, details: { ingressSavedTokens: number }) => void;
+      state?: { frozen?: boolean };
     },
     settings: { ingressOffload: boolean; ingressMinTokens: number }
   ): { kind: "accept"; content: Array<{ type: "text"; text: string }> } | undefined;
@@ -54,8 +62,26 @@ declare module "*/upstream/penro-vault.js" {
   export function readArchive(
     session: { text: string },
     args: import("../host/read.js").ReadArguments,
-    estimate: (text: string) => number
+    estimate: (text: string) => number,
+    origin?: unknown
   ): import("../host/read.js").ArchiveReadPage;
+  export function archive(
+    engine: unknown,
+    agent: unknown,
+    target: string,
+    text: string,
+    extra?: Record<string, unknown>
+  ): void;
+  export function archiveBatch(
+    engine: unknown,
+    agent: unknown,
+    items: Array<{ target: string; text: string; extra?: Record<string, unknown> }>,
+    verify?: () => void
+  ): void;
+  export function loadArchive(
+    session: unknown,
+    target: string
+  ): { record: { messages?: unknown[]; catalog?: string }; text: string };
 }
 
 declare module "*/upstream/penro-ids.js" {
@@ -69,7 +95,7 @@ declare module "*/upstream/penro-presets.js" {
   export const lightModel: { preset: string; lambda: number; fidelityContract: boolean };
   export const fidelityContract: string;
   export function resolvePreset(value?: string): "latest" | "paper-v1" | "experimental";
-  export function policySettings(options: Record<string, unknown>): {
+  export function policySettings(options: Record<string, unknown>, defaultLambda?: number): {
     preset: "latest" | "paper-v1" | "experimental";
     lambda: number;
     activeWorkHysteresis: number;
@@ -80,6 +106,42 @@ declare module "*/upstream/penro-presets.js" {
       usableWindow: number;
     }) => number;
   };
+}
+
+declare module "*/upstream/penro-controls.js" {
+  export interface SessionControls {
+    frozen?: boolean;
+    preset?: "latest" | "paper-v1" | "experimental";
+  }
+  export function readControls(
+    key: string,
+    logger: { warn?: (message: string) => void } | undefined,
+    shadowDir: string
+  ): SessionControls;
+  export function changeControls(
+    state: { key: string; shadowDir: string; frozen?: boolean; preset?: string; turnEndPending?: boolean; penro?: unknown; maintenanceAbort?: { abort: () => void } },
+    agent: unknown,
+    action: string,
+    value?: unknown
+  ): void;
+  export function observePrompt(state: Record<string, unknown>, event: Record<string, unknown>): void;
+  export function controlStatus(engine: unknown, agent: unknown, controller: unknown): Record<string, unknown>;
+}
+
+declare module "*/upstream/penro-read-targets.js" {
+  export function normalizeReadPath(path: string): string;
+  export function failedCalls(messages: unknown[]): Set<string>;
+  export function ptcDispatches(session: unknown, callId: string): Array<{ type: string; data: Record<string, unknown> }>;
+  export function collectReadTargets(tool: string, raw: unknown, root: string): string[];
+  export function readTargets(tool: string, raw: unknown, root: string): string[];
+}
+
+declare module "*/upstream/penro-structure-view.js" {
+  export function readable(
+    content: unknown,
+    tokens?: (text: string) => number
+  ): string;
+  export function recoverBody(view: string): string;
 }
 
 declare module "*/upstream/penro-rates.js" {
@@ -114,6 +176,7 @@ declare module "*/upstream/penro-estimators.js" {
     PAYBACK_TAU_MULT: number;
     ERROR_INGRESS_FLOOR_TOKENS: number;
     OFFLOAD_Q_MAX: number;
+    MAX_CARRY_STEPS: number;
     INIT_COMPACT_OUT: number;
     COMPACT_OUT_MIN: number;
     COMPACT_OUT_MAX: number;
@@ -198,6 +261,19 @@ declare module "*/upstream/penro-policy.js" {
   export const SessionEstimators: typeof EstimatorsClass;
   export const DEFAULT_ACTIVE_WORK_HYSTERESIS: number;
   export const fidelityContract: string;
+  export const lightModel: { preset: string; lambda: number; fidelityContract: boolean };
+  export function resolvePreset(value?: string): "latest" | "paper-v1" | "experimental";
+  export function policySettings(options: Record<string, unknown>, defaultLambda?: number): {
+    preset: "latest" | "paper-v1" | "experimental";
+    lambda: number;
+    activeWorkHysteresis: number;
+    rentCost?: (ctx: {
+      pool: string;
+      inputTokens: number;
+      savedTokens: number;
+      usableWindow: number;
+    }) => number;
+  };
 
   export interface ContextInventoryNode {
     id: string;
@@ -551,8 +627,11 @@ declare module "*/upstream/settings.js" {
     headroomTokens: number;
     retainTokens: number;
     compactionRetries: number;
+    maxOverflowRetries: number;
   }>;
   export const HYBRID_DEFAULTS: Readonly<{
+    penroPreset: string;
+    activeWorkHysteresis: number;
     firstStepPrefix: boolean;
     localCut: boolean;
     ingressOffload: boolean;
@@ -564,6 +643,8 @@ declare module "*/upstream/settings.js" {
     config?: Record<string, unknown>,
     env?: Record<string, string | undefined>
   ): {
+    penroPreset: "latest" | "paper-v1" | "experimental";
+    activeWorkHysteresis: number;
     firstStepPrefix: boolean;
     localCut: boolean;
     ingressOffload: boolean;

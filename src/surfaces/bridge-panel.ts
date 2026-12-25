@@ -211,7 +211,7 @@ document.addEventListener("visibilitychange", refresh);
 async function initialize() {
   const result = await request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: { name: "Live Compact", version: "1.2.4" },
+    appInfo: { name: "Live Compact", version: "1.3.0" },
     appCapabilities: {}
   });
   theme(result.hostContext);

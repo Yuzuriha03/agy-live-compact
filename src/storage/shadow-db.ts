@@ -244,6 +244,8 @@ export interface ISpineStore {
   bindSessionAlias(aliasKey: string, canonicalId: string): void;
   resolveCanonicalSessionId(rawId?: string): string;
   hasSession(id: string): boolean;
+  recentSessions(): Array<{ sessionId: string; updatedAt: number }>;
+  sessionIngress(id: string): { offloads: number; savedTokens: number };
   getForkLineage(childId: string): ForkLineage | undefined;
   saveForkLineage(childId: string, lineage: ForkLineage): boolean;
   getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined;
@@ -1915,6 +1917,22 @@ class SqliteSpineStore implements ISpineStore {
     }
   }
 
+  public recentSessions() {
+    const rows = this.db.prepare(`
+      SELECT conversation_id, updated_at FROM session_state
+      WHERE conversation_id != '__doctor__'
+      ORDER BY updated_at DESC, conversation_id LIMIT 100`).all();
+    return rows.map(row => ({ sessionId: String(row.conversation_id), updatedAt: Number(row.updated_at) }));
+  }
+
+  public sessionIngress(id: string) {
+    const rows = this.db.prepare(`
+      SELECT meta_json FROM shadow_blobs
+      WHERE conversation_id = ? AND kind = 'ingress' AND ref_id LIKE 'ingress:%'`).all(id);
+    const savedTokens = rows.reduce((sum, row) => sum + extractSavedTokensFromMeta(String(row.meta_json)), 0);
+    return { offloads: rows.length, savedTokens };
+  }
+
   public getStats(settings: LiveCompactSettings): SpineStatsSummary {
     const byKind: SpineStatsSummary["byKind"] = {
       ingress: { count: 0, bytes: 0, tokens: 0 },
@@ -2775,6 +2793,23 @@ class FileSpineStore implements ISpineStore {
     }
     if (evicted > 0) this.writeState(state);
     return { ok: total <= targetBytes, evictedCount: evicted, remainingBytes: Math.max(0, total) };
+  }
+
+  public recentSessions() {
+    return Object.values(this.readState().sessions)
+      .filter(s => s.conversationId !== "__doctor__")
+      .sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId))
+      .slice(0, 100)
+      .map(s => ({ sessionId: s.conversationId, updatedAt: s.updatedAt }));
+  }
+
+  public sessionIngress(id: string) {
+    const entries = Object.values(this.readState().blobs)
+      .filter(b => b.conversationId === id && b.kind === "ingress" && b.refId.startsWith("ingress:"));
+    return {
+      offloads: entries.length,
+      savedTokens: entries.reduce((sum, b) => sum + extractSavedTokensFromMeta(b.metaJson), 0),
+    };
   }
 
   public getStats(settings: LiveCompactSettings): SpineStatsSummary {

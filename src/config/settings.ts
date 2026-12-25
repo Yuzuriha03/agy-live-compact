@@ -5,8 +5,13 @@ import type { CompactMode, EngineKind, FoldConservatism, LiveCompactSettings } f
 import { startupPort } from "../bridge/startup-state.js";
 import { resolveCooldownMs } from "../upstream/cooldown.js";
 import { resolveEngine } from "../upstream/plan.js";
-import { DEFAULTS, ENGINE_DEFAULTS, engineConfig, hybridSettings, readSettings, routeSettings } from "../upstream/settings.js";
+import { DEFAULTS, ENGINE_DEFAULTS, hybridSettings, readSettings, routeSettings } from "../upstream/settings.js";
 import { ensureShadowDir, shadowMaxBytes } from "../upstream/shadow.js";
+import {
+  logSpineShadowFuseJsonl,
+  type ShadowFuseCode,
+  type ShadowFuseStage,
+} from "../storage/jsonl-logs.js";
 
 export const DEFAULT_CODE_ASSIST = "https://daily-cloudcode-pa.googleapis.com";
 export const DEFAULT_GEMINI = "https://generativelanguage.googleapis.com";
@@ -15,6 +20,73 @@ function nonEmptyString(val: unknown): string | undefined {
   if (typeof val !== "string") return undefined;
   const t = val.trim();
   return t.length > 0 ? t : undefined;
+}
+
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function isObjectLike(val: unknown): val is Record<string, unknown> {
+  return (typeof val === "object" && val !== null) || typeof val === "function";
+}
+
+// Upstream `finite()`: numbers pass through, numeric strings parse, rest is absent.
+function finiteNumber(val: unknown): number | undefined {
+  if (typeof val === "number") return Number.isFinite(val) ? val : undefined;
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed) return undefined;
+    const num = Number(trimmed);
+    return Number.isFinite(num) ? num : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Advanced threshold groups from upstream v1.3.0 (#147): archive & fold,
+ * local-cut limits & cooldown, and official summary & retries. AGY keeps a
+ * flat `settings.json`, so groups are accepted as nested objects
+ * (`{ archive: {...} }`, `{ advanced: { limits: {...} } }`) next to the
+ * legacy flat keys. Flat keys always win; groups only fill absent keys.
+ */
+export const ADVANCED_GROUPS = Object.freeze({
+  archive: ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"] as const,
+  limits: ["chunkMin", "chunkMax", "turnEndMinGain", "keepRoundTokens", "bigGate", "cooldownMs"] as const,
+  summary: ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"] as const,
+});
+export function flattenAdvancedGroups(fileCfg: Record<string, unknown>): Record<string, unknown> {
+  const flat: Record<string, unknown> = { ...fileCfg };
+  flat.penroPreset ??= flat.preset;
+  for (const container of [fileCfg, fileCfg.advanced]) {
+    if (!isRecord(container)) continue;
+    for (const [name, keys] of Object.entries(ADVANCED_GROUPS)) {
+      const group = container[name];
+      if (!isRecord(group)) continue;
+      for (const key of keys) flat[key] ??= group[key];
+      if (name === "archive") flat.penroPreset ??= group.preset;
+    }
+    flat.penroPreset ??= container.penroPreset ?? container.preset;
+    flat.activeWorkHysteresis ??= container.activeWorkHysteresis;
+  }
+  return flat;
+}
+
+// Summary-group validation mirrors the upstream settings UI (#147):
+// thresholdRatio must lie in (0, 1); token counts are non-negative.
+function resolveThresholdRatio(fileVal: unknown, envVal: string | undefined, fallback: number): number {
+  for (const candidate of [fileVal, envVal] as const) {
+    const num = finiteNumber(candidate);
+    if (num !== undefined && num > 0 && num < 1) return num;
+  }
+  return fallback;
+}
+
+function resolveNonNegativeTokens(fileVal: unknown, envVal: string | undefined, fallback: number): number {
+  const fromFile = finiteNumber(fileVal);
+  if (fromFile !== undefined && fromFile >= 0) return Math.floor(fromFile);
+  const fromEnv = finiteNumber(envVal);
+  if (fromEnv !== undefined && fromEnv >= 0) return Math.floor(fromEnv);
+  return fallback;
 }
 
 export function parseBoolEnv(raw: string | undefined): boolean | undefined {
@@ -87,6 +159,46 @@ export function isShadowSecurityTripped(): boolean {
   return shadowSecurityCircuitTripped;
 }
 
+// Upstream v1.3.0 (#144/#145): the first Shadow access failure trips a
+// process-wide fuse and records exactly one sanitized diagnostic
+// (`{ phase: "shadow-fuse", stage, code }`) in `spine-decisions.jsonl`.
+const SHADOW_FUSE_CODES: readonly ShadowFuseCode[] = ["EACCES", "EPERM", "ENOENT", "ETIMEDOUT", "EINVAL", "EIO", "ESHADOWACCESS"];
+const SHADOW_FUSE_STAGES: readonly ShadowFuseStage[] = ["system-root", "whoami", "dir-acl", "file-acl"];
+
+export function shadowFuseDiagnosticForError(error: unknown): { stage: ShadowFuseStage; code: ShadowFuseCode } {
+  let code: ShadowFuseCode = "ESHADOWACCESS";
+  let stage: ShadowFuseStage = "dir-acl";
+  let cursor: unknown = error;
+  for (let depth = 0; depth < 4 && isObjectLike(cursor); depth += 1) {
+    const record = cursor as Record<string, unknown>;
+    const rawCode = record.code;
+    if (typeof rawCode === "string" && rawCode !== "ESHADOWACCESS" &&
+        (SHADOW_FUSE_CODES as readonly string[]).includes(rawCode)) {
+      code = rawCode as ShadowFuseCode;
+      break;
+    }
+    cursor = record.cause;
+  }
+  cursor = error;
+  for (let depth = 0; depth < 4 && isObjectLike(cursor); depth += 1) {
+    const record = cursor as Record<string, unknown>;
+    const rawStage = record.step;
+    if (rawStage === "whoami" || rawStage === "file" || rawStage === "dir") {
+      stage = rawStage === "whoami" ? "whoami" : rawStage === "file" ? "file-acl" : "dir-acl";
+      break;
+    }
+    if (typeof rawStage === "string" && (SHADOW_FUSE_STAGES as readonly string[]).includes(rawStage)) {
+      stage = rawStage as ShadowFuseStage;
+      break;
+    }
+    cursor = record.cause;
+  }
+  let message = "";
+  if (isObjectLike(error)) message = String((error as Record<string, unknown>).message ?? "");
+  if (stage === "dir-acl" && /system root/i.test(message)) stage = "system-root";
+  return { stage, code };
+}
+
 export function ensureSecureSpineDir(dirPath: string): boolean {
   if (shadowSecurityCircuitTripped) return false;
   try {
@@ -96,10 +208,108 @@ export function ensureSecureSpineDir(dirPath: string): boolean {
     delete env.PSModulePath;
     ensureShadowDir(dirPath, { env });
     return true;
-  } catch {
+  } catch (error) {
+    // Set the fuse before touching the log: securing the decisions file
+    // can itself fail. Only the first failure records a diagnostic.
     shadowSecurityCircuitTripped = true;
+    const { stage, code } = shadowFuseDiagnosticForError(error);
+    let logged = false;
+    try {
+      logged = logSpineShadowFuseJsonl(dirPath, { stage, code });
+    } catch {
+      logged = false;
+    }
+    if (!logged) {
+      process.emitWarning(`spine: shadow-fuse (${stage}, ${code}) could not be logged`);
+    }
     return false;
   }
+}
+
+/**
+ * True when a standalone Penro Loop AGY plugin is installed and enabled.
+ *
+ * A plugin counts when its directory under the AGY profile's
+ * `config/plugins` (or an explicit `SPINE_PENRO_LOOP_PLUGIN_DIR`) contains
+ * a `plugin.json` whose `name` is `penro-loop`, mirroring upstream v1.3.0
+ * where an active `penro-loop` fiber forces this engine to stand down.
+ * An explicit `enabled: false` entry in the profile `config.json` disables
+ * it; any other state (missing config, malformed JSON) leaves it enabled,
+ * matching the host's `disabledReader` convention. Results are cached on
+ * the profile config's stamp so repeated loads stay cheap.
+ */
+const penroPluginCache = new Map<string, { stamp: string; active: boolean }>();
+
+export function penroLoopPluginActive(
+  env: NodeJS.ProcessEnv = process.env,
+  explicitDir?: string
+): boolean {
+  const profile = nonEmptyString(env.GEMINI_HOME) || path.join(os.homedir(), ".gemini");
+  const pluginsDir = path.join(profile, "config", "plugins");
+  const configFile = path.join(profile, "config", "config.json");
+  const candidates: string[] = [];
+  if (explicitDir) candidates.push(explicitDir);
+  candidates.push(path.join(pluginsDir, "penro-loop"));
+  if (!candidates.includes(path.join(profile, "penro-loop"))) {
+    candidates.push(path.join(profile, "penro-loop"));
+  }
+  const fileStamp = (file: string): string => {
+    try {
+      const stat = fs.lstatSync(file, { bigint: true });
+      return stat.isFile() ? [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":") : "not-file";
+    } catch {
+      return "absent";
+    }
+  };
+  let stamp = fileStamp(configFile);
+  for (const candidate of candidates) {
+    stamp += "|" + fileStamp(path.join(candidate, "plugin.json"));
+  }
+  const cacheKey = `${profile}\0${explicitDir ?? ""}\0${nonEmptyString(env.SPINE_PENRO_LOOP_PLUGIN_DIR) ?? ""}`;
+  const cached = penroPluginCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) return cached.active;
+
+  let active = false;
+  let penroDir: string | undefined;
+  for (const candidate of candidates) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(candidate, "plugin.json"), "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
+      if (manifest.name === "penro-loop") {
+        penroDir = candidate;
+        break;
+      }
+    } catch {
+      // Missing or malformed manifest: keep scanning other candidates.
+    }
+  }
+  if (penroDir) {
+    active = true;
+    try {
+      const config = JSON.parse(fs.readFileSync(configFile, "utf8")) as Record<string, unknown>;
+      const plugins = isRecord(config.plugins) ? config.plugins : undefined;
+      const entry = plugins && !Array.isArray(plugins) ? plugins[path.basename(penroDir)] : undefined;
+      if (isRecord(entry) && entry.enabled === false) active = false;
+    } catch {
+      // Unreadable profile config cannot disable the plugin.
+    }
+  }
+  penroPluginCache.set(cacheKey, { stamp, active });
+  return active;
+}
+
+export type StandDownSource = "config" | "env" | "penro-loop-plugin" | "none";
+
+export function resolveStandDown(
+  fileVal: unknown,
+  env: NodeJS.ProcessEnv = process.env
+): { standDown: boolean; source: StandDownSource } {
+  if (typeof fileVal === "boolean") return { standDown: fileVal, source: "config" };
+  const fromEnv = parseBoolEnv(env.SPINE_STAND_DOWN);
+  if (fromEnv !== undefined) return { standDown: fromEnv, source: "env" };
+  if (penroLoopPluginActive(env, nonEmptyString(env.SPINE_PENRO_LOOP_PLUGIN_DIR))) {
+    return { standDown: true, source: "penro-loop-plugin" };
+  }
+  return { standDown: false, source: "none" };
 }
 
 export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = false): LiveCompactSettings {
@@ -121,40 +331,79 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     }
   }
 
-  const rawMode = (nonEmptyString(fileCfg.mode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
+  // v1.3.0 (#147): accept nested advanced groups beside legacy flat keys.
+  const cfg = flattenAdvancedGroups(fileCfg);
+
+  const rawMode = (nonEmptyString(cfg.mode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
   const mode: CompactMode =
     rawMode === "penro" || rawMode === "classic" || rawMode === "fusion" ? rawMode : "fusion";
 
-  const standDown =
-    typeof fileCfg.standDown === "boolean"
-      ? fileCfg.standDown
-      : (parseBoolEnv(env.SPINE_STAND_DOWN) ?? false);
+  // Standalone Penro Loop auto-stand-down sits below explicit config/env.
+  const { standDown } = resolveStandDown(cfg.standDown, env);
+
+  // Global freeze default; the per-session override is applied by the host.
+  const frozen =
+    typeof cfg.frozen === "boolean"
+      ? cfg.frozen
+      : (parseBoolEnv(env.SPINE_FROZEN) ?? false);
 
   // Delegate directly to upstream `settings.js` `hybridSettings` & `readSettings`
   const upstreamHybrid = hybridSettings(
     {
-      ...fileCfg,
+      ...cfg,
       foldConservatism:
-        parseFoldConservatism(fileCfg.foldConservatism) ??
+        parseFoldConservatism(cfg.foldConservatism) ??
         parseFoldConservatism(env.SPINE_FOLD_CONSERVATISM) ??
         "auto",
+      penroPreset: cfg.penroPreset ?? cfg.preset,
     },
     env as Record<string, string | undefined>
   );
+  const { penroPreset: preset, activeWorkHysteresis } = upstreamHybrid;
 
-  const explicitFileBigGate = fileCfg.bigGate ?? fileCfg.stopCutCeiling;
-  const engineSettings = engineConfig(fileCfg, env);
+  const explicitFileBigGate = cfg.bigGate ?? cfg.stopCutCeiling;
+  const thresholdRatio = resolveThresholdRatio(
+    cfg.thresholdRatio,
+    env.SPINE_THRESHOLD_RATIO,
+    ENGINE_DEFAULTS.thresholdRatio
+  );
+  const headroomTokens = resolveNonNegativeTokens(
+    cfg.headroomTokens,
+    env.SPINE_HEADROOM_TOKENS,
+    ENGINE_DEFAULTS.headroomTokens
+  );
+  // retainRatio and retainTokens are mutually exclusive upstream: an
+  // explicit retainTokens wins and drops the ratio; a valid ratio without
+  // explicit tokens keeps the default token count (legacy AGY behavior).
+  const retainRatioNum = finiteNumber(cfg.retainRatio);
+  const retainRatio =
+    retainRatioNum !== undefined && retainRatioNum > 0 && retainRatioNum < 1
+      ? retainRatioNum
+      : undefined;
+  const fileRetainTokens = finiteNumber(cfg.retainTokens);
+  const retainTokens =
+    fileRetainTokens !== undefined && fileRetainTokens >= 0
+      ? Math.floor(fileRetainTokens)
+      : retainRatio !== undefined
+        ? ENGINE_DEFAULTS.retainTokens
+        : resolveNonNegativeTokens(undefined, env.SPINE_RETAIN_TOKENS, ENGINE_DEFAULTS.retainTokens);
+  const compactionRetries = resolveNonNegativeTokens(cfg.compactionRetries, undefined, ENGINE_DEFAULTS.compactionRetries);
+  const maxOverflowRetries = resolveNonNegativeTokens(cfg.maxOverflowRetries, undefined, ENGINE_DEFAULTS.maxOverflowRetries);
+  const forceCurrentModel =
+    typeof cfg.forceCurrentModel === "boolean"
+      ? cfg.forceCurrentModel
+      : (parseBoolEnv(env.SPINE_FORCE_CURRENT_MODEL) ?? false);
   const upstreamSpine = readSettings(
     {
-      minTokens: fileCfg.minTokens,
-      keepRounds: fileCfg.keepRounds,
-      keepRoundTokens: fileCfg.keepRoundTokens,
-      pointerTokens: fileCfg.pointerTokens,
-      chunkMin: fileCfg.chunkMin ?? fileCfg.chunkMinTokens,
-      turnEndMinGain: fileCfg.turnEndMinGain,
-      chunkMax: fileCfg.chunkMax ?? fileCfg.chunkMaxTokens,
+      minTokens: cfg.minTokens,
+      keepRounds: cfg.keepRounds,
+      keepRoundTokens: cfg.keepRoundTokens,
+      pointerTokens: cfg.pointerTokens,
+      chunkMin: cfg.chunkMin ?? cfg.chunkMinTokens,
+      turnEndMinGain: cfg.turnEndMinGain,
+      chunkMax: cfg.chunkMax ?? cfg.chunkMaxTokens,
       bigGate: explicitFileBigGate,
-      cooldownMs: fileCfg.cooldownMs,
+      cooldownMs: cfg.cooldownMs,
     },
     env as Record<string, string | undefined>
   );
@@ -166,21 +415,21 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
         ? { localCut: true, ingressOffload: false, stageFold: false }
         : { localCut: true, ingressOffload: true, stageFold: true };
 
-  const hasExplicitLocalCut = typeof fileCfg.localCut === "boolean" || parseBoolEnv(env.SPINE_LOCAL_CUT) !== undefined;
+  const hasExplicitLocalCut = typeof cfg.localCut === "boolean" || parseBoolEnv(env.SPINE_LOCAL_CUT) !== undefined;
   const hasExplicitIngress =
-    typeof fileCfg.ingressOffload === "boolean" || parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) !== undefined;
-  const hasExplicitFold = typeof fileCfg.stageFold === "boolean" || parseBoolEnv(env.SPINE_STAGE_FOLD) !== undefined;
+    typeof cfg.ingressOffload === "boolean" || parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) !== undefined;
+  const hasExplicitFold = typeof cfg.stageFold === "boolean" || parseBoolEnv(env.SPINE_STAGE_FOLD) !== undefined;
 
   const localCut = hasExplicitLocalCut ? upstreamHybrid.localCut : modeDefaults.localCut;
   const ingressOffload = hasExplicitIngress ? upstreamHybrid.ingressOffload : modeDefaults.ingressOffload;
   const stageFold = hasExplicitFold ? upstreamHybrid.stageFold : modeDefaults.stageFold;
 
   const midTurnCut =
-    typeof fileCfg.midTurnCut === "boolean"
-      ? fileCfg.midTurnCut
+    typeof cfg.midTurnCut === "boolean"
+      ? cfg.midTurnCut
       : (parseBoolEnv(env.SPINE_MID_TURN) ?? true);
 
-  const shadowMaxBytes = resolveShadowMaxBytes(fileCfg.shadowMaxBytes, env);
+  const shadowMaxBytes = resolveShadowMaxBytes(cfg.shadowMaxBytes, env);
 
   const chunkMaxTokens = Math.max(1, Math.floor(upstreamSpine.chunkMax));
   const chunkMinTokens = Math.min(Math.max(0, Math.floor(upstreamSpine.chunkMin)), chunkMaxTokens);
@@ -211,50 +460,54 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     }
   }
   const codeAssistUpstream = (
-    nonEmptyString(fileCfg.codeAssistUpstream) ||
+    nonEmptyString(cfg.codeAssistUpstream) ||
     nonEmptyString(env.SPINE_CODE_ASSIST_UPSTREAM) ||
     inheritedUpstream ||
     DEFAULT_CODE_ASSIST
   ).replace(/\/+$/, "");
 
   const geminiApiUpstream = (
-    nonEmptyString(fileCfg.geminiApiUpstream) ||
+    nonEmptyString(cfg.geminiApiUpstream) ||
     nonEmptyString(env.SPINE_UPSTREAM_BASE_URL) ||
     DEFAULT_GEMINI
   ).replace(/\/+$/, "");
 
-  const route = routeSettings({ ...fileCfg, engineMode: fileCfg.engineMode ?? fileCfg.engine }, env);
+  // v1.3.0 (#143): explicit engineMode wins, then SPINE_ENGINE, then the
+  // SPINE_ENGINE_MODE alias. `engineMode: "auto"` disables both env vars.
+  const route = routeSettings({ ...cfg, engineMode: cfg.engineMode ?? cfg.engine }, env);
   const { engine, source } = resolveEngine({
     engineMode: route.engineMode,
     baseURL: codeAssistUpstream,
     provider: codeAssistUpstream.toLowerCase().includes("strata") ? "strata" : "",
     env,
   });
+  const resolvedEngineMode =
+    route.engineMode ?? (source === "env" ? engine : "auto");
 
   const cardUsage =
-    typeof fileCfg.cardUsage === "boolean"
-      ? fileCfg.cardUsage
+    typeof cfg.cardUsage === "boolean"
+      ? cfg.cardUsage
       : (parseBoolEnv(env.SPINE_CARD_USAGE) ?? false);
 
   if (strict) {
     for (const name of ["upstreamProxy", "codeAssistUpstream", "geminiApiUpstream"]) {
-      if (fileCfg[name] !== undefined && !nonEmptyString(fileCfg[name])) throw Error("Invalid setting: " + name);
+      if (cfg[name] !== undefined && !nonEmptyString(cfg[name])) throw Error("Invalid setting: " + name);
     }
-    if (fileCfg.noProxy !== undefined && typeof fileCfg.noProxy !== "string" &&
-        !(Array.isArray(fileCfg.noProxy) && fileCfg.noProxy.every(item => typeof item === "string"))) {
+    if (cfg.noProxy !== undefined && typeof cfg.noProxy !== "string" &&
+        !(Array.isArray(cfg.noProxy) && cfg.noProxy.every(item => typeof item === "string"))) {
       throw Error("Invalid noProxy setting");
     }
   }
-  const upstreamProxy = nonEmptyString(fileCfg.upstreamProxy) ?? nonEmptyString(env.SPINE_UPSTREAM_PROXY) ?? "auto";
-  const noProxy = Array.isArray(fileCfg.noProxy)
-    ? fileCfg.noProxy.filter(item => typeof item === "string").join(",")
-    : nonEmptyString(fileCfg.noProxy) ?? "";
-  const proxyRefreshIntervalMs = typeof fileCfg.proxyRefreshIntervalMs === "number"
-    ? Math.max(250, Math.min(60_000, Math.floor(fileCfg.proxyRefreshIntervalMs))) : 2_000;
+  const upstreamProxy = nonEmptyString(cfg.upstreamProxy) ?? nonEmptyString(env.SPINE_UPSTREAM_PROXY) ?? "auto";
+  const noProxy = Array.isArray(cfg.noProxy)
+    ? cfg.noProxy.filter(item => typeof item === "string").join(",")
+    : nonEmptyString(cfg.noProxy) ?? "";
+  const proxyRefreshIntervalMs = typeof cfg.proxyRefreshIntervalMs === "number"
+    ? Math.max(250, Math.min(60_000, Math.floor(cfg.proxyRefreshIntervalMs))) : 2_000;
 
   const cooldownMs =
-    typeof fileCfg.cooldownMs === "number" && fileCfg.cooldownMs >= 0
-      ? Math.floor(fileCfg.cooldownMs)
+    typeof cfg.cooldownMs === "number" && cfg.cooldownMs >= 0
+      ? Math.floor(cfg.cooldownMs)
       : resolveCooldownMs(env as Record<string, string | undefined>);
 
   const stopCutCeiling =
@@ -268,6 +521,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
   return {
     mode,
     standDown,
+    preset,
+    activeWorkHysteresis,
+    frozen,
     firstStepPrefix: upstreamHybrid.firstStepPrefix,
     localCut,
     ingressOffload,
@@ -277,8 +533,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     foldConservatism: upstreamHybrid.foldConservatism,
     minTokens: Math.max(0, Math.floor(upstreamSpine.minTokens ?? DEFAULTS.minTokens)),
     midTurnMinTokens:
-      (typeof fileCfg.midTurnMinTokens === "number" && fileCfg.midTurnMinTokens >= 4000
-        ? Math.floor(fileCfg.midTurnMinTokens)
+      (typeof cfg.midTurnMinTokens === "number" && cfg.midTurnMinTokens >= 4000
+        ? Math.floor(cfg.midTurnMinTokens)
         : undefined) ??
       parseIntEnv(env.SPINE_MID_TURN_MIN_TOKENS, 4000) ??
       48_000,
@@ -290,19 +546,26 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     stopCutCeiling,
     cooldownMs,
     engine,
-    engineMode: route.engineMode ?? (source === "env" ? engine : "auto"),
+    engineMode: resolvedEngineMode,
     appendOnlyReasoningGuard: route.appendOnlyReasoningGuard,
     turnEndMinGain: upstreamSpine.turnEndMinGain,
     cardUsage,
-    thresholdRatio: engineSettings.thresholdRatio,
-    headroomTokens: engineSettings.headroomTokens,
-    retainTokens: engineSettings.retainTokens ?? ENGINE_DEFAULTS.retainTokens,
+    thresholdRatio,
+    summaryTriggerRatio: resolveThresholdRatio(cfg.thresholdRatio, env.SPINE_THRESHOLD_RATIO, 0.82),
+    headroomTokens,
+    retainTokens,
+    ...(retainRatio !== undefined && finiteNumber(cfg.retainTokens) === undefined
+      ? { retainRatio }
+      : {}),
+    compactionRetries,
+    maxOverflowRetries,
+    forceCurrentModel,
     shadowDir,
     shadowMaxBytes,
     gatewayPort: (env.SPINE_SCOPED_BRIDGE ? parseIntEnv(env.SPINE_GATEWAY_PORT, 1) : undefined) ??
       startupPort(shadowDir) ??
-      (typeof fileCfg.gatewayPort === "number" && fileCfg.gatewayPort >= 1024
-        ? Math.floor(fileCfg.gatewayPort)
+      (typeof cfg.gatewayPort === "number" && cfg.gatewayPort >= 1024
+        ? Math.floor(cfg.gatewayPort)
         : undefined) ??
       parseIntEnv(env.SPINE_GATEWAY_PORT, 1024) ??
       installedPort ??
@@ -313,10 +576,10 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     upstreamProxy,
     noProxy,
     proxyRefreshIntervalMs,
-    activeModel: nonEmptyString(fileCfg.activeModel) || nonEmptyString(env.SPINE_MODEL) || "gemini-2.5-pro",
+    activeModel: nonEmptyString(cfg.activeModel) || nonEmptyString(env.SPINE_MODEL) || "gemini-2.5-pro",
     contextWindow:
-      (typeof fileCfg.contextWindow === "number" && fileCfg.contextWindow >= 1000
-        ? Math.floor(fileCfg.contextWindow)
+      (typeof cfg.contextWindow === "number" && cfg.contextWindow >= 1000
+        ? Math.floor(cfg.contextWindow)
         : undefined) ??
       parseIntEnv(env.SPINE_CONTEXT_WINDOW, 1000) ??
       0,

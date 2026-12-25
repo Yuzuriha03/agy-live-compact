@@ -20,9 +20,13 @@ import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-b
 import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
 import { runBridgeWorker } from "./bridge/host.js";
 import { runLoginBridge } from "./bridge/startup.js";
+import { applySessionControl, effectiveSessionSettings, sessionStatus } from "./host/session-controls.js";
 
 export {
   ENGINE_VERSION,
+  applySessionControl,
+  effectiveSessionSettings,
+  sessionStatus,
   createSqliteSpineStoreWithDriver,
   applyGeminiLocalCuts,
   evaluateIngressOffload,
@@ -56,6 +60,7 @@ export async function main(): Promise<void> {
         `  agy-live-compact launch <cli|app|ide> [-- arguments]    Start Antigravity with a session-owned Bridge`,
         `  agy-live-compact cli teardown                           Restore routes from a legacy installation`,
         `  agy-live-compact cli stats [--json]                     Show cumulative ingress archival, local cut and stage folding statistics`,
+        `  agy-live-compact cli session <id> [status|freeze|unfreeze|preset <name>] [--json]`,
         `  agy-live-compact cli stats --review [--json]            Review recent cut batches and suffix rewrites`,
         `  agy-live-compact cli economics [--prices=i,r,w,o] [--calls=N] [--json]`,
         `  agy-live-compact cli mode [fusion|penro|classic]        View or switch compaction mode`,
@@ -101,7 +106,7 @@ export async function main(): Promise<void> {
     return;
   }
 
-  if (["cli", "setup", "teardown", "bridge", "stats", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
+  if (["cli", "setup", "teardown", "bridge", "stats", "session", "economics", "doctor", "mode", "search", "gc"].includes(cmd)) {
     const cliArgs = cmd === "cli" ? args.slice(1) : args;
     if (cliArgs[0] === "bridge" && cliArgs[1] === "run") {
       process.exitCode = await runScopedBridge(cliArgs.slice(2));

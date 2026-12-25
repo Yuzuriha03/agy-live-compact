@@ -1,4 +1,4 @@
-// Derived from Penro Loop v1.1.0 (Apache-2.0) & dsh-live-compact v1.2.4 penro-fold.js + penro-vault.js (MIT).
+// Derived from Penro Loop v1.2.0 (Apache-2.0) and dsh-live-compact v1.3.0 (MIT).
 import { MAX_FOLD_CHANGES } from "../upstream/penro-fold.js";
 import { estimateTokens } from "../cutter/token-estimator.js";
 import { pairToolResponses } from "../cutter/gemini-surface-session.js";
@@ -59,11 +59,26 @@ export function isCheckpointMessage(msg: GeminiContent): {
   foldId?: string;
   compactionId?: string;
   hasBackup?: boolean;
+  isDeleted?: boolean;
 } {
   const raw = (msg.parts ?? [])
     .filter((p) => typeof p.text === "string")
     .map((p) => String(p.text))
     .join("\n");
+  // Deletion tombstone: minimal body on wire (no local cut card header), still a fold
+  // summary checkpoint whose removed evidence lives in the companion archive.
+  const deletedHit = msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse(msg)
+    ? /^<live_compact_deleted\/>\s*\[shadow:fold:([a-f0-9-]{36}|[A-Za-z0-9_@.-]+)\]$/.exec(raw.trim())
+    : null;
+  if (deletedHit) {
+    return {
+      isCheckpoint: true,
+      foldId: deletedHit[1],
+      compactionId: deletedHit[1],
+      hasBackup: true,
+      isDeleted: true,
+    };
+  }
   if (msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse(msg) &&
       /^<CONTEXT_SUMMARY>[\s\S]+<\/CONTEXT_SUMMARY>$/.test(raw.trim())) {
     return { isCheckpoint: true, native: true };
@@ -99,6 +114,7 @@ function serializeGeminiMessage(msg: GeminiContent): SerializedSurfaceGroupMessa
         foldId: cp.foldId,
         compactionId: cp.compactionId,
         hasBackup: cp.hasBackup,
+        ...(cp.isDeleted ? { isDeleted: true } : {}),
       },
     ];
   }

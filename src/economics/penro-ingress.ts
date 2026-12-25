@@ -4,11 +4,14 @@ import type { IngressEngine } from "../host/ingress-vault.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { LiveCompactSettings, SessionRuntimeState } from "../types.js";
 import { offload } from "../upstream/penro-ingress.js";
+import { ptcDispatches, readTargets } from "../upstream/penro-read-targets.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "./penro-estimators.js";
+import { withShadowDirectory } from "../host/ingress-vault.js";
 
 export const AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
 
 const aliases: Record<string, string> = {
+  [AGY_CONTEXT_TOOL_NAME]: "live_compact_context",
   view_file: "read_file",
   view_content_chunk: "read_file",
   execute_bash: "bash",
@@ -38,7 +41,7 @@ function sameToolName(a: string, b: string): boolean {
 }
 
 export function isRecallTool(name: string, args: Record<string, unknown> = {}): boolean {
-  const ownName = /^(?:live_compact_context|mcp_(?:agy[-_])?live[-_]compact[-_](?:spine[-_])?(?:context|read|find|fold|replace))$/i;
+  const ownName = /^(?:live_compact_context|penro_context|mcp_(?:agy[-_])?live[-_]compact[-_](?:spine[-_])?(?:context|read|find|fold|replace))$/i;
   if (ownName.test(name)) return true;
   if (name !== "call_mcp_tool" && name !== "CallMcpTool") return false;
   const target = args.toolName ?? args.tool_name ?? args.ToolName ?? args.name;
@@ -195,6 +198,47 @@ export interface IngressInput {
   sessionState: SessionRuntimeState;
   runtime?: PenroRuntimeController;
   model?: string;
+  // Transport/host-supplied PTC dispatches for a run_code outer call. Never
+  // read these from model-authored tool arguments.
+  ptcDispatches?: readonly IngressPtcDispatch[];
+  session?: { id?: string; seq?: number; snapshotEvents?: () => unknown[]; eventAt?: (seq: number) => unknown };
+}
+
+export interface IngressPtcDispatch {
+  type?: string;
+  name?: string;
+  arguments?: Record<string, unknown>;
+  args?: Record<string, unknown>;
+  isError?: boolean;
+  rootCallId?: string;
+  subCallId?: string;
+  callId?: string;
+  data?: Record<string, unknown>;
+}
+
+const ptcReads = new Set(["read", "read_file", "view", "fs_read"]);
+
+function toDispatchEvents(callId: string, records: readonly IngressPtcDispatch[] | undefined) {
+  if (!records?.length) return [];
+  return records.map(record => {
+    const data: Record<string, unknown> = { ...(record.data ?? {}) };
+    const rawName = data.name ?? record.name ?? "";
+    data.name = typeof rawName === "string" ? normalizeToolName(rawName) : rawName;
+    data.arguments = data.arguments ?? record.arguments ?? record.args ?? {};
+    if (data.subCallId === undefined && record.subCallId !== undefined) data.subCallId = record.subCallId;
+    if (data.isError === undefined && record.isError !== undefined) data.isError = record.isError;
+    // Match upstream ptcDispatches' `data.rootCallId ?? data.callId` rule:
+    // prefer an explicit rootCallId, else preserve an explicit legacy callId.
+    if (data.rootCallId === undefined) {
+      if (record.rootCallId !== undefined) data.rootCallId = record.rootCallId;
+      else if (record.callId !== undefined) data.callId = record.callId;
+      else data.rootCallId = callId;
+    }
+    return {
+      type: record.type === "tool/ptc-dispatch-start" ? "tool/ptc-dispatch-start" : "tool/ptc-dispatch",
+      data,
+    };
+  });
 }
 
 export function evaluateIngressOffload(input: IngressInput): IngressDecision {
@@ -211,16 +255,38 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
     reason: "ingress-disabled",
   };
   if (settings.standDown || !settings.ingressOffload || !rawText) return result;
+  if (settings.frozen) {
+    result.reason = "frozen";
+    return result;
+  }
 
   const name = normalizeToolName(toolName);
   const runtime = input.runtime ?? hydratePenroRuntime(
     settings, input.model, settings.contextWindow, undefined, sessionState.penroStateJson
   );
+  const command = toolArgs.command ?? toolArgs.CommandLine ?? toolArgs.cmd;
   const args = {
     ...toolArgs,
     path: toolArgs.path ?? toolArgs.Path ?? toolArgs.AbsolutePath ?? toolArgs.TargetFile,
     directory: toolArgs.directory ?? toolArgs.DirectoryPath ?? toolArgs.SearchDirectory ?? toolArgs.Cwd,
+    ...(command !== undefined ? { command } : {}),
   };
+  // The shell operand parser correctly ignores commands like "dir". AGY
+  // also supplies Cwd separately, which can itself be the archive root.
+  if (typeof args.directory === "string" &&
+      readTargets("read", { path: args.directory }, settings.shadowDir).length) {
+    result.reason = "excluded-tool-or-vault";
+    return result;
+  }
+  const dispatchEvents = toDispatchEvents(callId, input.ptcDispatches);
+  const session = input.session
+    ? { id: sessionState.conversationId, ...input.session }
+    : dispatchEvents.length
+      ? { id: sessionState.conversationId, snapshotEvents: () => dispatchEvents }
+      : { id: sessionState.conversationId };
+  const outerDispatches = name === "run_code" ? ptcDispatches(session, callId) : [];
+  const readLike = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name) ||
+    (outerDispatches.length > 0 && outerDispatches.every(event => ptcReads.has(String(event.data.name))));
   const engine: IngressEngine = {
     thresholdTokens: 0,
     stage(target, text, lengths, extra) {
@@ -231,19 +297,20 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
       if (fromStage !== undefined) result.resultFrom = fromStage;
     },
   };
-  const response = offload(
+  const response = withShadowDirectory(settings.shadowDir, () => offload(
     engine,
-    { name, callId, arguments: args, agent: { session: { id: sessionState.conversationId } } },
+    { name, callId, arguments: args, agent: { session: session as { id: string } } },
     { content: [{ type: "text", text: rawText }], isError: explicitIsError, ...(input.resultValue ? { value: input.resultValue } : {}) },
     {
       ...runtime,
+      state: { ...(runtime.state ?? {}), frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen) },
       latest: runtime.latest || sessionState.totalTokensEst,
       estimate: estimateTokens,
       sealed: () => isRecallTool(toolName, toolArgs),
       log(_kind, details) { result.savedTokens = details.ingressSavedTokens; },
     },
     settings
-  );
+  ));
   result.thresholdTokens = engine.thresholdTokens;
   if (!response || !result.lengths) {
     if (!engine.thresholdTokens) result.reason = "excluded-tool-or-vault";
@@ -257,8 +324,7 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
   result.previewCard = response.content[0]!.text;
   result.previewTokens = estimateTokens(result.previewCard);
   result.updatedPenroJson = serializePenroRuntime(runtime);
-  const read = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name);
-  result.reason = rawText.length > 200_000 ? "large-hard-cap" : read ? "read-hard-cap" : "penro-ev-positive";
+  result.reason = rawText.length > 200_000 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
   return result;
 }
 

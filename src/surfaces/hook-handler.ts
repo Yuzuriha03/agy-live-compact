@@ -6,6 +6,7 @@ import { commitIngress, evaluateIngressOffload, isRecallTool } from "../economic
 import { evaluateHookFoldNotice, resolvePostToolResult } from "../host/hook-fold.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { observeForkLineage } from "../host/fork-lineage.js";
+import { applySessionControl, controlCommand, effectiveSessionSettings } from "../host/session-controls.js";
 import { logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
 import { openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
 import type {
@@ -52,6 +53,7 @@ function onToolResult(
     callId,
     toolName,
     toolArgs: input.toolCall?.args,
+    ptcDispatches: Array.isArray(input.ptcDispatches) ? input.ptcDispatches : undefined,
     rawText,
     explicitIsError: resolved.isError,
     ...(resolved.resultValue ? { resultValue: resolved.resultValue } : {}),
@@ -125,11 +127,28 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     }
 
     let output: PostToolUseOutput = {};
-    if (event === "post-tool-use") {
+    const active = effectiveSessionSettings(settings, conversationId);
+    if (event === "post-tool-use" && !active.frozen) {
       if (!bridgeActive) sess.stepCountEst = Math.max(sess.stepCountEst, (input.stepIdx ?? 0) + 1);
-      output = onToolResult(input, sess, settings, store);
+      output = onToolResult(input, sess, active, store);
     }
     store.upsertSessionState(sess);
+    // Only the host's current user input can issue a session command. Do not
+    // scan transcripts, tool results or assistant text for control messages.
+    if (event === "pre-invocation" && typeof input.lastUserInput === "string") {
+      const match = /^\/(?:agy-live-compact:)?live-compact(?:[ \t]+([^\r\n]+))?$/.exec(input.lastUserInput.trim());
+      if (match) {
+        let text: string;
+        try {
+          const { action, preset } = controlCommand(match[1] ?? "");
+          const status = await applySessionControl(store, settings, conversationId, action, preset);
+          text = "Live Compact " + JSON.stringify(status);
+        } catch {
+          text = "Live Compact command failed. Use status, freeze, unfreeze or preset latest|paper-v1|experimental.";
+        }
+        return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
+      }
+    }
     if (event === "stop") {
       const ev = store.evictToBudget(settings.shadowMaxBytes);
       logSpineMaintenanceJsonl(settings.shadowDir, {

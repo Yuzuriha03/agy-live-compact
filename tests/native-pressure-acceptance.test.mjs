@@ -261,7 +261,7 @@ test("the upstream engine triggers native compaction under context pressure", { 
   }
 
   const manifest = JSON.parse(readFileSync(join(refDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.2.4", "reference checkout must be the pinned dsh-live-compact 1.2.4 tree");
+  assert.equal(manifest.version, "1.3.0", "reference checkout must be the pinned dsh-live-compact 1.3.0 tree");
   const source = JSON.parse(readFileSync(new URL("../src/upstream/source.json", import.meta.url), "utf8"));
   assert.equal(gitBlobSha1(join(refDir, "index.js")), source.files["index.js"], "reference index.js must match the vendored upstream blob");
 

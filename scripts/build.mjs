@@ -69,6 +69,21 @@ const host = {
       const source = replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq).split", "session.text.split");
       return { contents: source, resolveDir: upstream };
     });
+    // The plugin can serve more than one AGY profile in the same process.
+    // Bind control files to the caller's store rather than the DSH home.
+    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-controls\.js$/ }, () => {
+      let source = sources.get("penro-controls.js");
+      source = replaceOnce(source, "function location(key) {\n  const root = shadowDirectory();",
+        "function location(key, root) {");
+      source = replaceOnce(source, "readControls(key, logger) {\n  const { root, dir, file } = location(key);",
+        "readControls(key, logger, shadowDir) {\n  const { root, dir, file } = location(key, shadowDir);");
+      source = replaceOnce(source, 'if (error.code === "ENOENT") return { frozen: false };',
+        'if (error.code === "ENOENT") return {};');
+      source = replaceOnce(source, "function saveControls(key, value) {\n  const { root, dir, file } = location(key);",
+        "function saveControls(key, value, shadowDir) {\n  const { root, dir, file } = location(key, shadowDir);");
+      source = replaceOnce(source, "saveControls(state.key, next);", "saveControls(state.key, next, state.shadowDir);");
+      return { contents: source, resolveDir: upstream };
+    });
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {
       let source = sources.get("penro-economics.js");
       source = replaceOnce(source, "pending.root !== shadowDirectory()", "pending.root !== session.shadowDir");

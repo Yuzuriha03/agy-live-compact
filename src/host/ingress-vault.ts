@@ -10,7 +10,24 @@ export interface IngressEngine {
   stage: (target: string, text: string, lengths: number[], extra?: IngressStageExtra) => void;
 }
 
-export const shadowDirectory = resolveSpineHome;
+// Upstream offload checks Shadow directories through shadowDirectory() from
+// ./shadow.js (bound to this module by the build). Scope it to the caller's
+// settings.shadowDir so Shadow directory exclusion never depends on process-wide env.
+let scopedShadowDir: string | undefined;
+
+export function shadowDirectory(): string {
+  return scopedShadowDir ?? resolveSpineHome();
+}
+
+export function withShadowDirectory<T>(dir: string | undefined, fn: () => T): T {
+  const previous = scopedShadowDir;
+  scopedShadowDir = dir && dir.trim() ? dir : undefined;
+  try {
+    return fn();
+  } finally {
+    scopedShadowDir = previous;
+  }
+}
 
 // DSH calls archive synchronously before registering a reread. Each invocation
 // stages its own original. Only publish the preview after the host store commits.
