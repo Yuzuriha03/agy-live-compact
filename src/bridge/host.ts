@@ -12,6 +12,8 @@ import type { LiveCompactSettings } from "../types.js";
 import { BRIDGE_DRAIN_MS, listenerRecord, processExists, removeListenerRecord } from "./lifecycle.js";
 
 interface HostedOptions {
+  owner?: "startup";
+  watchInstallation?: boolean;
   port?: number;
   codeAssistUpstream?: string;
   geminiApiUpstream?: string;
@@ -91,13 +93,13 @@ export function isPluginDisabled(): boolean {
   return pluginFiles()?.readPlugin()?.() ?? false;
 }
 
-export function watchPluginRemoval(stop: AbortController) {
+export function watchPluginRemoval(stop: AbortController, onDisabled?: () => void) {
   if (stop.signal.aborted) return;
   const files = pluginFiles();
   if (!files) return;
   const { entry, manifest, knownRoot, readPlugin } = files;
   let disabled = readPlugin();
-  if (disabled?.()) {
+  if (!onDisabled && disabled?.()) {
     // The launcher installs its abort listener immediately after this call.
     queueMicrotask(() => stop.abort());
     return;
@@ -112,13 +114,13 @@ export function watchPluginRemoval(stop: AbortController) {
       if (performance.now() - started >= 2000) clearInterval(timer);
       return;
     }
-    if (disabled?.()) {
-      stop.abort();
-      return;
-    }
     // Before discovery, only loss of the verified entry proves removal.
     if (existsSync(entry) && (!disabled || existsSync(manifest))) {
       missingSince = undefined;
+      if (disabled?.()) {
+        if (onDisabled) onDisabled();
+        else stop.abort();
+      }
       return;
     }
     // An upgrade can briefly remove either file while replacing the bundle.
@@ -178,6 +180,7 @@ export async function runBridgeWorker(): Promise<void> {
   const channel = parentPort;
   if (!channel) throw Error("Bridge worker requires its host");
   const { options } = workerData as { options: HostedOptions & Endpoint };
+  const { owner, ...bridgeOptions } = options;
   const stop = new AbortController();
   const { signal } = stop;
   channel.once("message", () => stop.abort());
@@ -185,8 +188,8 @@ export async function runBridgeWorker(): Promise<void> {
   const pulse = setInterval(() => channel.postMessage("heartbeat"), 1000);
   try {
     const server = await startSpineBridge({
-      ...options,
-      hosted: true,
+      ...bridgeOptions,
+      hosted: owner ?? true,
       onLease: (key, until) => channel.postMessage({ key, until }),
     });
     try {
@@ -312,7 +315,7 @@ async function watchWorker(
 export function startHostedBridge(settings: LiveCompactSettings, options: HostedOptions = {}) {
   const stop = new AbortController();
   const { signal } = stop;
-  const { onListening, onUnavailable, ...serverOptions } = options;
+  const { onListening, onUnavailable, watchInstallation, ...serverOptions } = options;
   const binding = {
     ...serverOptions,
     scoped: options.scoped ?? false,
@@ -342,7 +345,7 @@ export function startHostedBridge(settings: LiveCompactSettings, options: Hosted
   async function supervise() {
     let backoff = 150;
     while (!signal.aborted) {
-      if (!binding.scoped && binding.port !== 0) {
+      if (!binding.socketPath && !binding.scoped && binding.port !== 0) {
         await waitForOwnerRelease(settings.shadowDir, binding.port, signal);
         if (signal.aborted) return;
       }
@@ -353,18 +356,18 @@ export function startHostedBridge(settings: LiveCompactSettings, options: Hosted
         // Construction or recovery failures must leave MCP available.
       }
       if (signal.aborted) return;
-      if (binding.scoped && !bound) {
+      if ((binding.scoped || binding.socketPath) && !bound) {
         stop.abort(Error("Scoped Bridge failed to start"));
         return;
       }
-      // Only the scoped launcher's children retain a stable instance ID.
-      if (!binding.scoped) binding.instance = randomUUID();
+      // An owner retaining the public socket keeps its identity across worker restarts.
+      if (!binding.scoped && !binding.socketPath) binding.instance = randomUUID();
       if (Date.now() - started > 10_000) backoff = 150;
       await delay(backoff, undefined, { signal }).catch(() => {});
       backoff = Math.min(3000, backoff * 2);
     }
   }
-  if (!binding.scoped) watchPluginRemoval(stop);
+  if (!binding.scoped && watchInstallation !== false) watchPluginRemoval(stop);
   const finished = Promise.resolve().then(supervise);
   return {
     ready: ready.promise,

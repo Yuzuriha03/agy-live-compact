@@ -26,13 +26,11 @@ To install a specific version, check out its tag and run `agy plugin install .` 
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
 
-In this revision the MCP server manages the listener. A normal launch can leave the client on its original model route. During the normal-launch tests a healthy listener received zero generation requests. For a routed comparison, fully exit the client and start a fresh process from the installed plugin directory.
+**Bridge is off by default.** For a global installation on Windows, open **Live Compact settings** in the AGY App sidebar, turn on **Bridge**, then fully quit AGY and reopen it. Exit the background instance as well.
 
-```sh
-node --no-warnings ./dist/agy-live-compact.mjs launch cli
-```
+Enabling Bridge registers a sign-in task for the current Windows user. Once the listener is ready, the plugin sets the user's `CLOUD_CODE_URL` to a loopback address. Other processes that read this variable also inherit it. An existing user or machine endpoint takes precedence.
 
-Substitute `app` or `ide` for `cli`. Pass client arguments after `--`. The temporary address applies to the new process and its descendants. See the [launch comparisons](docs/BEHAVIOR-ACCEPTANCE.md) for the scope of each result.
+Use **Plugins → Installed** to disable, enable or remove the plugin. When disabled, the plugin remembers your choice and removes its Windows routing settings. Re-enabling restores that choice. A fresh installation starts with Bridge off.
 
 To check one conversation, run `/live-compact-doctor` before and after a turn. Compare the same listener instance and worker. An increase in `successfulGenerations` shows a completed response. An increase in `shortenedGenerations` shows that a successful request carried fewer JSON bytes. Token estimates and cache hit rates use separate measurements.
 
@@ -68,6 +66,11 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 - [Request diagnostics](skills/live-compact-doctor/SKILL.md) · [Statistics](skills/live-compact-stats/SKILL.md) · [Compression modes](skills/live-compact-mode/SKILL.md)
 - [MCP recall and stage folding](rules/live-compact-protocol.md)
+
+## Release notes
+
+- [v1.2.4](docs/releases/v1.2.4.md) · Windows routing and archive access across forks
+
 ## Build and verify
 
 ```sh

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CompactMode, EngineKind, FoldConservatism, LiveCompactSettings } from "../types.js";
+import { startupPort } from "../bridge/startup-state.js";
 import { resolveCooldownMs } from "../upstream/cooldown.js";
 import { resolveEngine } from "../upstream/plan.js";
 import { DEFAULTS, ENGINE_DEFAULTS, engineConfig, hybridSettings, readSettings, routeSettings } from "../upstream/settings.js";
@@ -299,6 +300,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     shadowDir,
     shadowMaxBytes,
     gatewayPort: (env.SPINE_SCOPED_BRIDGE ? parseIntEnv(env.SPINE_GATEWAY_PORT, 1) : undefined) ??
+      startupPort(shadowDir) ??
       (typeof fileCfg.gatewayPort === "number" && fileCfg.gatewayPort >= 1024
         ? Math.floor(fileCfg.gatewayPort)
         : undefined) ??

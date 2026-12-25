@@ -87,9 +87,9 @@ async function fixture(t, opts = {}) {
       replies.set(json.id, json);
     });
     let seq = 0;
-    const rpc = method => {
+    const rpc = (method, params = {}) => {
       const id = ++seq;
-      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params: {} }) + "\n");
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
       return until(() => replies.get(id), "missing response to " + method);
     };
     const client = {
@@ -108,6 +108,202 @@ async function fixture(t, opts = {}) {
   }
   return { plugin, shadow, bundle, manifest, pid, env, url, start, health };
 }
+
+// Replace only the OS adapter in an isolated copy. No test can register a
+// real login task or touch a real user's environment, even on Windows.
+async function loginFixture(t) {
+  const f = await fixture(t, { directory: "agy-live-compact" });
+  f.env.GEMINI_HOME = path.dirname(f.shadow);
+  const task = path.join(f.shadow, "test-task");
+  const route = path.join(f.shadow, "test-route");
+  const source = fs.readFileSync(f.bundle, "utf8");
+  const start = source.indexOf("async function windowsLogin(");
+  const end = source.indexOf("// src/bridge/startup.ts", start);
+  assert.ok(start >= 0 && end > start);
+  const mock = `
+    import testFs from "node:fs";
+    import { spawn as testSpawn } from "node:child_process";
+    async function windowsLogin(action, spec) {
+      const task = ${JSON.stringify(task)};
+      const route = ${JSON.stringify(route)};
+      const local = "http://127.0.0.1:" + spec.port;
+      const read = file => testFs.existsSync(file) && testFs.readFileSync(file, "utf8");
+      if (action === "install" || action === "resume") {
+        if (read(route) || read(task)) return "conflict";
+        testFs.writeFileSync(task, spec.id);
+        if (action === "resume") return "owned";
+        testSpawn(spec.node, ["--no-warnings", spec.bundle, "bridge-login", spec.id, spec.dir],
+          { cwd: spec.dir, stdio: "ignore", windowsHide: true, detached: true }).unref();
+      } else if (action === "publish") {
+        const info = JSON.parse(read(${JSON.stringify(f.pid)}));
+        if (info.instance !== spec.id || info.port !== spec.port) throw Error("early publish");
+        testFs.writeFileSync(route, local);
+        if (process.env.TEST_FAIL_PUBLISH) throw Error("publication interrupted");
+      } else if (action === "remove") {
+        if (read(route) === local) testFs.unlinkSync(route);
+        if (read(task) === spec.id) testFs.unlinkSync(task);
+        return "absent";
+      }
+      return read(task) !== spec.id ? "absent" : read(route) === local ? "published" : "owned";
+    }
+  `;
+  const app = (source.slice(0, start) + mock + source.slice(end))
+    .replace('process.platform !== "win32" || clientScope()', "clientScope()")
+    .replace('process.platform !== "win32" || !dir ||', "!dir ||");
+  assert.ok(!app.includes("AGY_LOGIN_ACTION: action"));
+  fs.writeFileSync(f.bundle, app);
+  return { ...f, task, route };
+}
+
+async function openSettings(client) {
+  const { rpc } = client;
+  const capabilities = { extensions: {
+    "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+    "com.google.antigravity/ui": { entrypoints: ["global"] },
+  } };
+  await rpc("initialize", { capabilities });
+  const tools = (await rpc("tools/list")).result.tools;
+  const open = tools.find(tool => tool.name === "bridge_settings");
+  assert.deepEqual(open._meta["com.google.antigravity/ui"].entrypoints.map(entry => entry.type), ["global"]);
+  const toggle = tools.find(tool => tool.name === "bridge_switch");
+  assert.deepEqual(toggle._meta.ui.visibility, ["app"]);
+  const content = await rpc("resources/read", { uri: open._meta.ui.resourceUri });
+  const html = content.result.contents[0].text;
+  assert.equal(html.match(/<button\b/g).length, 1);
+  assert.match(html, /role="switch"/);
+  const viewId = html.match(/const viewId = "([^"]+)";/)[1];
+  const call = (args = {}, meta) => rpc("tools/call", {
+    name: toggle.name, arguments: { viewId, ...args }, _meta: meta,
+  });
+  return { call, read: async () => (await call()).result.structuredContent };
+}
+
+test("Bridge settings require an App view and one explicit switch, with stale writes rejected", async t => {
+  const f = await loginFixture(t);
+  const client = await f.start();
+  assert.deepEqual((await client.rpc("tools/list")).result.tools.map(tool => tool.name), ["context"]);
+  assert.equal((await client.rpc("tools/call", { name: "bridge_switch" })).error.code, -32601);
+  const { call, read } = await openSettings(client);
+  const before = await read();
+  assert.equal(before.enabled, false);
+  const turnOn = { enabled: true, revision: before.revision };
+  assert.equal((await call(turnOn, { conversationId: "not-a-view" })).error.code, -32601);
+  assert.equal((await call({ ...turnOn, viewId: "unrelated" })).result.isError, true);
+  assert.equal(fs.existsSync(f.task) || fs.existsSync(f.pid), false);
+  const enabled = (await call(turnOn)).result.structuredContent;
+  assert.equal(enabled.enabled, true, enabled.message);
+  assert.equal((await call({ enabled: false, revision: before.revision })).result.structuredContent.enabled, true);
+  const endpoint = fs.readFileSync(f.route, "utf8");
+  const info = await (await fetch(endpoint + "/healthz")).json();
+  assert.equal(info.owner, "startup");
+  assert.equal(info.instance, enabled.revision);
+  fs.writeFileSync(f.route, "independent-endpoint");
+  const off = (await call({ enabled: false, revision: enabled.revision })).result.structuredContent;
+  assert.equal(off.enabled, false);
+  assert.equal(fs.readFileSync(f.route, "utf8"), "independent-endpoint");
+  await until(() => !fs.existsSync(f.task) && !fs.existsSync(f.pid), "switch left a listener");
+  assert.equal((await call({ enabled: true, revision: off.revision })).result.structuredContent.enabled, false);
+  assert.equal(fs.readFileSync(f.route, "utf8"), "independent-endpoint");
+  await client.close();
+});
+
+test("a failed publish rolls back and removing the plugin without MCP retires the login owner", async t => {
+  const f = await loginFixture(t);
+  const first = await f.start({ TEST_FAIL_PUBLISH: "yes" });
+  const view = await openSettings(first);
+  const attempt = await view.call({ enabled: true, revision: (await view.read()).revision });
+  assert.equal(attempt.result.structuredContent.enabled, false);
+  assert.equal(fs.existsSync(f.task) || fs.existsSync(f.route), false);
+  await until(() => !fs.existsSync(f.pid), "failed publish left a listener");
+  await first.close();
+  const second = await f.start();
+  const { read, call } = await openSettings(second);
+  const enabled = (await call({ enabled: true, revision: (await read()).revision })).result.structuredContent;
+  assert.equal(enabled.enabled, true, enabled.message);
+  await second.close();
+  const endpoint = fs.readFileSync(f.route, "utf8");
+  const original = await (await fetch(endpoint + "/healthz")).json();
+  assert.equal(original.instance, enabled.revision);
+  const result = await execute(process.execPath,
+    ["--no-warnings", f.bundle, "bridge-login", enabled.revision, f.shadow],
+    { cwd: f.shadow, env: f.env, timeout: 7000, windowsHide: true });
+  assert.equal(result.stderr, "");
+  assert.equal(fs.readFileSync(f.route, "utf8"), endpoint);
+  assert.equal((await (await fetch(endpoint + "/healthz")).json()).pid, original.pid);
+  fs.renameSync(f.plugin, f.plugin + ".removed");
+  await until(() => ![f.route, f.task, f.pid].some(file => fs.existsSync(file)), "uninstall cleanup failed");
+  await assert.rejects(fetch(endpoint + "/healthz"));
+});
+
+test("AGY disable suspends an opted-in Bridge and re-enable restores the active service without a second switch", async t => {
+  const f = await loginFixture(t);
+  const config = path.resolve(f.plugin, "../..", "config.json");
+  const policy = enabled => fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled } } }));
+  const state = () => JSON.parse(fs.readFileSync(path.join(f.shadow, "bridge-login.json")));
+  const client = await f.start();
+  const panel = await openSettings(client);
+  const change = await panel.call({ enabled: true, revision: (await panel.read()).revision });
+  assert.equal(change.result.structuredContent.enabled, true);
+  const endpoint = fs.readFileSync(f.route, "utf8");
+  const identity = await (await fetch(endpoint + "/healthz")).json();
+  await client.close();
+  const env = { CLOUD_CODE_URL: endpoint };
+  const active = await f.start(env);
+  // The test process is the parent language service while MCP comes and goes.
+  const marker = path.join(f.shadow, "bridge-user-" + identity.instance + "-" + process.pid);
+  await until(() => fs.existsSync(marker), "MCP did not register the active client");
+  t.after(() => fs.rmSync(marker, { force: true }));
+  policy(false);
+  await until(() => state().phase === "paused", "AGY disable did not suspend the route");
+  await active.exited;
+  assert.equal(fs.existsSync(f.task) || fs.existsSync(f.route), false);
+  assert.equal((await (await fetch(endpoint + "/healthz")).json()).pid, identity.pid);
+  policy(true);
+  const resumed = await f.start(env);
+  await until(() => state().phase === "on", "MCP did not resume the opted-in route");
+  assert.equal(fs.readFileSync(f.route, "utf8"), endpoint);
+  assert.equal(fs.readFileSync(f.task, "utf8"), identity.instance);
+  assert.equal((await (await fetch(endpoint + "/healthz")).json()).pid, identity.pid);
+  const settings = await openSettings(resumed);
+  const off = await settings.call({ enabled: false, revision: (await settings.read()).revision });
+  assert.equal(off.result.structuredContent.enabled, false);
+  fs.rmSync(marker, { force: true });
+  await resumed.close();
+  await until(() => !fs.existsSync(f.pid), "client exit did not release the paused listener");
+  policy(false);
+  policy(true);
+  const stillOff = await f.start();
+  assert.equal((await (await openSettings(stillOff)).read()).enabled, false);
+  assert.equal(fs.existsSync(f.task) || fs.existsSync(f.route), false);
+  await stillOff.close();
+});
+
+test("a paused Bridge resumes after its owner exits but a new install cannot inherit consent", async t => {
+  const f = await loginFixture(t);
+  const config = path.resolve(f.plugin, "../..", "config.json");
+  const disable = () => fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } }));
+  const suspended = () => ![f.task, f.route, f.pid].some(file => fs.existsSync(file));
+  const first = await f.start();
+  const panel = await openSettings(first);
+  assert.equal((await panel.call({ enabled: true, revision: (await panel.read()).revision })).result.structuredContent.enabled, true);
+  await first.close();
+  disable();
+  await until(suspended, "idle listener not released");
+  fs.unlinkSync(config);
+  const next = await f.start();
+  await until(() => fs.existsSync(f.route), "cold enable did not publish the route");
+  assert.equal((await (await openSettings(next)).read()).enabled, true);
+  await next.close();
+  disable();
+  await until(suspended, "second suspend left a route");
+  fs.renameSync(f.plugin, f.plugin + ".old");
+  fs.cpSync(f.plugin + ".old", f.plugin, { recursive: true });
+  fs.unlinkSync(config);
+  const fresh = await f.start();
+  assert.equal((await (await openSettings(fresh)).read()).enabled, false);
+  assert.equal(suspended(), true);
+  await fresh.close();
+});
 
 // Exercise the packaged launcher, substituting only the installed AGY executable.
 async function launchFixture(t, script) {

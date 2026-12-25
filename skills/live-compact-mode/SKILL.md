@@ -18,3 +18,5 @@ node --no-warnings ./dist/agy-live-compact.mjs cli mode
 | Classic (`classic`) | `false` | `true` | `false` |
 
 These are global defaults. Check explicit layer overrides with `cli mode --json`. Local cuts and stage replacements require outgoing requests to pass through Bridge.
+
+For a global Windows installation, the user controls routing with the **Bridge** switch in **Live Compact settings**. Mode selection operates independently. Hook archival and MCP recall work with Bridge off.

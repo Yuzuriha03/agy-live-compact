@@ -15,6 +15,7 @@ function bridgeHost(bridge: BridgeHealthStatus): string {
   switch (bridge.owner) {
     case "mcp": return "AGY-managed (MCP)";
     case "client": return "AGY-managed (client)";
+    case "startup": return "Windows sign-in (startup)";
     case "daemon": return "legacy daemon";
     default: return "unknown";
   }
@@ -213,7 +214,7 @@ export async function runCliCommand(args: string[]): Promise<void> {
       const hit = store.findMatches(["SUBSTRING_CHECK"], "__doctor__", 5);
       store.deleteBlob(probeRef, "__doctor__");
       const bridge = await probeBridgeHealth(settings.gatewayPort, undefined, settings.shadowDir);
-      const hosted = bridge.owner === "mcp" || bridge.owner === "client";
+      const hosted = bridge.owner === "mcp" || bridge.owner === "client" || bridge.owner === "startup";
       const generationPassed = bridge.alive && (bridge.generationRequests ?? 0) > 0 && (bridge.successfulGenerations ?? 0) > 0;
 
       const checks = [
