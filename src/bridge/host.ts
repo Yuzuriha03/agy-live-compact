@@ -314,6 +314,11 @@ function launchWorker(
   let exited = false;
   let deadline = setTimeout(terminate, 10_000);
   let lastSweep = Date.now();
+  function heartbeat() {
+    if (!bound || signal.aborted || drained) return;
+    clearTimeout(deadline);
+    deadline = setTimeout(terminate, 5000);
+  }
   const close = () => {
     if (drained || exited) return;
     clearTimeout(deadline);
@@ -327,9 +332,7 @@ function launchWorker(
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1000);
     } else if (event === "heartbeat") {
-      if (!bound || signal.aborted || drained) return;
-      clearTimeout(deadline);
-      deadline = setTimeout(terminate, 5000);
+      heartbeat();
       const now = Date.now();
       if (now - lastSweep >= 60_000) {
         for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
@@ -338,6 +341,8 @@ function launchWorker(
     } else if ("port" in event) {
       if (event.port !== port || event.instance !== instance) return terminate();
       bound = true;
+      // A worker may stall immediately after bind, before its first periodic pulse.
+      heartbeat();
       listening.resolve();
     } else {
       leases.set(event.key, event.until);

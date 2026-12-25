@@ -20081,6 +20081,11 @@ function launchWorker(settings, binding, address, build, signal) {
   let exited = false;
   let deadline = setTimeout(terminate, 1e4);
   let lastSweep = Date.now();
+  function heartbeat() {
+    if (!bound || signal.aborted || drained) return;
+    clearTimeout(deadline);
+    deadline = setTimeout(terminate, 5e3);
+  }
   const close = () => {
     if (drained || exited) return;
     clearTimeout(deadline);
@@ -20094,9 +20099,7 @@ function launchWorker(settings, binding, address, build, signal) {
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1e3);
     } else if (event === "heartbeat") {
-      if (!bound || signal.aborted || drained) return;
-      clearTimeout(deadline);
-      deadline = setTimeout(terminate, 5e3);
+      heartbeat();
       const now = Date.now();
       if (now - lastSweep >= 6e4) {
         for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
@@ -20105,6 +20108,7 @@ function launchWorker(settings, binding, address, build, signal) {
     } else if ("port" in event) {
       if (event.port !== port || event.instance !== instance) return terminate();
       bound = true;
+      heartbeat();
       listening2.resolve();
     } else {
       leases.set(event.key, event.until);
