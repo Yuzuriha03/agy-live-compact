@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { hydratePenroRuntime } from "../dist/agy-live-compact.mjs";
+import { resolvePriceRates, resolvePricingCliff } from "../src/upstream/penro-rates.js";
 
 // Bundle each entry separately with a unique trailer so every test module
 // gets fresh process-wide state (the shadow circuit breaker is process-wide
@@ -61,6 +63,18 @@ test("v13 defaults: preset latest, hysteresis 2, frozen false, no stand-down", (
   assert.equal(s.activeWorkHysteresis, 2);
   assert.equal(s.frozen, false);
   assert.equal(s.standDown, false);
+});
+
+test("Gemini policy uses the original DSH model key, independently of displayed savings", t => {
+  const env = baseEnv(tempDir(t));
+  for (const preset of ["latest", "paper-v1", "experimental"]) {
+    const settings = loadSettings({ ...env, SPINE_PENRO_PRESET: preset });
+    for (const model of ["gemini-2.5-pro", "gemini-3-pro", "gemini-3.1-pro-preview", "gemini-3-flash", "gemini-4-carbon-high"]) {
+      const runtime = hydratePenroRuntime(settings, model);
+      assert.deepEqual(runtime.rates, resolvePriceRates(model), model);
+      assert.equal(runtime.policy.cfg.cliff, resolvePricingCliff(model), model);
+    }
+  }
 });
 
 test("v13 preset precedence: penroPreset settings key, preset alias, env fallbacks, vnext alias", (t) => {

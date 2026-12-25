@@ -287,7 +287,8 @@ function bindPendingStageFoldsInWorking(
   working: GeminiContent[],
   conversationKey: string,
   store: ISpineStore,
-  settings: LiveCompactSettings
+  settings: LiveCompactSettings,
+  nowMs: number
 ): number {
   const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
@@ -419,7 +420,7 @@ function bindPendingStageFoldsInWorking(
           rewriteTokens: afterTok + suffixTok,
           triggerType: "stage-fold",
           stepEndSeq: end,
-          createdAt: Date.now(),
+          createdAt: nowMs,
         };
         // stage-fold cuts never participate in edge-only cut replay. Their archive is
         // already saved under fold:<target> by MCP, so record the cut ledger entry only
@@ -958,7 +959,7 @@ export function applyGeminiLocalCuts(
   // Step 2: Bind any newly committed `mcp_agy-live-compact_spine_context` `fold` / `replace` plans
   const preFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);
   const stageFoldsBound = !guard && settings.stageFold
-    ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings)
+    ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs)
     : 0;
   if (stageFoldsBound > 0) {
     const postFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);

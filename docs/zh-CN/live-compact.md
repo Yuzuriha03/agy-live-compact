@@ -5,7 +5,7 @@
 使用本次调用的钩子返回状态。用用户的语言报告本会话的压缩策略、暂停状态和所需统计。暂停期间仍可检索和回读归档。
 | 命令 | 作用 |
 | --- | --- |
-| `/live-compact status` | 查看本会话的压缩与缓存统计。 |
+| `/live-compact status` | 查看用量、上下文窗口、各层预计节省、预估节省费用及缓存命中率。缺少的读数标为未知。 |
 | `/live-compact freeze` | 暂停压缩。 |
 | `/live-compact unfreeze` | 解除暂停，已启用时恢复压缩。 |
 | `/live-compact preset latest` | 使用自动调节，`vnext` 是别名。 |

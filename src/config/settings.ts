@@ -312,6 +312,17 @@ export function resolveStandDown(
   return { standDown: false, source: "none" };
 }
 
+export function layerDefaults(configMode: unknown, env: NodeJS.ProcessEnv = process.env) {
+  const name = (nonEmptyString(configMode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
+  const mode: CompactMode = name === "penro" || name === "classic" ? name : "fusion";
+  return {
+    mode,
+    localCut: parseBoolEnv(env.SPINE_LOCAL_CUT) ?? (mode !== "penro"),
+    ingressOffload: parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) ?? (mode !== "classic"),
+    stageFold: parseBoolEnv(env.SPINE_STAGE_FOLD) ?? (mode !== "classic"),
+  };
+}
+
 export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = false): LiveCompactSettings {
   const shadowDir = resolveSpineHome(env);
   const settingsFile = path.join(shadowDir, "settings.json");
@@ -334,9 +345,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
   // v1.3.0 (#147): accept nested advanced groups beside legacy flat keys.
   const cfg = flattenAdvancedGroups(fileCfg);
 
-  const rawMode = (nonEmptyString(cfg.mode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
-  const mode: CompactMode =
-    rawMode === "penro" || rawMode === "classic" || rawMode === "fusion" ? rawMode : "fusion";
+  const defaults = layerDefaults(cfg.mode, env);
 
   // Standalone Penro Loop auto-stand-down sits below explicit config/env.
   const { standDown } = resolveStandDown(cfg.standDown, env);
@@ -407,22 +416,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     },
     env as Record<string, string | undefined>
   );
-
-  const modeDefaults =
-    mode === "penro"
-      ? { localCut: false, ingressOffload: true, stageFold: true }
-      : mode === "classic"
-        ? { localCut: true, ingressOffload: false, stageFold: false }
-        : { localCut: true, ingressOffload: true, stageFold: true };
-
-  const hasExplicitLocalCut = typeof cfg.localCut === "boolean" || parseBoolEnv(env.SPINE_LOCAL_CUT) !== undefined;
-  const hasExplicitIngress =
-    typeof cfg.ingressOffload === "boolean" || parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) !== undefined;
-  const hasExplicitFold = typeof cfg.stageFold === "boolean" || parseBoolEnv(env.SPINE_STAGE_FOLD) !== undefined;
-
-  const localCut = hasExplicitLocalCut ? upstreamHybrid.localCut : modeDefaults.localCut;
-  const ingressOffload = hasExplicitIngress ? upstreamHybrid.ingressOffload : modeDefaults.ingressOffload;
-  const stageFold = hasExplicitFold ? upstreamHybrid.stageFold : modeDefaults.stageFold;
 
   const midTurnCut =
     typeof cfg.midTurnCut === "boolean"
@@ -519,15 +512,15 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
         DEFAULTS.bigGate);
 
   return {
-    mode,
+    mode: defaults.mode,
     standDown,
     preset,
     activeWorkHysteresis,
     frozen,
     firstStepPrefix: upstreamHybrid.firstStepPrefix,
-    localCut,
-    ingressOffload,
-    stageFold,
+    localCut: typeof cfg.localCut === "boolean" ? upstreamHybrid.localCut : defaults.localCut,
+    ingressOffload: typeof cfg.ingressOffload === "boolean" ? upstreamHybrid.ingressOffload : defaults.ingressOffload,
+    stageFold: typeof cfg.stageFold === "boolean" ? upstreamHybrid.stageFold : defaults.stageFold,
     midTurnCut,
     ingressMinTokens: upstreamHybrid.ingressMinTokens,
     foldConservatism: upstreamHybrid.foldConservatism,

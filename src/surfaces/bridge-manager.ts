@@ -18,6 +18,7 @@ export interface BridgeHealthStatus {
   pid?: number;
   version?: string;
   mode?: string;
+  layers?: Pick<LiveCompactSettings, "localCut" | "ingressOffload" | "stageFold">;
   codeAssistUpstream?: string;
   proxyRoute?: string;
   instance?: string;
@@ -80,6 +81,7 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             resolve(offline);
             return;
           }
+          const { localCut, ingressOffload, stageFold } = info.layers ?? {};
           resolve({
             alive: true, port, pid: info.pid, version: info.version, instance: info.instance,
             owner: info.owner === "mcp" || info.owner === "client" || info.owner === "startup" ? info.owner : "daemon",
@@ -96,6 +98,8 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : undefined,
             mode: typeof info.mode === "string" ? info.mode : undefined,
+            layers: typeof localCut === "boolean" && typeof ingressOffload === "boolean" && typeof stageFold === "boolean"
+              ? { localCut, ingressOffload, stageFold } : undefined,
             codeAssistUpstream: typeof info.codeAssistUpstream === "string" ? safeOrigin(info.codeAssistUpstream) : undefined,
             proxyRoute: typeof info.proxyRoute === "string" ? info.proxyRoute : undefined,
           });

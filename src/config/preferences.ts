@@ -2,18 +2,28 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { withProfileLock } from "../bridge/lifecycle.js";
-import { ADVANCED_GROUPS, flattenAdvancedGroups } from "./settings.js";
+import { ADVANCED_GROUPS, flattenAdvancedGroups, layerDefaults } from "./settings.js";
 
 type Value = string | boolean | number;
-const allowed = new Set<string>(Object.values(ADVANCED_GROUPS).flat());
+const allowed = new Set<string>(["localCut", ...Object.values(ADVANCED_GROUPS).flat()]);
 // AGY owns model selection and general-purpose retries. Only its explicit
 // context-overflow retry is handled by the adapter.
 allowed.delete("forceCurrentModel");
 allowed.delete("compactionRetries");
 
+// null restores automatic selection. Ignore malformed legacy values on read,
+// but distinguish them from an explicit reset when accepting a write.
+function uiLocale(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string") return undefined;
+  const locale = value.trim();
+  if (!locale || locale.toLowerCase() === "auto") return null;
+  return /^[a-z]{2,8}(?:[-_][a-z0-9]{2,8}){0,2}$/i.test(locale) ? locale : undefined;
+}
+
 function valid(name: string, value: unknown): value is Value {
   if (!allowed.has(name)) return false;
-  if (name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
+  if (name === "localCut" || name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
   if (name === "penroPreset") return value === "latest" || value === "paper-v1" || value === "experimental" || value === "vnext";
   if (name === "foldConservatism" && (value === "auto" || value === "light" || value === "standard")) return true;
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
@@ -35,11 +45,14 @@ function readPreferences(file: string) {
   if (!record(raw)) throw Error("Invalid settings file");
   const flat = flattenAdvancedGroups(raw);
   const values: Record<string, Value> = {};
+  const locale = uiLocale(raw.uiLocale);
+  if (locale) values.uiLocale = locale;
   for (const name of allowed) {
     const value = flat[name];
     if (valid(name, value)) values[name] = value === "vnext" ? "latest" : value;
   }
-  return { raw, draft: { values, revision: createHash("sha256").update(text).digest("hex") } };
+  const revision = createHash("sha256").update(text).digest("hex");
+  return { raw, draft: { values, revision, defaults: layerDefaults(raw.mode) } };
 }
 
 /** One shared draft of explicit settings. Never send unrelated user configuration to the view. */
@@ -51,6 +64,13 @@ export async function sessionPreferences(dir: string, revision?: unknown, change
     const { raw, draft } = readPreferences(file);
     if (draft.revision !== revision) throw Error("Settings changed");
     for (const [name, value] of Object.entries(changes)) {
+      if (name === "uiLocale") {
+        const locale = uiLocale(value);
+        if (locale === undefined) throw Error("Invalid UI locale");
+        if (locale === null) delete raw.uiLocale;
+        else raw.uiLocale = locale;
+        continue;
+      }
       if (!allowed.has(name) || (value !== null && !valid(name, value))) throw Error("Invalid settings");
       const keys = name === "penroPreset" ? [name, "preset"] : [name];
       // Clear only this key across old grouped and flat representations so a

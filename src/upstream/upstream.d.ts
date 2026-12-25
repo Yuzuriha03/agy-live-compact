@@ -5,6 +5,7 @@ declare module "*/upstream/penro-route.js" {
 }
 
 declare module "*/upstream/shadow.js" {
+  export function drainRewrite(notes: Array<{ kind: "cut"; saved: number; afterPrefix: number }>): number;
   export function reviewCutBatches(dir: string): Record<string, unknown>;
   export function flushDrainStats(dir: string, notes: object[], meta: object): number;
   export function ensureShadowDir(dir: string, options?: {env: NodeJS.ProcessEnv}): string;

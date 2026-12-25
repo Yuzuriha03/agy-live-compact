@@ -10,7 +10,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   applyGeminiLocalCuts, applySessionControl, effectiveSessionSettings, executeUpstreamContextTool,
-  loadSettings, openSpineStore, sessionStatus, startSpineBridge,
+  hydratePenroRuntime, loadSettings, openSpineStore, serializePenroRuntime, sessionStatus, startSpineBridge,
 } from "../dist/agy-live-compact.mjs";
 
 const bundle = fileURLToPath(new URL("../dist/agy-live-compact.mjs", import.meta.url));
@@ -126,7 +126,8 @@ test("a mixed AGY tool step only contributes successful reads after matching rec
 test("MCP Apps session controls require the owning view, validate drafts, and preserve unrelated settings", async t => {
   const { env, id, dir } = await fixture(t);
   const file = join(dir, "settings.json");
-  writeFileSync(file, JSON.stringify({ custom: "keep", archive: { penroPreset: "paper-v1" } }));
+  writeFileSync(file, JSON.stringify({ mode: "penro", custom: "keep", archive: { penroPreset: "paper-v1" } }));
+  delete env.SPINE_LOCAL_CUT;
   const child = spawn(process.execPath, ["--no-warnings", bundle, "mcp"], {
     stdio: ["pipe", "pipe", "ignore"], env: { ...env, SPINE_GATEWAY_PORT: "64533" }, windowsHide: true,
   });
@@ -153,6 +154,19 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
     assert.deepEqual(pane._meta.ui.visibility, ["app"]);
     const html = (await rpc("resources/read", { uri: pane._meta.ui.resourceUri })).result.contents[0].text;
     assert.doesNotMatch(html, /role="switch"/);
+    assert.match(html, /id="cfg-ui-locale"/);
+    assert.equal(html.match(/id="stat-savings"/g)?.length, 1);
+    const catalogs = JSON.parse(html.match(/const CATALOGS = (.+);/)[1]);
+    const languages = JSON.parse(html.match(/const LOCALE_NATIVE_NAMES = (.+);/)[1]);
+    assert.equal(Object.keys(languages).length, 30);
+    assert.deepEqual(Object.keys(catalogs).sort(), Object.keys(languages).sort());
+    const placeholders = text => (text.match(/\{\w+\}/g) ?? []).sort();
+    for (const [locale, messages] of Object.entries(catalogs)) {
+      for (const [key, source] of Object.entries(catalogs.en)) {
+        assert.ok(messages[key]?.trim(), locale + "." + key);
+        assert.deepEqual(placeholders(messages[key]), placeholders(source), locale + "." + key);
+      }
+    }
     const viewId = html.match(/const viewId = "([^"]+)";/)[1];
     const call = async (args = {}, meta) => rpc("tools/call", {
       name: "session_control", arguments: { viewId, ...args }, _meta: meta,
@@ -165,19 +179,60 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
     const action = "preferences";
     const initial = (await call({ action })).result.structuredContent;
     assert.deepEqual(initial.values, { penroPreset: "paper-v1" });
+    assert.equal(initial.defaults.localCut, false);
     const save = changes => call({ action, changes, revision: initial.revision });
     assert.equal((await save({ gatewayPort: 18000 })).result.isError, true);
     assert.equal((await save({ thresholdRatio: 1 })).result.isError, true);
-    const saved = await save({ penroPreset: null, activeWorkHysteresis: 2.25, cooldownMs: 5000 });
-    assert.deepEqual(saved.result.structuredContent.values, { activeWorkHysteresis: 2.25, cooldownMs: 5000 });
+    assert.equal((await save({ uiLocale: "invalid!" })).result.isError, true);
+    assert.equal((await save({ localCut: "false" })).result.isError, true);
+    const saved = (await save({ penroPreset: null, activeWorkHysteresis: 2.25, cooldownMs: 5000 })).result.structuredContent;
+    assert.deepEqual(saved.values, { activeWorkHysteresis: 2.25, cooldownMs: 5000 });
     assert.equal((await save({ cooldownMs: 0 })).result.isError, true);
+    const localized = await call({ action, revision: saved.revision, changes: { uiLocale: "es-419", localCut: true } });
+    assert.equal(localized.result.structuredContent.values.uiLocale, "es-419");
+    assert.equal(loadSettings(env).localCut, true);
+    const reread = (await call({ action })).result.structuredContent;
+    assert.equal(reread.values.uiLocale, "es-419");
+    const auto = await call({ action, revision: reread.revision, changes: { uiLocale: "auto", localCut: null } });
+    assert.deepEqual(auto.result.structuredContent.values, saved.values);
+    assert.equal(loadSettings(env).localCut, false);
     const final = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(Object.hasOwn(final, "uiLocale"), false);
     assert.equal(final.custom, "keep");
     assert.equal(final.cooldownMs, 5000);
   } finally {
     child.stdin.end();
     await done;
   }
+});
+
+test("session savings price one cached reuse and charge overlapping rewrites only once", async t => {
+  const { store, settings, id } = await fixture(t);
+  const session = store.getSessionState(id);
+  const quote = model => {
+    session.penroStateJson = serializePenroRuntime(hydratePenroRuntime(settings, model));
+    store.upsertSessionState(session);
+    return sessionStatus(store, settings, id).estimatedSavingsUsd;
+  };
+  assert.equal(quote("unknown-model"), null);
+  assert.equal(quote("gemini-4-neon-high"), 0);
+  const record = (cutId, savedTokens, rewriteTokens, createdAt, triggerType = "turn-end") =>
+    store.recordCut({
+      cutId, conversationKey: id, savedTokens, rewriteTokens, createdAt, triggerType,
+      startMsgFp: "start", endMsgFp: "end", cardText: "", pointerOnly: true, stepEndSeq: 0,
+    });
+  record("one", 80_000, 23_000, 1);
+  record("two", 20_000, 1_000, 1);
+  record("fold_ack_ignored", 1_000_000, 0, 2, "stage-fold");
+  // The first suffix shrinks by the second cut. Reopening status cannot add savings again.
+  const expected = (100_000 * 0.15 - 3_000 * (3 - 0.15)) / 1e6;
+  assert.equal(quote("models/gemini-4-neon-xhigh"), expected);
+  assert.equal(quote("MODEL_PLACEHOLDER_M535"), expected);
+  assert.equal(quote("Gemini 3.8 Flash (Low)"), (100_000 * 0.03 - 3_000 * (0.3 - 0.03)) / 1e6);
+  record("fold_a", 5_000, 2_000, 3, "stage-fold");
+  record("fold_b", 5_000, 12_000, 3, "stage-fold");
+  assert.ok(quote("gemini-4-neon") < 0);
+  assert.equal(quote("unknown-model"), null);
 });
 
 test("Bridge forwards a frozen body byte-for-byte; resumed traffic reports measured cache and savings", async t => {
@@ -197,7 +252,7 @@ test("Bridge forwards a frozen body byte-for-byte; resumed traffic reports measu
   const bridge = await startSpineBridge({ port: 0, codeAssistUpstream: "http://127.0.0.1:" + upstream.address().port });
   try {
     const endpoint = "http://127.0.0.1:" + bridge.address().port + "/v1internal:generateContent";
-    const body = JSON.stringify(request(id), null, 2);
+    const body = JSON.stringify({ ...request(id), model: "gemini-3.1-pro-high" }, null, 2);
     const send = async () => {
       const response = await fetch(endpoint, { method: "POST", body });
       assert.equal(response.status, 200);
@@ -213,6 +268,7 @@ test("Bridge forwards a frozen body byte-for-byte; resumed traffic reports measu
     const status = sessionStatus(store, settings, id);
     assert.equal(status.cacheHitRate, 0.25);
     assert.ok(status.savedTokens > 0);
+    assert.equal(status.estimatedSavingsUsd, status.savedTokens * 2 / 1e6);
     assert.equal(status.activeTokens, 2000);
     assert.ok(status.peakTokens > 2000);
   } finally {

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 // src/index.ts
-import fs17 from "node:fs";
-import os6 from "node:os";
-import path17 from "node:path";
+import fs18 from "node:fs";
+import os7 from "node:os";
+import path18 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 import { isMainThread as isMainThread2, workerData as workerData3 } from "node:worker_threads";
 
@@ -1054,23 +1054,23 @@ function spanJobRange(spans) {
   return range;
 }
 function midTurnTarget(span, cwd) {
-  let path18 = span.filePath;
-  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path18 !== "string") return "";
-  if (typeof cwd === "string" && cwd && path18.startsWith(cwd)) {
+  let path19 = span.filePath;
+  if (!/^(read|write|edit|read_file|write_file|edit_file)$/.test(span.name) || typeof path19 !== "string") return "";
+  if (typeof cwd === "string" && cwd && path19.startsWith(cwd)) {
     const windows = /^[a-z]:\\/i.test(cwd);
     const sep2 = windows ? "\\" : "/";
-    if ((windows || cwd.startsWith("/")) && path18[cwd.length] === sep2) {
+    if ((windows || cwd.startsWith("/")) && path19[cwd.length] === sep2) {
       const root = cwd.slice(windows ? 3 : 1);
       if (/[\x00-\x1f\x7f]/.test(cwd) || root.includes(windows ? "/" : "\\") || root.split(sep2).some((part) => !part || part === "." || part === "..")) return "";
-      path18 = path18.slice(cwd.length + 1);
+      path19 = path19.slice(cwd.length + 1);
       if (windows) {
-        if (path18.includes("/")) return "";
-        path18 = path18.replaceAll("\\", "/");
+        if (path19.includes("/")) return "";
+        path19 = path19.replaceAll("\\", "/");
       }
     }
   }
-  if (path18.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path18) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path18)) return "";
-  return path18;
+  if (path19.length > 80 || !/^[\p{L}\p{N}_-][\p{L}\p{N}_.-]*(?:\/[\p{L}\p{N}_-][\p{L}\p{N}_.-]*)*$/u.test(path19) || /(?:^|[\/._-])(?:credentials?|secrets?|passwords?|tokens?|id_rsa|id_ed25519|key|pem|p12|pfx|env)(?:[\/._-]|$)/i.test(path19)) return "";
+  return path19;
 }
 function midTurnEvidence(claims, ids, cwd) {
   const evidence = [];
@@ -1873,9 +1873,9 @@ function dedicatedRoot(root, identity) {
   }
 }
 function scopedFile(file, root) {
-  const path18 = join(realDirectory(dirname(file)), basename(file));
-  const dir = dirname(path18);
-  return dir === root || dirname(dir) === root ? path18 : null;
+  const path19 = join(realDirectory(dirname(file)), basename(file));
+  const dir = dirname(path19);
+  return dir === root || dirname(dir) === root ? path19 : null;
 }
 function verifyRotationScope() {
   try {
@@ -1977,9 +1977,9 @@ function rememberLockedEntry(map, key, value) {
     map.delete(oldest.value);
   }
 }
-function releaseLockedFile(path18) {
+function releaseLockedFile(path19) {
   try {
-    lockedFiles.delete(join(realDirectory(dirname(path18)), basename(path18)));
+    lockedFiles.delete(join(realDirectory(dirname(path19)), basename(path19)));
   } catch {
   }
 }
@@ -2459,13 +2459,13 @@ function isTransientShadowIoError(error) {
   if (["EAGAIN", "EBUSY", "EINTR", "EIO"].includes(error.code)) return true;
   return error.code === "ESHADOWACCESS" ? isTransientShadowIoError(error.cause) : false;
 }
-function tripFuse(error, stage, path18, kind) {
+function tripFuse(error, stage, path19, kind) {
   if (Atomics.compareExchange(shadowFuseState, 0, 0, 1) !== 0) return;
   const code = ["EACCES", "EPERM", "ENOENT", "ETIMEDOUT", "EINVAL", "EIO"].includes(error?.code) ? error.code : "ESHADOWACCESS";
   const root = rotationScope?.root ?? shadowDirectory();
   if (!rotationScope) {
-    if (typeof path18 !== "string") return;
-    const target = kind === "file" ? dirname(path18) : path18;
+    if (typeof path19 !== "string") return;
+    const target = kind === "file" ? dirname(path19) : path19;
     try {
       const dir = realDirectory(target);
       const configured = realDirectory(root);
@@ -2502,8 +2502,8 @@ function accessIdentity(info) {
   if (info.ino <= 0n) return "";
   return `${info.dev}:${info.ino}:${info.birthtimeNs}`;
 }
-function accessEntry(path18, kind) {
-  const absolute = resolve(path18);
+function accessEntry(path19, kind) {
+  const absolute = resolve(path19);
   const canonical = kind === "dir" ? realDirectory(absolute) : join(realDirectory(dirname(absolute)), basename(absolute));
   const info = lstatSync(canonical, { bigint: true });
   if (kind === "dir" ? !info.isDirectory() : !info.isFile() || info.nlink !== 1n) {
@@ -2521,8 +2521,8 @@ function lockedDirectory(entry) {
   rememberLockedEntry(lockedDirs, entry.absolute, previous);
   return true;
 }
-function shadowDirLocked(path18) {
-  return lockedDirectory(accessEntry(path18, "dir"));
+function shadowDirLocked(path19) {
+  return lockedDirectory(accessEntry(path19, "dir"));
 }
 var SESSION_MARK = /^# spine-session (\S+)/;
 function isPluginShadowName(name) {
@@ -2544,9 +2544,9 @@ function ownerPid(dir) {
     return error?.code === "ENOENT" ? 0 : null;
   }
 }
-function pathDefinitelyAbsent(path18) {
+function pathDefinitelyAbsent(path19) {
   try {
-    lstatSync(path18);
+    lstatSync(path19);
     return false;
   } catch (error) {
     return error?.code === "ENOENT" || error?.code === "ENOTDIR";
@@ -3084,8 +3084,8 @@ function appendDecision(dir, record2 = {}, { protectPaths = [], rotationIO = {} 
 `;
     const file = join(dir, DECISIONS_NAME);
     return withShadowRoot(dir, () => {
-      const path18 = scopedFile(file, rotationScope.root);
-      if (!path18) throw coordinationError(new Error("shadow decision outside root scope"));
+      const path19 = scopedFile(file, rotationScope.root);
+      if (!path19) throw coordinationError(new Error("shadow decision outside root scope"));
       const rotationKey = rotationScope.root;
       const now = Date.now();
       const lastRotation = decisionRotationAt.get(rotationKey) || 0;
@@ -3103,7 +3103,7 @@ function appendDecision(dir, record2 = {}, { protectPaths = [], rotationIO = {} 
         const rotation = rotateShadowLocked({
           ...rotationIO,
           incomingBytes,
-          protectPath: path18,
+          protectPath: path19,
           protectPaths,
           sessionKey: record2.sid || record2.sessionId || "default",
           cap
@@ -3119,16 +3119,16 @@ function appendDecision(dir, record2 = {}, { protectPaths = [], rotationIO = {} 
       } else if (Number.isSafeInteger(knownUsage) && knownUsage + incomingBytes > cap) {
         return false;
       }
-      if (existsSync(path18)) {
-        const beforeOpen = lstatSync(path18, { bigint: true });
+      if (existsSync(path19)) {
+        const beforeOpen = lstatSync(path19, { bigint: true });
         if (!beforeOpen.isFile() || beforeOpen.nlink !== 1n) {
           throw coordinationError(new Error("shadow decision is not a single-link regular file"));
         }
         const noFollow = fsConstants.O_NOFOLLOW;
-        const fd = openSync(path18, fsConstants.O_WRONLY | fsConstants.O_APPEND | (noFollow ?? 0));
+        const fd = openSync(path19, fsConstants.O_WRONLY | fsConstants.O_APPEND | (noFollow ?? 0));
         try {
           const opened = fstatSync(fd, { bigint: true });
-          const named = lstatSync(path18, { bigint: true });
+          const named = lstatSync(path19, { bigint: true });
           if (!opened.isFile() || opened.nlink !== 1n || !named.isFile() || named.nlink !== 1n || opened.dev !== named.dev || opened.ino !== named.ino) {
             throw coordinationError(new Error("shadow decision identity changed"));
           }
@@ -3137,13 +3137,13 @@ function appendDecision(dir, record2 = {}, { protectPaths = [], rotationIO = {} 
         } finally {
           closeSync(fd);
         }
-        if (shadowUsage && isPluginShadowName(basename(path18))) {
+        if (shadowUsage && isPluginShadowName(basename(path19))) {
           shadowUsage.bytes += Buffer.byteLength(body, "utf8");
         }
         decisionUsageBytes.set(rotationKey, (knownUsage ?? 0) + incomingBytes);
         if (rootMtime !== null) decisionUsageMtime.set(rotationKey, rootMtime);
       } else {
-        writeShadowFileLocked(path18, body, {}, {
+        writeShadowFileLocked(path19, body, {}, {
           exclusive: false,
           write: writeFileSync,
           unlink: unlinkSync,
@@ -3626,7 +3626,7 @@ function verifyPosixShadowMode(mode, expected, kind) {
   }
 }
 function defaultShadowAccessRunner({
-  path: path18,
+  path: path19,
   kind,
   platform,
   execFile: execFile3 = execFileSync,
@@ -3636,7 +3636,7 @@ function defaultShadowAccessRunner({
   if (platform !== "win32") {
     const plan = shadowAccessPlan(platform);
     const expected = kind === "dir" ? plan.dirMode : plan.fileMode;
-    const before = accessEntry(path18, kind);
+    const before = accessEntry(path19, kind);
     const displaced = () => {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -3645,7 +3645,7 @@ function defaultShadowAccessRunner({
       return err;
     };
     if ((before.mode & 0o7777n) === BigInt(expected)) {
-      const after = accessEntry(path18, kind);
+      const after = accessEntry(path19, kind);
       if (!sameAccessEntry(before, after)) throw displaced();
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -3662,7 +3662,7 @@ function defaultShadowAccessRunner({
       };
       const mode = assertBound(before);
       if ((mode & 0o7777n) !== BigInt(expected)) fchmodSync(fd, expected);
-      const after = accessEntry(path18, kind);
+      const after = accessEntry(path19, kind);
       verifyPosixShadowMode(assertBound(after), expected, kind);
       verifyPosixShadowMode(after.mode, expected, kind);
       return true;
@@ -3681,7 +3681,7 @@ function defaultShadowAccessRunner({
     whoamiPath = win32Tool("whoami.exe", env);
     powershellPath = win32Tool("WindowsPowerShell\\v1.0\\powershell.exe", env);
   } catch (error) {
-    tripFuse(error, "system-root", path18, kind);
+    tripFuse(error, "system-root", path19, kind);
     throw error;
   }
   let sid = cachedSid;
@@ -3697,14 +3697,14 @@ function defaultShadowAccessRunner({
     } catch (error) {
       error.step = "whoami";
       error.__shadowAclExecFailed = true;
-      tripFuse(error, "whoami", path18, kind);
+      tripFuse(error, "whoami", path19, kind);
       throw error;
     }
     const match = String(identity ?? "").match(/^"(?:[^"\r\n]|"")*","(S-1-[\d-]+)"\s*$/);
     if (!match || !validWindowsSid(match[1])) {
       const error = new Error("spine: cannot determine current Windows user SID");
       error.step = "whoami";
-      tripFuse(error, "whoami", path18, kind);
+      tripFuse(error, "whoami", path19, kind);
       throw error;
     }
     sid = match[1];
@@ -3712,8 +3712,8 @@ function defaultShadowAccessRunner({
   }
   try {
     shadowAccessPlan("win32", sid, kind);
-    const before = accessEntry(path18, kind);
-    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path18), "dir"));
+    const before = accessEntry(path19, kind);
+    lockedDirectory(kind === "dir" ? before : accessEntry(dirname(path19), "dir"));
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DSH_SHADOW_ACL_(PATH|KIND|SID)$/i.test(key)));
     Object.assign(childEnv, {
       DSH_SHADOW_ACL_PATH: before.canonical,
@@ -3733,7 +3733,7 @@ function defaultShadowAccessRunner({
       throw execError;
     }
     if (String(result).trim() !== "DSH_SHADOW_ACL_OK") throw new Error("spine: shadow DACL verification not confirmed");
-    const after = accessEntry(path18, kind);
+    const after = accessEntry(path19, kind);
     if (!sameAccessEntry(before, after)) {
       const err = new Error("spine: shadow permission target identity changed");
       if (kind === "file" && allowSharedFileDisplacement === true && !isShadowRootOwned()) {
@@ -3750,13 +3750,13 @@ function defaultShadowAccessRunner({
   } catch (error) {
     error.step = kind === "file" ? "file" : "dir";
     if (!isTransientShadowIoError(error) && error?.__shadowSharedFileDisplaced !== true) {
-      tripFuse(error, kind === "file" ? "file-acl" : "dir-acl", path18, kind);
+      tripFuse(error, kind === "file" ? "file-acl" : "dir-acl", path19, kind);
     }
     throw error;
   }
   return true;
 }
-function tightenShadow(path18, kind = "dir", access = {}) {
+function tightenShadow(path19, kind = "dir", access = {}) {
   const platform = access.platform ?? process.platform;
   const windows = platform === "win32" && !access.runner;
   if (windows && shadowAccessFused()) {
@@ -3772,20 +3772,20 @@ function tightenShadow(path18, kind = "dir", access = {}) {
   }));
   try {
     if (windows) {
-      if (kind === "dir" && shadowDirLocked(path18)) return;
+      if (kind === "dir" && shadowDirLocked(path19)) return;
       if (kind === "file") {
-        const parentLocked = shadowDirLocked(dirname(path18));
-        const current = accessEntry(path18, kind);
+        const parentLocked = shadowDirLocked(dirname(path19));
+        const current = accessEntry(path19, kind);
         const previous = lockedFiles.get(current.canonical);
         if (previous && sameAccessEntry(previous, current) && parentLocked) return;
       }
     }
-    if (runner({ path: path18, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
+    if (runner({ path: path19, kind, platform, env: access.env, execFile: access.execFile }) !== true) {
       throw new Error("permission runner did not confirm success");
     }
   } catch (cause) {
     if (windows && !isTransientShadowIoError(cause) && cause?.__shadowSharedFileDisplaced !== true) {
-      tripFuse(cause, kind === "file" ? "file-acl" : "dir-acl", path18, kind);
+      tripFuse(cause, kind === "file" ? "file-acl" : "dir-acl", path19, kind);
     }
     const error = new Error(
       "spine: shadow permission action failed; backup refused",
@@ -3859,9 +3859,9 @@ function discardShadowFiles(files, cause, unlink = unlinkSync) {
   for (const file of files) {
     if (rotationScope) {
       verifyRotationScope();
-      const path18 = scopedFile(file, rotationScope.root);
-      if (!path18) throw coordinationError(new Error("cleanup outside shadow root"));
-      rememberShadowParent(dirname(path18));
+      const path19 = scopedFile(file, rotationScope.root);
+      if (!path19) throw coordinationError(new Error("cleanup outside shadow root"));
+      rememberShadowParent(dirname(path19));
     }
     try {
       unlink(file);
@@ -4077,8 +4077,8 @@ function writeShadowFileLocked(file, body, access, { exclusive, noLinklessFallba
         publishedIdentity = tightenCreatedShadow(file, fd, access) || publishedIdentity;
         rememberShadowParent(dir);
         if (trackLinklessMarker && linklessDigest) {
-          const wxi = createPerWriterWxiMarker(file, fd, access, linklessDigest, ({ path: path18, identity }) => {
-            if (path18) wxiMarkerPath = path18;
+          const wxi = createPerWriterWxiMarker(file, fd, access, linklessDigest, ({ path: path19, identity }) => {
+            if (path19) wxiMarkerPath = path19;
             if (identity) wxiMarkerIdentity = identity;
           }, wxWriteToken);
           if (wxi) {
@@ -4248,16 +4248,16 @@ function listPluginShadows(dir, {
   const files = [];
   for (const name of names) {
     if (!isPluginShadowName(name)) continue;
-    const path18 = resolve(dir, name);
+    const path19 = resolve(dir, name);
     try {
-      const info = stat(path18);
+      const info = stat(path19);
       if (!info.isFile()) continue;
       files.push({
         name,
-        path: path18,
+        path: path19,
         size: info.size,
         mtimeMs: info.mtimeMs,
-        sessionKey: includeSessionKey ? readSessionKey(path18) : ""
+        sessionKey: includeSessionKey ? readSessionKey(path19) : ""
       });
     } catch {
       onError?.();
@@ -4284,13 +4284,13 @@ function listShadowEntries(dir, alive = processAlive, {
   }
   for (const entry of names) {
     if (entry.name === ROTATION_LOCK) continue;
-    const path18 = resolve(dir, entry.name);
+    const path19 = resolve(dir, entry.name);
     if (entry.isFile() && isPluginShadowName(entry.name)) {
       try {
-        const info = stat(path18);
+        const info = stat(path19);
         entries.push({
           name: entry.name,
-          path: path18,
+          path: path19,
           size: info.size,
           mtimeMs: info.mtimeMs,
           sessionKey: "",
@@ -4303,7 +4303,7 @@ function listShadowEntries(dir, alive = processAlive, {
       continue;
     }
     if (!entry.isDirectory()) continue;
-    const owner = ownerPid(path18);
+    const owner = ownerPid(path19);
     let live = owner === null;
     if (owner > 0) {
       try {
@@ -4312,7 +4312,7 @@ function listShadowEntries(dir, alive = processAlive, {
         live = true;
       }
     }
-    for (const file of listPluginShadows(path18, { readdir, stat, onError, includeSessionKey })) {
+    for (const file of listPluginShadows(path19, { readdir, stat, onError, includeSessionKey })) {
       entries.push({ ...file, legacy: false, live, sessionKey: entry.name });
     }
   }
@@ -4380,11 +4380,11 @@ function rotateShadowLocked({
   const files = listShadowEntries(root, alive, { readdir, stat, onError() {
     complete = false;
   } });
-  const protect = new Set([protectPath, ...protectPaths].filter(Boolean).map((path18) => {
+  const protect = new Set([protectPath, ...protectPaths].filter(Boolean).map((path19) => {
     try {
-      return join(realDirectory(dirname(path18)), basename(path18));
+      return join(realDirectory(dirname(path19)), basename(path19));
     } catch {
-      return resolve(path18);
+      return resolve(path19);
     }
   }));
   const current = sanitizeSessionKey(sessionKey);
@@ -4929,6 +4929,16 @@ function resolveStandDown(fileVal, env = process.env) {
   }
   return { standDown: false, source: "none" };
 }
+function layerDefaults(configMode, env = process.env) {
+  const name = (nonEmptyString(configMode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
+  const mode = name === "penro" || name === "classic" ? name : "fusion";
+  return {
+    mode,
+    localCut: parseBoolEnv(env.SPINE_LOCAL_CUT) ?? mode !== "penro",
+    ingressOffload: parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) ?? mode !== "classic",
+    stageFold: parseBoolEnv(env.SPINE_STAGE_FOLD) ?? mode !== "classic"
+  };
+}
 function loadSettings(env = process.env, strict = false) {
   const shadowDir = resolveSpineHome(env);
   const settingsFile = path3.join(shadowDir, "settings.json");
@@ -4947,8 +4957,7 @@ function loadSettings(env = process.env, strict = false) {
     }
   }
   const cfg = flattenAdvancedGroups(fileCfg);
-  const rawMode = (nonEmptyString(cfg.mode) ?? nonEmptyString(env.SPINE_MODE))?.toLowerCase();
-  const mode = rawMode === "penro" || rawMode === "classic" || rawMode === "fusion" ? rawMode : "fusion";
+  const defaults = layerDefaults(cfg.mode, env);
   const { standDown } = resolveStandDown(cfg.standDown, env);
   const frozen = typeof cfg.frozen === "boolean" ? cfg.frozen : parseBoolEnv(env.SPINE_FROZEN) ?? false;
   const upstreamHybrid = hybridSettings(
@@ -4992,13 +5001,6 @@ function loadSettings(env = process.env, strict = false) {
     },
     env
   );
-  const modeDefaults = mode === "penro" ? { localCut: false, ingressOffload: true, stageFold: true } : mode === "classic" ? { localCut: true, ingressOffload: false, stageFold: false } : { localCut: true, ingressOffload: true, stageFold: true };
-  const hasExplicitLocalCut = typeof cfg.localCut === "boolean" || parseBoolEnv(env.SPINE_LOCAL_CUT) !== void 0;
-  const hasExplicitIngress = typeof cfg.ingressOffload === "boolean" || parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) !== void 0;
-  const hasExplicitFold = typeof cfg.stageFold === "boolean" || parseBoolEnv(env.SPINE_STAGE_FOLD) !== void 0;
-  const localCut = hasExplicitLocalCut ? upstreamHybrid.localCut : modeDefaults.localCut;
-  const ingressOffload = hasExplicitIngress ? upstreamHybrid.ingressOffload : modeDefaults.ingressOffload;
-  const stageFold = hasExplicitFold ? upstreamHybrid.stageFold : modeDefaults.stageFold;
   const midTurnCut = typeof cfg.midTurnCut === "boolean" ? cfg.midTurnCut : parseBoolEnv(env.SPINE_MID_TURN) ?? true;
   const shadowMaxBytes2 = resolveShadowMaxBytes(cfg.shadowMaxBytes, env);
   const chunkMaxTokens = Math.max(1, Math.floor(upstreamSpine.chunkMax));
@@ -5052,15 +5054,15 @@ function loadSettings(env = process.env, strict = false) {
   const cooldownMs = typeof cfg.cooldownMs === "number" && cfg.cooldownMs >= 0 ? Math.floor(cfg.cooldownMs) : resolveCooldownMs(env);
   const stopCutCeiling = explicitFileBigGate !== void 0 ? Math.max(1, Math.floor(upstreamSpine.bigGate)) : parseIntEnv(env.SPINE_BIG_GATE, 1) ?? parseIntEnv(env.SPINE_STOP_CEILING, 1) ?? upstreamSpine.bigGate ?? DEFAULTS.bigGate;
   return {
-    mode,
+    mode: defaults.mode,
     standDown,
     preset,
     activeWorkHysteresis,
     frozen,
     firstStepPrefix: upstreamHybrid.firstStepPrefix,
-    localCut,
-    ingressOffload,
-    stageFold,
+    localCut: typeof cfg.localCut === "boolean" ? upstreamHybrid.localCut : defaults.localCut,
+    ingressOffload: typeof cfg.ingressOffload === "boolean" ? upstreamHybrid.ingressOffload : defaults.ingressOffload,
+    stageFold: typeof cfg.stageFold === "boolean" ? upstreamHybrid.stageFold : defaults.stageFold,
     midTurnCut,
     ingressMinTokens: upstreamHybrid.ingressMinTokens,
     foldConservatism: upstreamHybrid.foldConservatism,
@@ -6965,10 +6967,10 @@ async function inheritedSource(engine, session, target, signal) {
 
 // src/upstream/penro-read-targets.js
 import { posix } from "node:path";
-var toPosix = (path18) => path18.replaceAll("\\", "/");
-var basename2 = (path18) => posix.basename(toPosix(path18));
-function normalizeReadPath(path18) {
-  const value = toPosix(path18.replace(/^@/, ""));
+var toPosix = (path19) => path19.replaceAll("\\", "/");
+var basename2 = (path19) => posix.basename(toPosix(path19));
+function normalizeReadPath(path19) {
+  const value = toPosix(path19.replace(/^@/, ""));
   const full = posix.normalize(value);
   return value.startsWith("//") && !full.startsWith("//") ? "/" + full : full;
 }
@@ -7304,9 +7306,9 @@ function collectReadTargets(tool, raw, root) {
   }
   return [...targets];
 }
-function inRoot(path18, root) {
+function inRoot(path19, root) {
   const windows = /^[A-Za-z]:|^\/\//.test(root);
-  const target = windows ? path18.toLowerCase() : path18;
+  const target = windows ? path19.toLowerCase() : path19;
   const base = windows ? root.toLowerCase() : root;
   return target === base || target.startsWith(base + "/");
 }
@@ -7437,22 +7439,22 @@ function inputOf(call) {
 function stepFiles(message) {
   const paths = /* @__PURE__ */ new Set();
   const root = shadowDirectory2().replace(/\\+/g, "/").toLowerCase();
-  const isVault = (path18) => path18.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path18);
+  const isVault = (path19) => path19.toLowerCase().includes(root) || /compaction-spine|spine-shadow/i.test(path19);
   const add2 = (value) => {
     if (typeof value !== "string" || !value || value.length > 4096) return;
-    const path18 = value.replace(/\\+/g, "/");
-    if (!isVault(path18)) paths.add(path18);
+    const path19 = value.replace(/\\+/g, "/");
+    if (!isVault(path19)) paths.add(path19);
   };
   const vaultRoot = new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
   const scan = (raw, shell = false) => {
     const normalized = raw.replace(/\\+/g, "/").replace(vaultRoot, "spine-shadow");
     const rest = !shell ? normalized : normalized.replace(/"([^"\r\n]+)"|'([^'\r\n]+)'/g, (whole, double, single) => {
-      const path18 = double ?? single;
-      if (!/\.[^./\s]+$/.test(path18)) return whole;
-      add2(path18);
+      const path19 = double ?? single;
+      if (!/\.[^./\s]+$/.test(path19)) return whole;
+      add2(path19);
       return " ";
     });
-    for (const path18 of rest.match(FILE_REF_RE) ?? []) add2(path18);
+    for (const path19 of rest.match(FILE_REF_RE) ?? []) add2(path19);
   };
   for (const call of calls(message)) {
     if (call.name === "live_compact_context") continue;
@@ -7461,8 +7463,8 @@ function stepFiles(message) {
       scan(typeof call.arguments === "string" ? call.arguments : JSON.stringify(input ?? {}));
       continue;
     }
-    const { path: path18, file_path, filePath, command, ...other } = input;
-    for (const direct of [path18, file_path, filePath]) add2(direct);
+    const { path: path19, file_path, filePath, command, ...other } = input;
+    for (const direct of [path19, file_path, filePath]) add2(direct);
     if (typeof command === "string") scan(command, true);
     else if (command != null) scan(JSON.stringify(command));
     if (Object.keys(other).length) scan(JSON.stringify(other));
@@ -7484,7 +7486,7 @@ function groupsOf(engine, session, pairing) {
   const result = [];
   const nodes = session.surface.nodes;
   const meter = engine.ctx.tokenMeter;
-  const prices = new Map(meter.measure(session).nodes.map((n) => [n.seq, n.tokens]));
+  const prices2 = new Map(meter.measure(session).nodes.map((n) => [n.seq, n.tokens]));
   const updates = pairing.visibleTodoUpdates(session, nodes);
   const lastTodo = updates[0]?.open ? nodes[updates[0].index] : void 0;
   const systemBoundary = nodes.findLastIndex((seq) => session.eventAt(seq).type === "system/message");
@@ -7507,7 +7509,7 @@ function groupsOf(engine, session, pairing) {
       seqs.push(nodes[++i]);
     }
     const messages = seqs.map((seq) => session.deriveEventMessage(session.eventAt(seq)));
-    const tokens = seqs.reduce((n, seq, j) => n + (prices.get(seq) ?? meter.estimateMessage(messages[j])), 0);
+    const tokens = seqs.reduce((n, seq, j) => n + (prices2.get(seq) ?? meter.estimateMessage(messages[j])), 0);
     const group = {
       start,
       end: nodes[i++],
@@ -7830,12 +7832,12 @@ var PenroSessionController = class {
     this.expireOffloads();
   }
   observeFiles(paths, step) {
-    for (const path18 of paths) {
-      const previous = this.lastRead.get(path18);
+    for (const path19 of paths) {
+      const previous = this.lastRead.get(path19);
       if (previous !== void 0) this.policy.onReuseObserved(step - previous, false);
-      this.lastRead.delete(path18);
+      this.lastRead.delete(path19);
       if (this.lastRead.size >= 1024) this.lastRead.delete(this.lastRead.keys().next().value);
-      this.lastRead.set(path18, step);
+      this.lastRead.set(path19, step);
     }
   }
   observeReads(messages, step, session) {
@@ -8749,10 +8751,10 @@ function canonicalToolName(name) {
 function canonicalToolArgs(args) {
   if (!args) return {};
   const out = { ...args };
-  const path18 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
+  const path19 = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
   const command = args.command ?? args.CommandLine ?? args.cmd;
-  if (out.file_path === void 0 && path18 !== void 0) out.file_path = path18;
-  if (out.path === void 0 && path18 !== void 0) out.path = path18;
+  if (out.file_path === void 0 && path19 !== void 0) out.file_path = path19;
+  if (out.path === void 0 && path19 !== void 0) out.path = path19;
   if (out.command === void 0 && command !== void 0) out.command = command;
   return out;
 }
@@ -8938,18 +8940,9 @@ function createGeminiDshSession(working, conversationKey) {
 }
 
 // src/economics/penro-rates.ts
-function mapAntigravityCatalogAlias(modelId) {
-  if (!modelId) return modelId;
-  const bare = normalizeModelId(modelId);
-  if (/^gemini-3(?:\.\d+)?-flash-lite\b/.test(bare)) return "gemini-2.5-flash-lite";
-  if (/^gemini-3(?:\.\d+)?-flash\b/.test(bare)) return "gemini-2.5-flash";
-  if (/^gemini-3(?:\.\d+)?-pro\b/.test(bare)) return "gemini-2.5-pro";
-  return modelId;
-}
 function getModelRateProfile(modelId) {
-  const mapped = mapAntigravityCatalogAlias(modelId);
-  const rates = resolvePriceRates(mapped);
-  const cliff = resolvePricingCliff(mapped);
+  const rates = resolvePriceRates(modelId);
+  const cliff = resolvePricingCliff(modelId);
   const norm = normalizeModelId(modelId);
   const isGemini = norm.startsWith("gemini-");
   return {
@@ -9361,8 +9354,381 @@ function recordRecallFeedback(runtime, target) {
   else controller.recordArchiveMiss();
 }
 
-// src/upstream/penro-controls.js
+// src/economics/model-price.ts
 import fs6 from "node:fs";
+import os2 from "node:os";
+import path5 from "node:path";
+
+// src/economics/pricing-catalog.ts
+var catalogDate = "2026-12-23T11:35:00+09:00";
+var priceGroups = [
+  // Retired Gemini text models.
+  [["gemini-1.5-flash-8b"], { input: 0.0375, cache: 0.01, output: 0.15 }],
+  [["gemini-1.5-flash"], { input: 0.075, cache: 0.01875, output: 0.3 }],
+  [["gemini-1.5-pro"], { input: 1.25, cache: 0.3125, output: 5 }],
+  [["gemini-2.0-flash"], { input: 0.1, cache: 0.025, output: 0.4 }],
+  [["gemini-3-pro", "gemini-3-pro-preview"], { input: 2, cache: 0.2, output: 12 }],
+  [[
+    "gemini-pro-orchestrator",
+    "orchestrator-carbon",
+    "gemini-pro-orchestrator-argon",
+    "orchestrator-argon",
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon",
+    "gemini-carbon-high",
+    "gemini-carbon-medium",
+    "gemini-carbon-low",
+    "gemini-carbon",
+    "gemini-4-argon-high",
+    "gemini-4-argon-medium",
+    "gemini-4-argon-low",
+    "gemini-4-argon-b",
+    "gemini-4-argon-f",
+    "gemini-4-argon-trial",
+    "gemini-4-argon-disabled",
+    "gemini-4-argon",
+    "gemini-argon-high",
+    "gemini-argon-medium",
+    "gemini-argon-low",
+    "gemini-argon-b",
+    "gemini-argon-f",
+    "gemini-argon-trial",
+    "gemini-argon-disabled",
+    "gemini-argon"
+  ], { input: 2, cache: 0.1, output: 10, phases: [
+    { until: "2026-12-01T00:00:00Z", input: 2, cache: 0.1, output: 10 },
+    { from: "2026-12-01T00:00:00Z", input: 4, cache: 0.2, output: 20 }
+  ] }],
+  [[
+    "gemini-pro-orchestrator-neon",
+    "orchestrator-neon",
+    "orchestrator-worker-neon",
+    "gemini-neon-worker-agy",
+    "gemini-4-neon-worker-agy",
+    "gemini-4-neon-xhigh",
+    "gemini-4-neon-high",
+    "gemini-4-neon-medium",
+    "gemini-4-neon-low",
+    "gemini-4-neon-tiered",
+    "gemini-4-neon",
+    "gemini-neon-xhigh",
+    "gemini-neon-high",
+    "gemini-neon-medium",
+    "gemini-neon-low",
+    "gemini-neon-tiered",
+    "gemini-neon"
+  ], { input: 3, cache: 0.15, output: 15 }],
+  [[
+    "orchestrator-opus-5-5",
+    "orchestrator-claude-opus-5-5",
+    "claude-opus-5-5-orchestrator",
+    "claude-opus-5-5-max",
+    "claude-opus-5-5-high",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-low",
+    "claude-opus-5-5"
+  ], { input: 4, cache: 0.2, output: 20 }],
+  [[
+    "gemini-4-hydrogen-xhigh",
+    "gemini-4-hydrogen-high",
+    "gemini-4-hydrogen-medium",
+    "gemini-4-hydrogen-low",
+    "gemini-4-hydrogen-tiered",
+    "gemini-4-hydrogen",
+    "gemini-flash-worker-agy",
+    "gemini-hydrogen-xhigh",
+    "gemini-hydrogen-high",
+    "gemini-hydrogen-medium",
+    "gemini-hydrogen-low",
+    "gemini-hydrogen-tiered",
+    "gemini-hydrogen",
+    "gemini-4-helium-max",
+    "gemini-4-helium-xhigh",
+    "gemini-4-helium-high",
+    "gemini-4-helium-medium",
+    "gemini-4-helium-low",
+    "gemini-4-helium-tiered",
+    "gemini-4-helium-preview",
+    "gemini-4-helium",
+    "gemini-helium-max",
+    "gemini-helium-xhigh",
+    "gemini-helium-high",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-helium-tiered",
+    "gemini-helium-preview",
+    "gemini-helium"
+  ], { input: 1.5, cache: 0.075, output: 7.5 }],
+  [[
+    "gemini-4-helix-high",
+    "gemini-4-helix-medium",
+    "gemini-4-helix-low",
+    "gemini-4-helix",
+    "gemini-helix-high",
+    "gemini-helix-medium",
+    "gemini-helix-low",
+    "gemini-helix"
+  ], { input: 0.3, cache: 0.015, output: 2.5 }],
+  [[
+    "gemini-3.8-flash-high",
+    "gemini-3.8-flash-medium",
+    "gemini-3.8-flash-tiered",
+    "gemini-3.8-flash-n",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash-high",
+    "gemini-3.7-flash-medium",
+    "gemini-3.7-flash-tiered",
+    "gemini-3.7-flash-safety-le",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash-high",
+    "gemini-3.6-flash-medium",
+    "gemini-3.6-flash"
+  ], { input: 0.75, cache: 0.075, output: 3.75, phases: [
+    { until: "2027-01-01T00:00:00Z", input: 0.75, cache: 0.075, output: 3.75 },
+    { from: "2027-01-01T00:00:00Z", input: 1.5, cache: 0.15, output: 7.5 }
+  ] }],
+  [[
+    "gemini-3.8-flash-low",
+    "gemini-3.7-flash-low",
+    "gemini-3.6-flash-low",
+    "gemini-3.5-flash-extra-low",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash-image-preview",
+    "gemini-2.5-flash-image",
+    "gemini-2.5-flash"
+  ], { input: 0.3, cache: 0.03, output: 2.5 }],
+  [[
+    "gemini-3.5-flash-high",
+    "gemini-3.5-flash-medium",
+    "gemini-3.5-flash-low",
+    "gemini-3.5-flash",
+    "gemini-3-flash-a",
+    "gemini-3-flash-b",
+    "gemini-3-flash-d",
+    "gemini-3-flash-agent"
+  ], { input: 1.5, cache: 0.15, output: 9 }],
+  [[
+    "gemini-3.1-pro-high",
+    "gemini-3.1-pro-low",
+    "gemini-3.1-pro-low-thinking",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-pro-preview-customtools",
+    "gemini-3.1-pro",
+    "gemini-pro-default",
+    "gemini-pro-agent",
+    "gemini-pro-b",
+    "gemini-3-pro-image-preview",
+    "gemini-3-pro-image",
+    "gpt-5.6-terra"
+  ], { input: 2, cache: 0.2, output: 12 }],
+  [["gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"], { input: 0.25, cache: 0.025, output: 1.5 }],
+  [[
+    "gemini-for-google-3.1-flash",
+    "gemini-3.1-flash-image-preview",
+    "gemini-3.1-flash-image",
+    "gemini-3-flash-preview",
+    "gemini-3-flash-c",
+    "gemini-3-flash"
+  ], { input: 0.5, cache: 0.05, output: 3 }],
+  [["gemini-nano-banana-3", "nano-banana-3"], { input: 1.5, cache: 0, output: 7.5 }],
+  [[
+    "gemini-2.5-pro",
+    "gpt-5.1",
+    "gpt-5"
+  ], { input: 1.25, cache: 0.125, output: 10 }],
+  [["gemini-2.5-flash-lite"], { input: 0.1, cache: 0.01, output: 0.4 }],
+  [[
+    "claude-fable-5-2-max",
+    "claude-fable-5-2-high",
+    "claude-fable-5-2-medium",
+    "claude-fable-5-2-low",
+    "claude-fable-5-2"
+  ], { input: 8, cache: 0.2, output: 40 }],
+  [["claude-fable-5-1"], { input: 10, cache: 0.25, output: 50 }],
+  [["claude-fable-5", "gpt-6-astra"], { input: 10, cache: 1, output: 50 }],
+  [[
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6-thinking",
+    "claude-opus-4-6",
+    "claude-opus-4-5-thinking",
+    "claude-opus-4-5"
+  ], { input: 5, cache: 0.5, output: 25 }],
+  [[
+    "claude-sonnet-5-5-max",
+    "claude-sonnet-5-5-high",
+    "claude-sonnet-5-5-medium",
+    "claude-sonnet-5-5-low",
+    "claude-sonnet-5-5",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol"
+  ], { input: 2, cache: 0.1, output: 10 }],
+  [["claude-sonnet-5", "gpt-6-sol"], { input: 2, cache: 0.2, output: 10 }],
+  [[
+    "claude-sonnet-4-6",
+    "claude-sonnet-4-5-thinking",
+    "claude-sonnet-4-5"
+  ], { input: 3, cache: 0.3, output: 15 }],
+  [["claude-haiku-5-5", "gpt-6-luna"], { input: 0.1, cache: 0.01, output: 0.5 }],
+  [["claude-haiku-4-5"], { input: 1, cache: 0.1, output: 5 }],
+  [["gpt-6.3-astra", "gpt-6.2-astra"], { input: 8, cache: 0.4, output: 40 }],
+  [["gpt-6.1-terra"], { input: 1, cache: 0.05, output: 5 }],
+  [["gpt-5.6", "gpt-5.6-sol"], { input: 4, cache: 0.4, output: 20 }],
+  [["gpt-5.6-luna"], { input: 0.2, cache: 0.02, output: 1.2 }],
+  [["gpt-5.5"], { input: 5, cache: 0.5, output: 30 }],
+  [["gpt-5.4"], { input: 2.5, cache: 0.25, output: 15 }],
+  [["gpt-5.4-mini"], { input: 0.75, cache: 0.075, output: 4.5 }],
+  [["gpt-5.4-nano"], { input: 0.2, cache: 0.02, output: 1.25 }],
+  [["gpt-5.3-codex", "gpt-5.2"], { input: 1.75, cache: 0.175, output: 14 }],
+  [["gpt-5-mini"], { input: 0.25, cache: 0.025, output: 2 }],
+  [["gpt-5-nano"], { input: 0.05, cache: 5e-3, output: 0.4 }],
+  [["gpt-4.1", "o3"], { input: 2, cache: 0.5, output: 8 }],
+  [["gpt-4.1-mini"], { input: 0.4, cache: 0.1, output: 1.6 }],
+  [["gpt-4o"], { input: 2.5, cache: 1.25, output: 10 }],
+  [["gpt-4o-mini"], { input: 0.15, cache: 0.075, output: 0.6 }],
+  [["o4-mini"], { input: 1.1, cache: 0.275, output: 4.4 }],
+  [["o3-mini"], { input: 1.1, cache: 0.55, output: 4.4 }],
+  [["gpt-oss-120b-medium"], { input: 0.8, cache: 0.1, output: 2.4 }]
+];
+var modelAliases = {
+  MODEL_PLACEHOLDER_M667: "gemini-pro-orchestrator",
+  MODEL_PLACEHOLDER_M681: "gemini-pro-orchestrator-argon",
+  MODEL_PLACEHOLDER_M537: "gemini-pro-orchestrator-neon",
+  MODEL_PLACEHOLDER_M669: "gemini-flash-worker-agy",
+  MODEL_PLACEHOLDER_M535: "gemini-4-neon-xhigh",
+  MODEL_PLACEHOLDER_M429: "gemini-4-carbon-high",
+  MODEL_PLACEHOLDER_M427: "gemini-4-carbon-high",
+  MODEL_PLACEHOLDER_M437: "gemini-4-carbon-medium",
+  MODEL_PLACEHOLDER_M438: "gemini-4-carbon-low",
+  MODEL_PLACEHOLDER_M528: "gemini-4-hydrogen-xhigh",
+  MODEL_PLACEHOLDER_M525: "gemini-4-hydrogen-high",
+  MODEL_PLACEHOLDER_M526: "gemini-4-hydrogen-medium",
+  MODEL_PLACEHOLDER_M527: "gemini-4-hydrogen-low",
+  MODEL_PLACEHOLDER_M417: "gemini-4-argon-high",
+  MODEL_PLACEHOLDER_M418: "gemini-4-argon-medium",
+  MODEL_PLACEHOLDER_M419: "gemini-4-argon-low",
+  MODEL_PLACEHOLDER_M318: "gemini-3.8-flash-high",
+  MODEL_PLACEHOLDER_M319: "gemini-3.8-flash-medium",
+  MODEL_PLACEHOLDER_M320: "gemini-3.8-flash-low",
+  MODEL_PLACEHOLDER_M322: "gemini-3.8-flash-tiered",
+  MODEL_PLACEHOLDER_M298: "gemini-3.7-flash-high",
+  MODEL_PLACEHOLDER_M299: "gemini-3.7-flash-medium",
+  MODEL_PLACEHOLDER_M300: "gemini-3.7-flash-low",
+  MODEL_PLACEHOLDER_M301: "gemini-3.7-flash-tiered",
+  MODEL_PLACEHOLDER_M264: "gemini-3.6-flash-high",
+  MODEL_PLACEHOLDER_M71: "gemini-3.6-flash-high",
+  MODEL_PLACEHOLDER_M72: "gemini-3.6-flash-medium",
+  MODEL_PLACEHOLDER_M73: "gemini-3.6-flash-low",
+  MODEL_PLACEHOLDER_M196: "gemini-3.6-flash",
+  MODEL_PLACEHOLDER_M149: "gemini-3.5-flash-high",
+  MODEL_PLACEHOLDER_M132: "gemini-3.5-flash-high",
+  MODEL_PLACEHOLDER_M84: "gemini-3.5-flash-high",
+  MODEL_PLACEHOLDER_M15: "gemini-3.5-flash-high",
+  MODEL_PLACEHOLDER_M133: "gemini-3.5-flash",
+  MODEL_PLACEHOLDER_M20: "gemini-3.5-flash",
+  MODEL_PLACEHOLDER_M187: "gemini-3.5-flash-extra-low",
+  MODEL_PLACEHOLDER_M198: "gemini-3.5-flash-lite",
+  MODEL_PLACEHOLDER_M37: "gemini-3.1-pro-high",
+  MODEL_PLACEHOLDER_M16: "gemini-3.1-pro-high",
+  MODEL_PLACEHOLDER_M36: "gemini-3.1-pro-low",
+  MODEL_PLACEHOLDER_M50: "gemini-3.1-flash-lite",
+  MODEL_PLACEHOLDER_M59: "gemini-for-google-3.1-flash",
+  MODEL_PLACEHOLDER_M21: "gemini-3.1-flash-image",
+  MODEL_GOOGLE_GEMINI_3_1_FLASH_IMAGE_PREVIEW: "gemini-3.1-flash-image-preview",
+  MODEL_PLACEHOLDER_M47: "gemini-3-flash",
+  MODEL_PLACEHOLDER_M18: "gemini-3-flash",
+  MODEL_PLACEHOLDER_M9: "gemini-3-pro-image",
+  MODEL_GOOGLE_GEMINI_3_PRO_IMAGE_PREVIEW: "gemini-3-pro-image-preview",
+  MODEL_GOOGLE_GEMINI_2_5_PRO: "gemini-2.5-pro",
+  MODEL_GOOGLE_GEMINI_2_5_FLASH_IMAGE_PREVIEW: "gemini-2.5-flash-image-preview",
+  MODEL_GOOGLE_GEMINI_2_5_FLASH: "gemini-2.5-flash",
+  MODEL_GOOGLE_GEMINI_2_5_FLASH_THINKING: "gemini-2.5-flash",
+  MODEL_PLACEHOLDER_M330: "gemini-2.5-flash-lite",
+  MODEL_GOOGLE_GEMINI_2_5_FLASH_LITE: "gemini-2.5-flash-lite",
+  MODEL_PLACEHOLDER_M406: "claude-opus-5-5-max",
+  MODEL_PLACEHOLDER_M402: "claude-opus-5-5-high",
+  MODEL_PLACEHOLDER_M401: "claude-opus-5-5-medium",
+  MODEL_PLACEHOLDER_M400: "claude-opus-5-5-low",
+  MODEL_PLACEHOLDER_M368: "claude-opus-5-5",
+  MODEL_PLACEHOLDER_M407: "claude-sonnet-5-5-max",
+  MODEL_PLACEHOLDER_M405: "claude-sonnet-5-5-high",
+  MODEL_PLACEHOLDER_M404: "claude-sonnet-5-5-medium",
+  MODEL_PLACEHOLDER_M403: "claude-sonnet-5-5-low",
+  MODEL_PLACEHOLDER_M254: "claude-opus-4-8",
+  MODEL_PLACEHOLDER_M26: "claude-opus-4-6-thinking",
+  MODEL_PLACEHOLDER_M35: "claude-sonnet-4-6",
+  MODEL_PLACEHOLDER_M12: "claude-opus-4-5-thinking",
+  MODEL_PLACEHOLDER_M11: "claude-opus-4-5",
+  MODEL_CLAUDE_4_5_SONNET_THINKING: "claude-sonnet-4-5-thinking",
+  MODEL_CLAUDE_4_5_SONNET: "claude-sonnet-4-5",
+  MODEL_OPENAI_GPT_OSS_120B_MEDIUM: "gpt-oss-120b-medium"
+};
+
+// src/economics/model-price.ts
+var bundled = /* @__PURE__ */ new Map();
+for (const [names, price] of priceGroups) {
+  for (const name of names) bundled.set(name, price);
+}
+function validPrice(price) {
+  return !!price && [price.input, price.cache, price.output].every((n) => Number.isFinite(n) && n >= 0 && n <= 1e4) && price.input > 0 && price.cache <= price.input;
+}
+function readCatalog(file) {
+  try {
+    const info = fs6.lstatSync(file, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > 1048576) return;
+    const data = JSON.parse(fs6.readFileSync(file, "utf8"));
+    const updated = Date.parse(data.updatedAt);
+    if (data.schemaVersion === 1 && updated >= Date.parse(catalogDate) && data.pricing) {
+      return { updated, pricing: data.pricing, aliases: data.placeholders };
+    }
+  } catch {
+  }
+}
+var cachedHome = "";
+var expires = 0;
+var prices = bundled;
+var aliases = new Map(Object.entries(modelAliases));
+function refreshPrices() {
+  const home = process.env.GEMINI_HOME || path5.join(os2.homedir(), ".gemini");
+  const now = Date.now();
+  if (cachedHome === home && now < expires) return;
+  cachedHome = home;
+  expires = now + 6e4;
+  const dataDir = process.env.USAGE_MONITOR_DATA_DIR || path5.join(home, "antigravity/sidecar_data/usage-monitor/panel/data");
+  const sources = [
+    readCatalog(path5.join(home, "config/plugins/usage-monitor/pricing-catalog.json")),
+    readCatalog(path5.join(dataDir, "remote_pricing_cache.json"))
+  ].filter((source) => source !== void 0).sort((a, b) => a.updated - b.updated);
+  prices = new Map(bundled);
+  aliases = new Map(Object.entries(modelAliases));
+  for (const source of sources) {
+    for (const [name, price] of Object.entries(source.pricing)) {
+      if (validPrice(price)) prices.set(name, price);
+    }
+    for (const [key, entry] of Object.entries(source.aliases ?? {})) {
+      if (entry && typeof entry === "object" && "modelId" in entry && typeof entry.modelId === "string") {
+        aliases.set(key, entry.modelId);
+      }
+    }
+  }
+}
+function modelPrice(model, at = Date.now()) {
+  if (!model || typeof model !== "string") return;
+  refreshPrices();
+  const raw = model.trim().split("/").at(-1) ?? "";
+  const id = aliases.get(raw.toUpperCase()) ?? raw.toLowerCase().replace(/[ ()_]+/g, "-").replace(/-$/, "");
+  const tier = normalizeModelId(id);
+  const base = tier.replace(/-(?:extra-low|xhigh|high|medium|low|max|thinking|tiered|latest|00[1-9])$/, "");
+  const price = prices.get(id) ?? prices.get(tier) ?? prices.get(tier.replace(/\./g, "-")) ?? prices.get(base) ?? prices.get(base.replace(/\./g, "-"));
+  if (!price || !Array.isArray(price.phases)) return price;
+  return price.phases.find((phase) => validPrice(phase) && (phase.from === void 0 || typeof phase.from === "string" && Date.parse(phase.from) <= at) && (phase.until === void 0 || typeof phase.until === "string" && at < Date.parse(phase.until))) ?? price;
+}
+
+// src/upstream/penro-controls.js
+import fs7 from "node:fs";
 import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
 import { join as join2 } from "node:path";
 function location(key, root) {
@@ -9373,18 +9739,18 @@ function location(key, root) {
 function readControls(key, logger, shadowDir) {
   const { root, dir, file } = location(key, shadowDir);
   try {
-    if (!fs6.lstatSync(root).isDirectory() || !fs6.lstatSync(dir).isDirectory())
+    if (!fs7.lstatSync(root).isDirectory() || !fs7.lstatSync(dir).isDirectory())
       throw Error("Unsafe control directory");
-    const info = fs6.lstatSync(file);
+    const info = fs7.lstatSync(file);
     if (!info.isFile() || info.nlink !== 1 || info.size > 512) throw Error("Unsafe control file");
-    const fd = fs6.openSync(file, fs6.constants.O_RDONLY | (fs6.constants.O_NOFOLLOW || 0) | (fs6.constants.O_NONBLOCK || 0));
+    const fd = fs7.openSync(file, fs7.constants.O_RDONLY | (fs7.constants.O_NOFOLLOW || 0) | (fs7.constants.O_NONBLOCK || 0));
     try {
       if (!shadowFileIdentity(file, fd)) throw Error("Invalid control file");
-      const { frozen, preset } = JSON.parse(fs6.readFileSync(fd, "utf8"));
+      const { frozen, preset } = JSON.parse(fs7.readFileSync(fd, "utf8"));
       if (typeof frozen !== "boolean") throw Error("Invalid control data");
       return { frozen, preset: preset === void 0 ? void 0 : resolvePreset(preset) };
     } finally {
-      fs6.closeSync(fd);
+      fs7.closeSync(fd);
     }
   } catch (error) {
     if (error.code === "ENOENT") return {};
@@ -9397,21 +9763,21 @@ function saveControls(key, value, shadowDir) {
   ensureShadowDirIdentity(root);
   const parent = ensureShadowDirIdentity(dir);
   const temp = file + "." + randomUUID3();
-  const fd = fs6.openSync(temp, "wx", 384);
+  const fd = fs7.openSync(temp, "wx", 384);
   try {
     try {
       tightenCreatedShadow(temp, fd);
-      fs6.writeFileSync(fd, JSON.stringify(value) + "\n");
-      fs6.fsyncSync(fd);
+      fs7.writeFileSync(fd, JSON.stringify(value) + "\n");
+      fs7.fsyncSync(fd);
       if (!parent || directoryIdentity(dir) !== parent || !shadowFileIdentity(temp, fd))
         throw Error("Control file changed");
     } finally {
-      fs6.closeSync(fd);
+      fs7.closeSync(fd);
     }
-    fs6.renameSync(temp, file);
+    fs7.renameSync(temp, file);
   } catch (error) {
     try {
-      fs6.unlinkSync(temp);
+      fs7.unlinkSync(temp);
     } catch {
     }
     throw error;
@@ -9474,6 +9840,24 @@ function checkedSession(store, id) {
   if (!canonical || !store.hasSession(canonical)) throw Error("Unknown Live Compact session");
   return canonical;
 }
+function estimatedSavingsUsd(model, ingressTokens, entries) {
+  const price = modelPrice(model);
+  if (!price) return null;
+  let savings = ingressTokens * price.input;
+  for (const batch of Map.groupBy(entries, (row) => row.createdAt).values()) {
+    const cuts = batch.filter((row) => row.triggerType !== "stage-fold");
+    const rewrite = drainRewrite(cuts.map((row) => ({
+      kind: "cut",
+      saved: row.savedTokens,
+      afterPrefix: row.rewriteTokens
+    })));
+    const foldRewrite = batch.reduce((max, row) => row.triggerType === "stage-fold" ? Math.max(max, row.rewriteTokens) : max, 0);
+    const cutSavings = cuts.reduce((sum, row) => sum + row.savedTokens, 0);
+    const saved = batch.reduce((sum, row) => sum + row.savedTokens, 0);
+    savings += saved * price.cache - Math.max(rewrite, foldRewrite - cutSavings) * (price.input - price.cache);
+  }
+  return savings / 1e6;
+}
 function sessionStatus(store, settings, id) {
   const sessionId = checkedSession(store, id);
   const active = effectiveSessionSettings(settings, sessionId);
@@ -9491,6 +9875,7 @@ function sessionStatus(store, settings, id) {
     activeTokens,
     peakTokens: Math.max(activeTokens, usage?.peakTokens ?? 0),
     savedTokens: entries.reduce((sum, row) => sum + row.savedTokens, ingress.savedTokens),
+    estimatedSavingsUsd: estimatedSavingsUsd(runtime.model, ingress.savedTokens, entries),
     cacheHitRate: usage?.promptTokens ? (usage.cacheReads ?? 0) / usage.promptTokens : null,
     offloads: ingress.offloads,
     cuts: entries.length - folds,
@@ -11161,8 +11546,8 @@ var diagnostic = /error\b|exception\b|\b(?:fail(?:ed)?|fatal|panic:|traceback|TS
 function touchesVault(name, args) {
   const root = resolve2(shadowDirectory2());
   if (readTargets(name, args, root).length) return true;
-  for (const path18 of collectReadTargets(name, args, root)) {
-    let full = resolve2(path18);
+  for (const path19 of collectReadTargets(name, args, root)) {
+    let full = resolve2(path19);
     try {
       full = realpathSync3(full);
     } catch {
@@ -11305,7 +11690,7 @@ function offload(engine, exec, result, controller, settings) {
 
 // src/economics/penro-ingress.ts
 var AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
-var aliases = {
+var aliases2 = {
   [AGY_CONTEXT_TOOL_NAME]: "live_compact_context",
   view_file: "read_file",
   view_content_chunk: "read_file",
@@ -11327,7 +11712,7 @@ var aliases = {
 };
 function normalizeToolName(name) {
   const clean2 = name.trim();
-  return Object.hasOwn(aliases, clean2) ? aliases[clean2] : clean2;
+  return Object.hasOwn(aliases2, clean2) ? aliases2[clean2] : clean2;
 }
 function sameToolName(a, b) {
   return normalizeToolName(a).toLowerCase() === normalizeToolName(b).toLowerCase();
@@ -11835,7 +12220,7 @@ function retryStep(grant, groups) {
 }
 function openSession(runtime, groups, settings, totalTokens, id, exec) {
   const events = /* @__PURE__ */ new Map();
-  const prices = /* @__PURE__ */ new Map();
+  const prices2 = /* @__PURE__ */ new Map();
   const owners = /* @__PURE__ */ new Map();
   const seqs = /* @__PURE__ */ new Map();
   const plans = [];
@@ -11861,7 +12246,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
       const tokens = last ? Math.max(0, remaining) : Math.max(0, Math.min(remaining, estimateMessage(message)));
       remaining -= tokens;
       ids.push(seq);
-      prices.set(message, tokens);
+      prices2.set(message, tokens);
       owners.set(seq, group);
       events.set(seq, {
         type: message.role === "tool" ? "tool/result" : message.role + "/message",
@@ -11905,7 +12290,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
   });
   const nodes = [...events.keys()].sort((a, b) => a - b);
   const surface = { nodes, contentGeneration: 0 };
-  const priceOf = (msg, fallback) => msg ? prices.get(msg) ?? estimateMessage(msg) : fallback;
+  const priceOf = (msg, fallback) => msg ? prices2.get(msg) ?? estimateMessage(msg) : fallback;
   let lastPrune;
   const session = {
     id,
@@ -11929,7 +12314,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
       } else if (type === "user/message" && "content" in data) {
         const replaceOp = opts?.surfaceOp && typeof opts.surfaceOp === "object" ? opts.surfaceOp : void 0;
         const tokens = estimateMessage(data);
-        prices.set(data, tokens);
+        prices2.set(data, tokens);
         events.set(seq, {
           type: "user/message",
           seq,
@@ -12457,7 +12842,7 @@ ${sections.join("\n\n")}`;
 function isSpineFoldToolName(name) {
   return name === AGY_CONTEXT_TOOL_NAME || name === "live_compact_context" || name === "context" || /^mcp_.+_spine_context$/.test(name);
 }
-function bindPendingStageFoldsInWorking(working, conversationKey, store, settings) {
+function bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs) {
   const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
   if (unbound.length === 0) return 0;
@@ -12563,7 +12948,7 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
           rewriteTokens: afterTok + suffixTok,
           triggerType: "stage-fold",
           stepEndSeq: end,
-          createdAt: Date.now()
+          createdAt: nowMs
         };
         if (correction) next.splice(end + 1, 0, ...replacement);
         else next.splice(sIdx, end - sIdx + 1, ...replacement);
@@ -13002,7 +13387,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     replayedCuts++;
   }
   const preFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);
-  const stageFoldsBound = !guard && settings.stageFold ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings) : 0;
+  const stageFoldsBound = !guard && settings.stageFold ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs) : 0;
   if (stageFoldsBound > 0) {
     const postFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);
     rebasePenroSurface(penro, postFoldBindTokens - preFoldBindTokens);
@@ -13472,8 +13857,8 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
 
 // src/storage/shadow-db.ts
 import { randomUUID as randomUUID5 } from "node:crypto";
-import fs7 from "node:fs";
-import path5 from "node:path";
+import fs8 from "node:fs";
+import path6 from "node:path";
 
 // src/upstream/source.json
 var source_default = {
@@ -15144,15 +15529,15 @@ var SqliteSpineStore = class {
 };
 function removeFileLock(dir, marker) {
   try {
-    if (marker) fs7.unlinkSync(path5.join(dir, marker));
-    fs7.rmdirSync(dir);
+    if (marker) fs8.unlinkSync(path6.join(dir, marker));
+    fs8.rmdirSync(dir);
   } catch {
   }
 }
 function recoverFileLock(dir) {
   try {
-    if (!fs7.lstatSync(dir).isDirectory()) return;
-    const entries = fs7.readdirSync(dir, { withFileTypes: true });
+    if (!fs8.lstatSync(dir).isDirectory()) return;
+    const entries = fs8.readdirSync(dir, { withFileTypes: true });
     if (entries.length === 0) return removeFileLock(dir);
     const marker = entries[0];
     if (entries.length !== 1 || !marker?.isFile()) return;
@@ -15172,7 +15557,7 @@ var FileSpineStore = class {
     this.shadowDir = shadowDir;
     this.dbPath = storeFile;
     this.maxBytes = maxBytes;
-    if (!fs7.existsSync(storeFile) || !Object.keys(this.readState().gatewayLeases).length) return;
+    if (!fs8.existsSync(storeFile) || !Object.keys(this.readState().gatewayLeases).length) return;
     this.withFileLock(() => {
       const state = this.readState();
       const now = Date.now();
@@ -15197,11 +15582,11 @@ var FileSpineStore = class {
     return b.byteLen + Buffer.byteLength(b.metaJson || "{}", "utf8");
   }
   readState() {
-    if (!fs7.existsSync(this.dbPath)) {
+    if (!fs8.existsSync(this.dbPath)) {
       return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
     }
     try {
-      const parsed = JSON.parse(fs7.readFileSync(this.dbPath, "utf8"));
+      const parsed = JSON.parse(fs8.readFileSync(this.dbPath, "utf8"));
       const forkLineages = parsed.forkLineages && typeof parsed.forkLineages === "object" && !Array.isArray(parsed.forkLineages) ? parsed.forkLineages : {};
       return {
         blobs: parsed.blobs ?? {},
@@ -15218,8 +15603,8 @@ var FileSpineStore = class {
   }
   writeState(data) {
     const tmp = `${this.dbPath}.tmp-${process.pid}-${Date.now()}`;
-    fs7.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 384 });
-    fs7.renameSync(tmp, this.dbPath);
+    fs8.writeFileSync(tmp, JSON.stringify(data), { encoding: "utf8", mode: 384 });
+    fs8.renameSync(tmp, this.dbPath);
   }
   bindSessionAlias(aliasKey, canonicalId) {
     const a = aliasKey.trim();
@@ -15295,9 +15680,9 @@ var FileSpineStore = class {
   saveForkLineage(childId, lineage) {
     try {
       return this.withFileLock(() => {
-        if (fs7.existsSync(this.dbPath)) {
+        if (fs8.existsSync(this.dbPath)) {
           try {
-            const parsed = JSON.parse(fs7.readFileSync(this.dbPath, "utf8"));
+            const parsed = JSON.parse(fs8.readFileSync(this.dbPath, "utf8"));
             if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
           } catch {
             return false;
@@ -15408,13 +15793,13 @@ var FileSpineStore = class {
     const lockPath = this.dbPath + ".lock";
     const deadline = performance.now() + 5e3;
     const marker = "owner-" + process.pid + "-" + randomUUID5();
-    const staging = fs7.mkdtempSync(lockPath + ".tmp-");
+    const staging = fs8.mkdtempSync(lockPath + ".tmp-");
     let acquired = false;
     try {
-      fs7.writeFileSync(path5.join(staging, marker), "", { flag: "wx", mode: 384 });
+      fs8.writeFileSync(path6.join(staging, marker), "", { flag: "wx", mode: 384 });
       while (!acquired) {
         try {
-          fs7.renameSync(staging, lockPath);
+          fs8.renameSync(staging, lockPath);
           acquired = true;
         } catch (err) {
           const code = err.code;
@@ -15848,12 +16233,12 @@ var FileSpineStore = class {
 };
 async function openSpineStore(shadowDir, maxBytes = 268435456) {
   if (!ensureSecureSpineDir(shadowDir)) throw new Error("Shadow directory unavailable");
-  const sqlitePath = path5.join(shadowDir, "spine.db");
+  const sqlitePath = path6.join(shadowDir, "spine.db");
   const opened = await tryOpenNodeSqlite(sqlitePath);
   if (opened) {
     try {
-      if (process.platform !== "win32" && fs7.existsSync(sqlitePath)) {
-        fs7.chmodSync(sqlitePath, 384);
+      if (process.platform !== "win32" && fs8.existsSync(sqlitePath)) {
+        fs8.chmodSync(sqlitePath, 384);
       }
     } catch {
     }
@@ -15864,7 +16249,7 @@ async function openSpineStore(shadowDir, maxBytes = 268435456) {
       throw error;
     }
   }
-  const fallbackPath = path5.join(shadowDir, "spine-v3-fallback.json");
+  const fallbackPath = path6.join(shadowDir, "spine-v3-fallback.json");
   return new FileSpineStore(shadowDir, fallbackPath, maxBytes);
 }
 function createSqliteSpineStoreWithDriver(shadowDir, dbPath, db, hasFts5, maxBytes = 268435456) {
@@ -15874,19 +16259,19 @@ function createSqliteSpineStoreWithDriver(shadowDir, dbPath, db, hasFts5, maxByt
 // src/surfaces/bridge-manager.ts
 import { spawnSync } from "node:child_process";
 import { randomUUID as randomUUID6 } from "node:crypto";
-import fs9 from "node:fs";
+import fs10 from "node:fs";
 import http from "node:http";
-import os3 from "node:os";
-import path8 from "node:path";
+import os4 from "node:os";
+import path9 from "node:path";
 
 // src/bridge/ide-settings.ts
-import fs8 from "node:fs";
-import os2 from "node:os";
-import path6 from "node:path";
+import fs9 from "node:fs";
+import os3 from "node:os";
+import path7 from "node:path";
 function ideSettingsPaths() {
-  const home = os2.homedir();
-  const root = process.platform === "win32" ? process.env.APPDATA || path6.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path6.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path6.join(home, ".config");
-  return ["Antigravity IDE", "Antigravity", path6.join("Google", "Antigravity")].map((name) => path6.join(root, name, "User", "settings.json"));
+  const home = os3.homedir();
+  const root = process.platform === "win32" ? process.env.APPDATA || path7.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path7.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path7.join(home, ".config");
+  return ["Antigravity IDE", "Antigravity", path7.join("Google", "Antigravity")].map((name) => path7.join(root, name, "User", "settings.json"));
 }
 var endpointKey = "jetski.cloudCodeUrl";
 function parseIdeSettings(text) {
@@ -15933,8 +16318,8 @@ function parseIdeSettings(text) {
 function readIdeProxy() {
   const proxies = /* @__PURE__ */ new Map();
   for (const file of ideSettingsPaths()) {
-    if (!fs8.existsSync(file)) continue;
-    const { settings } = parseIdeSettings(fs8.readFileSync(file, "utf8"));
+    if (!fs9.existsSync(file)) continue;
+    const { settings } = parseIdeSettings(fs9.readFileSync(file, "utf8"));
     const address = settings["http.proxy"];
     if (typeof address !== "string" || !address.trim()) continue;
     const rules = settings["http.noProxy"];
@@ -15948,7 +16333,7 @@ function readIdeProxy() {
 // src/bridge/proxy.ts
 import { execFile } from "node:child_process";
 import net from "node:net";
-import path7 from "node:path";
+import path8 from "node:path";
 import { promisify } from "node:util";
 function hostname(url2) {
   return url2.hostname.replace(/^\[|\]$/g, "");
@@ -16052,7 +16437,7 @@ function selectWindowsProxy(config, target) {
 }
 var run = promisify(execFile);
 async function readWindowsProxy() {
-  const registry = path7.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
+  const registry = path8.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
   const { stdout } = await run(registry, [
     "query",
     "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
@@ -16128,7 +16513,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
   let record2;
   try {
     const scoped = clientScope();
-    record2 = JSON.parse(fs9.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
+    record2 = JSON.parse(fs10.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
     if (scoped && (record2.instance !== scoped.instance || legacyAgent)) return offline;
     if (record2.port !== port || !processExists(record2.pid)) return offline;
     if (legacyAgent && (scoped || record2.pid === process.pid || record2.instance !== void 0 || record2.host !== "127.0.0.1" || !validTimestamp(record2.startedAt))) return offline;
@@ -16164,6 +16549,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             resolve4(offline);
             return;
           }
+          const { localCut, ingressOffload, stageFold } = info.layers ?? {};
           resolve4({
             alive: true,
             port,
@@ -16182,6 +16568,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : void 0,
             mode: typeof info.mode === "string" ? info.mode : void 0,
+            layers: typeof localCut === "boolean" && typeof ingressOffload === "boolean" && typeof stageFold === "boolean" ? { localCut, ingressOffload, stageFold } : void 0,
             codeAssistUpstream: typeof info.codeAssistUpstream === "string" ? safeOrigin(info.codeAssistUpstream) : void 0,
             proxyRoute: typeof info.proxyRoute === "string" ? info.proxyRoute : void 0
           });
@@ -16197,15 +16584,15 @@ function validTimestamp(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 function regularFile(file) {
-  const stat = fs9.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs10.lstatSync(file, { throwIfNoEntry: false });
   return stat?.isFile() && stat.nlink === 1;
 }
 function readBackup(dir) {
-  const file = path8.join(dir, "bridge-setup-backup.json");
+  const file = path9.join(dir, "bridge-setup-backup.json");
   if (!regularFile(file)) return void 0;
-  const data = JSON.parse(fs9.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs10.readFileSync(file, "utf8"));
   const match = typeof data?.bridgeUrl === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(data.bridgeUrl);
-  const paths = ideSettingsPaths().filter((file2) => path8.basename(path8.dirname(path8.dirname(file2))) === "Antigravity");
+  const paths = ideSettingsPaths().filter((file2) => path9.basename(path9.dirname(path9.dirname(file2))) === "Antigravity");
   const savedValue = (value) => value === null || typeof value === "string" && !value.includes("\0");
   if (!match || Number(match[1]) > 65535 || !validTimestamp(data.installedAt) || !savedValue(data.prevWinUserCloudCodeUrl) || !Array.isArray(data.ideBackups) || data.ideBackups.some((item) => !item || !paths.includes(item.path) || typeof item.existedBefore !== "boolean" || !savedValue(item.prevJetskiUrl) || !item.existedBefore && item.prevJetskiUrl !== null) || new Set(data.ideBackups.map((item) => item.path)).size !== data.ideBackups.length || data.autostartFile !== void 0 && typeof data.autostartFile !== "string" || data.desktopLauncherFile !== void 0 && typeof data.desktopLauncherFile !== "string" || "recovery" in data || "generated" in data) {
     throw Error("Invalid legacy Bridge backup");
@@ -16218,7 +16605,7 @@ function managedBridgeUrl(dir) {
 }
 function restoreWindowsEndpoint(backup) {
   if (process.platform !== "win32") return false;
-  const exe = path8.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const exe = path9.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$old = [Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')",
@@ -16241,20 +16628,20 @@ function restoreIde(backup) {
   for (const item of backup.ideBackups) {
     const file = item.path;
     if (!regularFile(file)) continue;
-    const source = fs9.readFileSync(file, "utf8");
+    const source = fs10.readFileSync(file, "utf8");
     const ide = parseIdeSettings(source);
     if (ide.endpoint !== backup.bridgeUrl) continue;
     if (!item.existedBefore && source === original) {
-      fs9.unlinkSync(file);
+      fs10.unlinkSync(file);
     } else {
       const text = ide.changeEndpoint(item.prevJetskiUrl);
       const temp = file + "." + randomUUID6() + ".tmp";
       try {
-        fs9.writeFileSync(temp, text, { flag: "wx", mode: fs9.statSync(file).mode });
-        if (!regularFile(file) || fs9.readFileSync(file, "utf8") !== source) continue;
-        fs9.renameSync(temp, file);
+        fs10.writeFileSync(temp, text, { flag: "wx", mode: fs10.statSync(file).mode });
+        if (!regularFile(file) || fs10.readFileSync(file, "utf8") !== source) continue;
+        fs10.renameSync(temp, file);
       } finally {
-        fs9.rmSync(temp, { force: true });
+        fs10.rmSync(temp, { force: true });
       }
     }
     restored.push(file);
@@ -16262,8 +16649,8 @@ function restoreIde(backup) {
   return restored;
 }
 function removeExact(file, expected) {
-  if (!regularFile(file) || !fs9.readFileSync(file).equals(Buffer.from(expected))) return false;
-  fs9.unlinkSync(file);
+  if (!regularFile(file) || !fs10.readFileSync(file).equals(Buffer.from(expected))) return false;
+  fs10.unlinkSync(file);
   return true;
 }
 function removeLegacyFiles(dir, backup) {
@@ -16271,9 +16658,9 @@ function removeLegacyFiles(dir, backup) {
   const port = bridgeUrl.slice(bridgeUrl.lastIndexOf(":") + 1);
   const bundle = resolveInstalledBundlePath();
   if (process.platform === "win32") {
-    const local = process.env.LOCALAPPDATA || path8.join(os3.homedir(), "AppData", "Local");
-    const exe = path8.join(local, "Programs", "Antigravity", "Antigravity.exe");
-    const desktop2 = path8.join(dir, "launch-antigravity-desktop.cmd");
+    const local = process.env.LOCALAPPDATA || path9.join(os4.homedir(), "AppData", "Local");
+    const exe = path9.join(local, "Programs", "Antigravity", "Antigravity.exe");
+    const desktop2 = path9.join(dir, "launch-antigravity-desktop.cmd");
     if (backup.desktopLauncherFile === desktop2) {
       removeExact(desktop2, [
         "@echo off",
@@ -16287,8 +16674,8 @@ function removeLegacyFiles(dir, backup) {
         ""
       ].join("\r\n"));
     }
-    const root = process.env.APPDATA || path8.join(os3.homedir(), "AppData", "Roaming");
-    const startup = path8.join(root, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
+    const root = process.env.APPDATA || path9.join(os4.homedir(), "AppData", "Roaming");
+    const startup = path9.join(root, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
     return backup.autostartFile === startup && removeExact(startup, [
       'Set WshShell = CreateObject("WScript.Shell")',
       `WshShell.Run """${process.execPath}"" --no-warnings ""${bundle}"" gateway --port ${port}", 0, False`,
@@ -16296,12 +16683,12 @@ function removeLegacyFiles(dir, backup) {
     ].join("\r\n"));
   }
   const endpoint = `export CLOUD_CODE_URL="${bridgeUrl}"`;
-  removeExact(path8.join(dir, "env.sh"), [
+  removeExact(path9.join(dir, "env.sh"), [
     "# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:",
     endpoint,
     ""
   ].join("\n"));
-  const desktop = path8.join(dir, "launch-antigravity-desktop.sh");
+  const desktop = path9.join(dir, "launch-antigravity-desktop.sh");
   if (backup.desktopLauncherFile === desktop) {
     removeExact(desktop, [
       "#!/usr/bin/env bash",
@@ -16312,7 +16699,7 @@ function removeLegacyFiles(dir, backup) {
     ].join("\n"));
   }
   if (process.platform !== "darwin") return false;
-  const plist = path8.join(os3.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
+  const plist = path9.join(os4.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
   return backup.autostartFile === plist && removeExact(plist, [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -16327,7 +16714,7 @@ function removeLegacyFiles(dir, backup) {
   ].join("\n"));
 }
 async function stopLegacyListener(dir, port) {
-  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path8.join(dir, "bridge.pid"))) return false;
+  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path9.join(dir, "bridge.pid"))) return false;
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   try {
     const status = await probeListener(port, 450, dir, agent);
@@ -16368,8 +16755,8 @@ async function teardownBridgeEnvironment(settings) {
     const winUserEnvRestored = restoreWindowsEndpoint(backup);
     const autostartRemoved = removeLegacyFiles(dir, backup);
     const daemonStopped = await stopLegacyListener(dir, Number(new URL(backup.bridgeUrl).port || 80));
-    const file = path8.join(dir, "bridge-setup-backup.json");
-    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs9.unlinkSync(file);
+    const file = path9.join(dir, "bridge-setup-backup.json");
+    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs10.unlinkSync(file);
     return { daemonStopped, restoredIdeSettings, winUserEnvRestored, autostartRemoved };
   });
 }
@@ -16628,11 +17015,11 @@ async function runCliCommand(args) {
 }
 
 // src/surfaces/hook-handler.ts
-import fs13 from "node:fs";
+import fs14 from "node:fs";
 
 // src/host/hook-fold.ts
-import fs10 from "node:fs";
-import path9 from "node:path";
+import fs11 from "node:fs";
+import path10 from "node:path";
 var NON_RESULT_TYPES = /* @__PURE__ */ new Set([
   "USER_INPUT",
   "PLANNER_RESPONSE",
@@ -16674,14 +17061,14 @@ var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 function readJsonLines(filePath) {
   let stat;
   try {
-    stat = fs10.statSync(filePath);
+    stat = fs11.statSync(filePath);
   } catch {
     return [];
   }
   if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) return [];
   let text;
   try {
-    text = fs10.readFileSync(filePath, "utf8");
+    text = fs11.readFileSync(filePath, "utf8");
   } catch {
     return [];
   }
@@ -16700,8 +17087,8 @@ function readJsonLines(filePath) {
 function fullIndexFor(transcriptPath) {
   const map = /* @__PURE__ */ new Map();
   for (const name of ["transcript_full.jsonl"]) {
-    const fullPath = path9.join(path9.dirname(transcriptPath), name);
-    if (path9.resolve(fullPath) === path9.resolve(transcriptPath)) continue;
+    const fullPath = path10.join(path10.dirname(transcriptPath), name);
+    if (path10.resolve(fullPath) === path10.resolve(transcriptPath)) continue;
     for (const s of readJsonLines(fullPath)) {
       const key = stepIndexOf(s, -1);
       if (key >= 0) map.set(key, map.has(key) ? null : s);
@@ -16803,7 +17190,7 @@ function sameArgs(a, b) {
 }
 function normalizeToolName2(name) {
   const lower = name.trim().toLowerCase();
-  const aliases2 = {
+  const aliases3 = {
     view_file: "read_file",
     view_content_chunk: "read_file",
     run_command: "execute_bash",
@@ -16813,7 +17200,7 @@ function normalizeToolName2(name) {
     edit_notebook: "write_to_file",
     propose_code: "edit_file"
   };
-  return aliases2[lower] ?? lower;
+  return aliases3[lower] ?? lower;
 }
 function envelopeFromStep(step, input) {
   const full = isTruncated(step) ? fullIndexFor(input.transcriptPath) : void 0;
@@ -17008,7 +17395,7 @@ function evaluateHookFoldNotice(params) {
   if (isRecallTool(toolName, input?.toolCall?.args)) {
     return { text: cleanOutput, attachedNotice: false };
   }
-  if (!transcriptPath || !fs10.existsSync(transcriptPath)) {
+  if (!transcriptPath || !fs11.existsSync(transcriptPath)) {
     return { text: cleanOutput, attachedNotice: false };
   }
   try {
@@ -17074,8 +17461,8 @@ ${notice}`,
 
 // src/host/mcp-binding.ts
 import crypto4 from "node:crypto";
-import fs11 from "node:fs";
-import path10 from "node:path";
+import fs12 from "node:fs";
+import path11 from "node:path";
 var BINDING_TTL_MS = 12e4;
 var BINDINGS_SUBDIR = "mcp-bindings";
 var CONTEXT_ACTIONS = /* @__PURE__ */ new Set(["context", "live_compact_context", "read", "find", "fold", "replace"]);
@@ -17169,7 +17556,7 @@ function extractContextArgs(nameRaw, args) {
   return isContextToolName(name) ? args : void 0;
 }
 function bindingsDir(shadowDir) {
-  return path10.join(shadowDir, BINDINGS_SUBDIR);
+  return path11.join(shadowDir, BINDINGS_SUBDIR);
 }
 function isBindingRecord(value) {
   if (!isRecord4(value)) return false;
@@ -17177,7 +17564,7 @@ function isBindingRecord(value) {
 }
 function removeQuietly(file) {
   try {
-    fs11.rmSync(file, { force: true });
+    fs12.rmSync(file, { force: true });
   } catch {
   }
 }
@@ -17185,17 +17572,17 @@ function loadActiveBindings(shadowDir) {
   const dir = bindingsDir(shadowDir);
   let names;
   try {
-    names = fs11.readdirSync(dir);
+    names = fs12.readdirSync(dir);
   } catch {
     return [];
   }
   const now = Date.now();
   const active = [];
   for (const name of names) {
-    const file = path10.join(dir, name);
+    const file = path11.join(dir, name);
     if (name.includes(".tmp") || name.includes(".claim.")) {
       try {
-        if (now - fs11.statSync(file).mtimeMs > BINDING_TTL_MS * 2) removeQuietly(file);
+        if (now - fs12.statSync(file).mtimeMs > BINDING_TTL_MS * 2) removeQuietly(file);
       } catch {
       }
       continue;
@@ -17203,7 +17590,7 @@ function loadActiveBindings(shadowDir) {
     if (!name.endsWith(".json")) continue;
     let record2;
     try {
-      record2 = JSON.parse(fs11.readFileSync(file, "utf8"));
+      record2 = JSON.parse(fs12.readFileSync(file, "utf8"));
     } catch {
       removeQuietly(file);
       continue;
@@ -17239,7 +17626,7 @@ function recordMcpBinding(shadowDir, input) {
     const fingerprint = mcpBindingFingerprint(innerArgs);
     if (!fingerprint) return;
     const dir = bindingsDir(shadowDir);
-    fs11.mkdirSync(dir, { recursive: true, mode: 448 });
+    fs12.mkdirSync(dir, { recursive: true, mode: 448 });
     const now = Date.now();
     const id = sha256(callId ? `call:${conversationId}:${callId}` : `fp:${fingerprint}:${conversationId}:${crypto4.randomUUID()}`);
     const record2 = {
@@ -17251,11 +17638,11 @@ function recordMcpBinding(shadowDir, input) {
       createdAt: now,
       expiresAt: now + BINDING_TTL_MS
     };
-    const target = path10.join(dir, `${id}.json`);
+    const target = path11.join(dir, `${id}.json`);
     const tmp = `${target}.${process.pid}.${crypto4.randomUUID()}.tmp`;
     try {
-      fs11.writeFileSync(tmp, JSON.stringify(record2), { encoding: "utf8", mode: 384, flag: "wx" });
-      fs11.renameSync(tmp, target);
+      fs12.writeFileSync(tmp, JSON.stringify(record2), { encoding: "utf8", mode: 384, flag: "wx" });
+      fs12.renameSync(tmp, target);
     } finally {
       removeQuietly(tmp);
     }
@@ -17265,12 +17652,12 @@ function recordMcpBinding(shadowDir, input) {
 function consumeBinding(file) {
   const claim = `${file}.claim.${process.pid}.${crypto4.randomUUID()}`;
   try {
-    fs11.renameSync(file, claim);
+    fs12.renameSync(file, claim);
   } catch {
     return void 0;
   }
   try {
-    const parsed = JSON.parse(fs11.readFileSync(claim, "utf8"));
+    const parsed = JSON.parse(fs12.readFileSync(claim, "utf8"));
     return isBindingRecord(parsed) ? parsed : void 0;
   } catch {
     return void 0;
@@ -17322,8 +17709,8 @@ function resolveMcpBinding(shadowDir, args, meta) {
 }
 
 // src/host/fork-lineage.ts
-import fs12 from "node:fs";
-import path11 from "node:path";
+import fs13 from "node:fs";
+import path12 from "node:path";
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var SHA256_RE = /^[0-9a-f]{64}$/;
 var MAX_INHERITED_STEPS = 1e5;
@@ -17390,8 +17777,8 @@ function sameFilePath(a, b) {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 function isInside(parentDir, candidate) {
-  const rel = path11.relative(parentDir, candidate);
-  return rel !== "" && !rel.startsWith("..") && !path11.isAbsolute(rel);
+  const rel = path12.relative(parentDir, candidate);
+  return rel !== "" && !rel.startsWith("..") && !path12.isAbsolute(rel);
 }
 function resolveConversationLayout(store, input) {
   const transcriptPath = input.transcriptPath;
@@ -17399,18 +17786,18 @@ function resolveConversationLayout(store, input) {
     return void 0;
   }
   try {
-    const requested = path11.resolve(transcriptPath);
-    const base = path11.basename(requested).toLowerCase();
+    const requested = path12.resolve(transcriptPath);
+    const base = path12.basename(requested).toLowerCase();
     if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
-    const logsDir = path11.dirname(requested);
-    const systemDir = path11.dirname(logsDir);
-    const sessionDir2 = path11.dirname(systemDir);
-    const brainDir = path11.dirname(sessionDir2);
-    const profileRoot = path11.dirname(brainDir);
-    if (path11.basename(logsDir).toLowerCase() !== "logs" || path11.basename(systemDir) !== ".system_generated" || path11.basename(brainDir).toLowerCase() !== "brain") {
+    const logsDir = path12.dirname(requested);
+    const systemDir = path12.dirname(logsDir);
+    const sessionDir2 = path12.dirname(systemDir);
+    const brainDir = path12.dirname(sessionDir2);
+    const profileRoot = path12.dirname(brainDir);
+    if (path12.basename(logsDir).toLowerCase() !== "logs" || path12.basename(systemDir) !== ".system_generated" || path12.basename(brainDir).toLowerCase() !== "brain") {
       return void 0;
     }
-    const childDirId = path11.basename(sessionDir2);
+    const childDirId = path12.basename(sessionDir2);
     const childCanonical = canonicalSessionId(store, childDirId);
     if (!childCanonical) return void 0;
     const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
@@ -17418,17 +17805,17 @@ function resolveConversationLayout(store, input) {
     for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
       if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
     }
-    const realProfileRoot = fs12.realpathSync(profileRoot);
-    const realBrainDir = fs12.realpathSync(brainDir);
-    const realTranscript = fs12.realpathSync(requested);
-    const expectedTranscript = path11.join(realBrainDir, path11.basename(sessionDir2), ".system_generated", "logs", path11.basename(requested));
+    const realProfileRoot = fs13.realpathSync(profileRoot);
+    const realBrainDir = fs13.realpathSync(brainDir);
+    const realTranscript = fs13.realpathSync(requested);
+    const expectedTranscript = path12.join(realBrainDir, path12.basename(sessionDir2), ".system_generated", "logs", path12.basename(requested));
     if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
     if (!isInside(realProfileRoot, realTranscript)) return void 0;
-    const conversationsDir = path11.join(realProfileRoot, "conversations");
-    const realConversationsDir = fs12.realpathSync(conversationsDir);
-    const childDbPath = path11.join(realConversationsDir, childDirId.toLowerCase() + ".db");
-    if (!sameFilePath(fs12.realpathSync(childDbPath), childDbPath)) return void 0;
-    const stat = fs12.lstatSync(childDbPath);
+    const conversationsDir = path12.join(realProfileRoot, "conversations");
+    const realConversationsDir = fs13.realpathSync(conversationsDir);
+    const childDbPath = path12.join(realConversationsDir, childDirId.toLowerCase() + ".db");
+    if (!sameFilePath(fs13.realpathSync(childDbPath), childDbPath)) return void 0;
+    const stat = fs13.lstatSync(childDbPath);
     if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
     return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
   } catch {
@@ -17589,10 +17976,10 @@ function verifyForkBoundary(store, layout) {
     if (!ref) return void 0;
     const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
     if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
-    const conversationsDir = fs12.realpathSync(path11.join(layout.profileRoot, "conversations"));
-    const parentDbPath = path11.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
-    if (!sameFilePath(fs12.realpathSync(parentDbPath), parentDbPath)) return void 0;
-    const parentStat = fs12.lstatSync(parentDbPath);
+    const conversationsDir = fs13.realpathSync(path12.join(layout.profileRoot, "conversations"));
+    const parentDbPath = path12.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
+    if (!sameFilePath(fs13.realpathSync(parentDbPath), parentDbPath)) return void 0;
+    const parentStat = fs13.lstatSync(parentDbPath);
     if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
     parentDb = openReadonlyConversationDb(parentDbPath);
     const parentMeta = readTrajectoryMeta(parentDb);
@@ -17966,7 +18353,7 @@ async function dispatchHook(event, input) {
 async function runHookCommand(eventArg) {
   let output = {};
   try {
-    const input = JSON.parse(decodeToolBuffer(fs13.readFileSync(0)));
+    const input = JSON.parse(decodeToolBuffer(fs14.readFileSync(0)));
     output = await dispatchHook((eventArg ?? "").trim().toLowerCase(), input);
   } catch {
   }
@@ -18053,9 +18440,9 @@ import { randomUUID as randomUUID12 } from "node:crypto";
 // src/bridge/startup.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
 import { spawn } from "node:child_process";
-import fs15 from "node:fs";
-import os5 from "node:os";
-import path14 from "node:path";
+import fs16 from "node:fs";
+import os6 from "node:os";
+import path15 from "node:path";
 import { setTimeout as delay4 } from "node:timers/promises";
 
 // src/bridge/endpoint.ts
@@ -18063,8 +18450,8 @@ import { randomInt, randomUUID as randomUUID7 } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync as lstatSync3, mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import net2 from "node:net";
-import os4 from "node:os";
-import path12 from "node:path";
+import os5 from "node:os";
+import path13 from "node:path";
 async function reserveLoopback(server, port) {
   for (let attempt = 0; ; attempt++) {
     const candidate = port === 0 ? randomInt(49152, 65536) : port;
@@ -18080,8 +18467,8 @@ async function reserveLoopback(server, port) {
   }
 }
 async function openClientEndpoint(port = 0) {
-  const directory2 = process.platform === "win32" ? void 0 : mkdtempSync(path12.join(os4.tmpdir(), "agy-"));
-  const socketPath = directory2 ? path12.join(directory2, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID7();
+  const directory2 = process.platform === "win32" ? void 0 : mkdtempSync(path13.join(os5.tmpdir(), "agy-"));
+  const socketPath = directory2 ? path13.join(directory2, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID7();
   const pending = /* @__PURE__ */ new Set();
   const peers = /* @__PURE__ */ new Map();
   const sockets = /* @__PURE__ */ new Set();
@@ -18197,7 +18584,7 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parentPort, Worker, workerData as workerData2 } from "node:worker_threads";
 
 // src/surfaces/spine-bridge.ts
-import fs14 from "node:fs";
+import fs15 from "node:fs";
 import http4 from "node:http";
 import { createHash as createHash7, randomUUID as randomUUID8 } from "node:crypto";
 
@@ -19149,10 +19536,10 @@ async function startSpineBridge(opts = {}) {
       const info = { pid: process.pid, port: listenPort, host, instance, startedAt: workerStartedAt };
       const pending = pidFile + "." + instance + ".tmp";
       try {
-        fs14.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
-        fs14.renameSync(pending, pidFile);
+        fs15.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
+        fs15.renameSync(pending, pidFile);
       } finally {
-        fs14.rmSync(pending, { force: true });
+        fs15.rmSync(pending, { force: true });
       }
     }
   } catch (error) {
@@ -19529,7 +19916,7 @@ function startHostedBridge(settings, options = {}) {
 // src/bridge/windows-login.ts
 import { execFile as execFile2 } from "node:child_process";
 import { createHash as createHash8 } from "node:crypto";
-import path13 from "node:path";
+import path14 from "node:path";
 import { promisify as promisify2 } from "node:util";
 var common = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -19800,7 +20187,7 @@ async function windowsLogin(action, spec) {
     throw Error("Windows Task Scheduler is unavailable");
   }
   const { id, port, dir, bundle, node } = spec;
-  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || !Number.isInteger(port) || port < 1 || port > 65535 || ![dir, node, bundle].every((file) => /^[a-z]:[\\/]/i.test(file) && !/[\x00-\x1f"]/.test(file)) || path13.basename(node).toLowerCase() !== "node.exe" || path13.basename(bundle) !== "agy-live-compact.mjs") {
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || !Number.isInteger(port) || port < 1 || port > 65535 || ![dir, node, bundle].every((file) => /^[a-z]:[\\/]/i.test(file) && !/[\x00-\x1f"]/.test(file)) || path14.basename(node).toLowerCase() !== "node.exe" || path14.basename(bundle) !== "agy-live-compact.mjs") {
     throw Error("Invalid Bridge login specification");
   }
   const { shared, command } = launchSource(spec);
@@ -19814,7 +20201,7 @@ async function windowsLogin(action, spec) {
     "$expectedArgs = $prefix + $command + [char]34",
     manage
   ].join("\n");
-  const powershell = path13.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const powershell = path14.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const { stdout } = await promisify2(execFile2)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     windowsHide: true,
     timeout: 12e3,
@@ -19830,33 +20217,43 @@ async function windowsLogin(action, spec) {
 
 // src/bridge/startup.ts
 var launchTimeout = 12e3;
-var restartNote = "\u5DF2\u5F00\u542F\u3002\u5B8C\u5168\u9000\u51FA\u5E76\u91CD\u65B0\u6253\u5F00 AGY \u540E\u751F\u6548\u3002";
-var conflictNote = "\u5F53\u524D\u7528\u6237\u5DF2\u6709\u5176\u4ED6\u6A21\u578B\u5730\u5740\u6216\u542F\u52A8\u914D\u7F6E\uFF0C\u65E0\u6CD5\u5F00\u542F Bridge\u3002";
+var bridgeNotes = {
+  bridgeRestart: "\u5DF2\u5F00\u542F\u3002\u5B8C\u5168\u9000\u51FA\u5E76\u91CD\u65B0\u6253\u5F00 AGY \u540E\u751F\u6548\u3002",
+  bridgeConflict: "\u5F53\u524D\u7528\u6237\u5DF2\u6709\u5176\u4ED6\u6A21\u578B\u5730\u5740\u6216\u542F\u52A8\u914D\u7F6E\uFF0C\u65E0\u6CD5\u5F00\u542F Bridge\u3002",
+  bridgeLegacy: "\u68C0\u6D4B\u5230\u65E7\u7248 Bridge \u914D\u7F6E\uFF0C\u8BF7\u5148\u6062\u590D\u65E7\u7248\u8BBE\u7F6E\u3002",
+  bridgeDenied: "Windows \u672A\u5141\u8BB8\u4E3A\u5F53\u524D\u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u3002",
+  bridgeFailed: "Bridge \u542F\u52A8\u5931\u8D25\uFF0C\u5DF2\u64A4\u9500\u672C\u6B21\u66F4\u6539\u3002",
+  bridgeChanged: "\u8BBE\u7F6E\u5DF2\u5728\u53E6\u4E00\u7A97\u53E3\u66F4\u65B0\u3002",
+  bridgeDraining: "\u5DF2\u5173\u95ED\u3002\u73B0\u6709\u4F1A\u8BDD\u53EF\u7EE7\u7EED\u4F7F\u7528\uFF0C\u9000\u51FA AGY \u540E\u91CA\u653E\u8FDE\u63A5\u3002",
+  bridgeReverted: "Windows \u4E2D\u7684\u914D\u7F6E\u5DF2\u66F4\u6539\uFF0CBridge \u5DF2\u5173\u95ED\u3002",
+  bridgeRestoring: "\u6B63\u5728\u6062\u590D Bridge\u3002",
+  off: "\u5DF2\u5173\u95ED\u3002"
+};
 function installationHome(bundle) {
-  const root = path14.dirname(path14.dirname(bundle));
-  return path14.resolve(root, "../../..");
+  const root = path15.dirname(path15.dirname(bundle));
+  return path15.resolve(root, "../../..");
 }
 function installationId(bundle) {
-  const stat = fs15.lstatSync(path14.dirname(path14.dirname(bundle)), { bigint: true });
+  const stat = fs16.lstatSync(path15.dirname(path15.dirname(bundle)), { bigint: true });
   if (!stat.isDirectory()) throw Error("Plugin installation unavailable");
   return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
 }
 function installed(bundle) {
-  const root = path14.dirname(path14.dirname(bundle));
-  const plugins = path14.join(installationHome(bundle), "config", "plugins");
-  if (path14.relative(path14.dirname(root), plugins) !== "" || path14.basename(path14.dirname(bundle)) !== "dist") return false;
+  const root = path15.dirname(path15.dirname(bundle));
+  const plugins = path15.join(installationHome(bundle), "config", "plugins");
+  if (path15.relative(path15.dirname(root), plugins) !== "" || path15.basename(path15.dirname(bundle)) !== "dist") return false;
   try {
-    const manifest = path14.join(root, "plugin.json");
-    return fs15.lstatSync(root).isDirectory() && fs15.lstatSync(bundle).isFile() && fs15.lstatSync(manifest).isFile() && JSON.parse(fs15.readFileSync(manifest, "utf8")).name === "agy-live-compact";
+    const manifest = path15.join(root, "plugin.json");
+    return fs16.lstatSync(root).isDirectory() && fs16.lstatSync(bundle).isFile() && fs16.lstatSync(manifest).isFile() && JSON.parse(fs16.readFileSync(manifest, "utf8")).name === "agy-live-compact";
   } catch {
     return false;
   }
 }
 function canConfigureStartup(settings) {
   if (process.platform !== "win32" || clientScope()) return false;
-  const home = process.env.GEMINI_HOME || path14.join(os5.homedir(), ".gemini");
+  const home = process.env.GEMINI_HOME || path15.join(os6.homedir(), ".gemini");
   const bundle = resolveInstalledBundlePath();
-  return path14.relative(home, installationHome(bundle)) === "" && path14.isAbsolute(settings.shadowDir) && installed(bundle);
+  return path15.relative(home, installationHome(bundle)) === "" && path15.isAbsolute(settings.shadowDir) && installed(bundle);
 }
 function ownState(dir) {
   const state = readStartupState(dir);
@@ -19870,8 +20267,9 @@ async function turnOff(dir) {
   await writeStartupState(dir, state);
   return state;
 }
-function view(state, message) {
-  return { enabled: state.phase === "on", revision: state.id, message };
+function view(state, messageKey) {
+  const message = messageKey && bridgeNotes[messageKey];
+  return { enabled: state.phase === "on", revision: state.id, message, messageKey };
 }
 function url(state) {
   return "http://127.0.0.1:" + state.port;
@@ -19881,9 +20279,26 @@ async function freePort() {
   await candidate.close(Promise.resolve());
   return candidate.port;
 }
-async function listening(state) {
+async function ownedListener(state) {
   const health = await probeBridgeHealth(state.port, 1500, state.dir);
-  return health.alive && health.owner === "startup" && health.instance === state.id;
+  if (health.alive && health.owner === "startup" && health.instance === state.id) return health;
+}
+async function listening(state) {
+  return !!await ownedListener(state);
+}
+async function bridgeActivity(settings) {
+  if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Bridge unavailable");
+  const state = ownState(settings.shadowDir);
+  if (state?.phase !== "on") return { enabled: false, revision: state?.id ?? "new" };
+  const health = await ownedListener(state);
+  const activity = health && {
+    mode: health.mode,
+    layers: health.layers,
+    received: health.receivedGenerations,
+    successful: health.successfulGenerations,
+    shortened: health.shortenedGenerations
+  };
+  return { enabled: true, revision: state.id, activity };
 }
 async function inspectRegistration(state) {
   const digest = loginTaskDigest(state);
@@ -19917,8 +20332,8 @@ async function restore(state, pause = false) {
   return turnOff(state.dir);
 }
 async function enable(dir, paused) {
-  if (fs15.existsSync(path14.join(dir, "bridge-setup-backup.json"))) {
-    return view(await turnOff(dir), "\u68C0\u6D4B\u5230\u65E7\u7248 Bridge \u914D\u7F6E\uFF0C\u8BF7\u5148\u6062\u590D\u65E7\u7248\u8BBE\u7F6E\u3002");
+  if (fs16.existsSync(path15.join(dir, "bridge-setup-backup.json"))) {
+    return view(await turnOff(dir), "bridgeLegacy");
   }
   const bundle = resolveInstalledBundlePath();
   const installation = installationId(bundle);
@@ -19939,19 +20354,19 @@ async function enable(dir, paused) {
   await writeStartupState(dir, state);
   try {
     if (await windowsLogin(reuse ? "resume" : "install", state) !== "owned") {
-      return view(await turnOff(dir), conflictNote);
+      return view(await turnOff(dir), "bridgeConflict");
     }
     await waitForListener(state, launchTimeout);
     state.phase = "publishing";
     await writeStartupState(dir, state);
-    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), conflictNote);
+    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), "bridgeConflict");
     await waitForListener(state, 3500);
     state.phase = "on";
     await writeStartupState(dir, state);
-    return view(state, process.env.CLOUD_CODE_URL === url(state) ? void 0 : restartNote);
+    return view(state, process.env.CLOUD_CODE_URL === url(state) ? void 0 : "bridgeRestart");
   } catch (error) {
     const off = await restore(state);
-    return view(off, error.code === "EACCES" ? "Windows \u672A\u5141\u8BB8\u4E3A\u5F53\u524D\u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u3002" : "Bridge \u542F\u52A8\u5931\u8D25\uFF0C\u5DF2\u64A4\u9500\u672C\u6B21\u66F4\u6539\u3002");
+    return view(off, error.code === "EACCES" ? "bridgeDenied" : "bridgeFailed");
   }
 }
 async function bridgePreference(settings, change) {
@@ -19972,47 +20387,47 @@ async function bridgePreference(settings, change) {
       return view(state);
     }
     if (state.phase !== "off" && state.phase !== "on") return view(await restore(state));
-    if (change && change.revision !== state.id) return view(state, "\u8BBE\u7F6E\u5DF2\u5728\u53E6\u4E00\u7A97\u53E3\u66F4\u65B0\u3002");
+    if (change && change.revision !== state.id) return view(state, "bridgeChanged");
     if (state.phase === "off") return change?.enabled ? enable(dir) : view(state);
     if (change?.enabled === false) {
       const off = await restore(state);
-      return view(off, process.env.CLOUD_CODE_URL === url(state) ? "\u5DF2\u5173\u95ED\u3002\u73B0\u6709\u4F1A\u8BDD\u53EF\u7EE7\u7EED\u4F7F\u7528\uFF0C\u9000\u51FA AGY \u540E\u91CA\u653E\u8FDE\u63A5\u3002" : "\u5DF2\u5173\u95ED\u3002");
+      return view(off, process.env.CLOUD_CODE_URL === url(state) ? "bridgeDraining" : "off");
     }
     if (await inspectRegistration(state) !== "published") {
-      return view(await restore(state), "Windows \u4E2D\u7684\u914D\u7F6E\u5DF2\u66F4\u6539\uFF0CBridge \u5DF2\u5173\u95ED\u3002");
+      return view(await restore(state), "bridgeReverted");
     }
     if (!await listening(state)) {
       await windowsLogin("run", state);
-      return view(state, "\u6B63\u5728\u6062\u590D Bridge\u3002");
+      return view(state, "bridgeRestoring");
     }
-    return view(state, process.env.CLOUD_CODE_URL !== url(state) ? restartNote : void 0);
+    return view(state, process.env.CLOUD_CODE_URL !== url(state) ? "bridgeRestart" : void 0);
   }, 2e4);
 }
 function trackClient(state) {
   const pid = process.ppid;
   if (!Number.isSafeInteger(pid) || pid < 2 || process.env.CLOUD_CODE_URL !== url(state)) return;
-  const marker = path14.join(state.dir, "bridge-user-" + state.id + "-" + pid);
+  const marker = path15.join(state.dir, "bridge-user-" + state.id + "-" + pid);
   try {
-    fs15.writeFileSync(marker, "", { flag: "wx", mode: 384 });
+    fs16.writeFileSync(marker, "", { flag: "wx", mode: 384 });
   } catch {
   }
 }
 function liveClients(state) {
   const prefix = "bridge-user-" + state.id + "-";
   let live = false;
-  for (const name of fs15.readdirSync(state.dir)) {
+  for (const name of fs16.readdirSync(state.dir)) {
     if (!name.startsWith(prefix)) continue;
     const pid = name.slice(prefix.length);
     if (!/^[1-9]\d*$/.test(pid)) continue;
     if (processExists(Number(pid))) live = true;
-    else fs15.rmSync(path14.join(state.dir, name), { force: true });
+    else fs16.rmSync(path15.join(state.dir, name), { force: true });
   }
   return live;
 }
 function startupCompanion(settings) {
   if (!canConfigureStartup(settings)) return;
   const dir = settings.shadowDir;
-  if (fs15.existsSync(path14.join(dir, "bridge-setup-backup.json"))) return;
+  if (fs16.existsSync(path15.join(dir, "bridge-setup-backup.json"))) return;
   const stop = new AbortController();
   watchPluginRemoval(stop);
   async function connect() {
@@ -20063,7 +20478,7 @@ async function finishRegistration(state, pause = false) {
   }
 }
 async function superviseLoginBridge(id, dir) {
-  if (process.platform !== "win32" || !dir || !path14.isAbsolute(dir) || !id) return;
+  if (process.platform !== "win32" || !dir || !path15.isAbsolute(dir) || !id) return;
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = ownState(dir);
     if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
@@ -20083,7 +20498,7 @@ async function superviseLoginBridge(id, dir) {
   }
 }
 async function runLoginBridge(id, dir) {
-  if (process.platform !== "win32" || !dir || !path14.isAbsolute(dir) || !id) return;
+  if (process.platform !== "win32" || !dir || !path15.isAbsolute(dir) || !id) return;
   const state = ownState(dir);
   if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
   if (!installed(state.bundle) || isPluginDisabled() || state.phase === "restoring" || state.phase === "paused" || state.phase === "pausing") {
@@ -20161,22 +20576,3748 @@ async function runLoginBridge(id, dir) {
   }
 }
 
+// src/i18n/en.ts
+var EN_MESSAGES = {
+  bridge: "Bridge request compression",
+  bridgeIntro: "Bridge compresses model requests locally. It adds a sign-in task and sets the model endpoint for your Windows account. Turning it off or uninstalling restores the previous settings.",
+  bridgeLoading: "Checking Bridge\u2026",
+  bridgeRetry: "Rechecking Bridge\u2026",
+  bridgeReadError: "Could not read the Bridge status.",
+  bridgeRestart: "Fully quit and reopen AGY to apply the change.",
+  bridgeConflict: "An existing model endpoint or startup setting prevents Bridge from starting.",
+  bridgeLegacy: "Restore the previous Bridge configuration first.",
+  bridgeDenied: "Windows did not allow the sign-in task.",
+  bridgeFailed: "Bridge could not start. The changes were rolled back.",
+  bridgeChanged: "Another window changed this setting.",
+  bridgeDraining: "Current sessions can continue. The connection closes when you quit AGY.",
+  bridgeReverted: "Windows settings changed. Bridge was turned off.",
+  bridgeRestoring: "Restoring Bridge\u2026",
+  on: "On",
+  off: "Off",
+  language: "Language",
+  languageAuto: "Auto (follow AGY)",
+  languageHint: "Changes appear immediately. Save to keep this language.",
+  advanced: "Advanced settings",
+  allSessions: "All sessions",
+  settingsHint: "Only changes are saved. Clear a field or reset it to inherit its default.",
+  save: "Save settings",
+  discard: "Discard changes",
+  refresh: "Refresh",
+  reset: "Reset",
+  inherit: "Use default",
+  defaultValue: "Default: {value}",
+  custom: "Custom multiplier",
+  positive: "Positive multiplier",
+  auto: "Automatic",
+  light: "Light",
+  standard: "Standard",
+  retryOnce: "Retry once (default)",
+  loading: "Loading\u2026",
+  saving: "Saving\u2026",
+  saved: "Changes saved.",
+  dirty: "Unsaved changes: {count}",
+  invalid: "Invalid value",
+  fix: "Check the highlighted fields.",
+  loadFailed: "Could not load settings. Refresh to try again.",
+  changed: "Settings changed elsewhere. Review your unsaved edits before saving.",
+  saveFailed: "Could not save. Your edits are intact. Refresh and try again.",
+  connecting: "Connecting to AGY\u2026",
+  sessions: "Recent sessions",
+  refreshList: "Refresh list",
+  empty: "No recent sessions.",
+  currentId: "Current session ID",
+  freeze: "Freeze",
+  resume: "Unfreeze",
+  refreshStatus: "Refresh status",
+  preset: "Policy",
+  policyLatest: "Automatic",
+  policyPaper: "Paper baseline",
+  policyExperimental: "Experimental",
+  policyMetrics: "Reuse interval (steps) / Est. reread probability",
+  active: "Current usage",
+  peak: "Peak",
+  savedTokens: "Estimated savings (tokens)",
+  estimatedSavings: "Estimated cost savings",
+  localCut: "Enable deterministic local cuts",
+  localCutHint: "Trim older tool results locally without a summary request.",
+  cache: "KV cache hit",
+  window: "Context window",
+  offloads: "Offloads",
+  cuts: "Local cuts",
+  folds: "Stage folds",
+  native: "Native compactions",
+  selectSession: "Select session {id}, updated {date}",
+  controls: "Session controls",
+  choose: "Select a session to see usage or adjust compression",
+  collapse: "Collapse panel",
+  expand: "Expand panel",
+  frozen: "Frozen",
+  notFrozen: "Not frozen",
+  mode: "Mode",
+  modeFusion: "3-layer fusion",
+  modePenro: "Pure Penro Loop",
+  modeClassic: "Classic",
+  waiting: "Waiting for model requests\u2026",
+  traffic: "All sessions since Bridge started \xB7 Received {received} \xB7 Successful {successful} \xB7 Shortened {shortened}",
+  listFailed: "Could not load the session list. Refresh to try again.",
+  notRecent: "This session is no longer in the list. You can still view its status.",
+  statusFailed: "Could not load the session status. Refresh to try again.",
+  refreshing: "Refreshing status\u2026",
+  actionFailed: "Could not confirm the change. Checking the status again.",
+  presetChanged: "Policy changed to {preset}.",
+  paused: "Offloads, cuts and folds are paused. Recall and native compaction remain available.",
+  resumed: "Compression resumed for this session.",
+  unavailable: "Session controls are unavailable in this view.",
+  reopen: "Reopen Live Compact in AGY.",
+  archive: "Ingress and stage folding",
+  ingressOffload: "Archive large results on ingress",
+  ingressOffloadHint: "Controls archival of large tool results independently.",
+  ingressMinTokens: "Additional ingress token floor",
+  ingressMinTokensHint: "Default 0 lets Penro calculate the threshold dynamically.",
+  stageFold: "Stage folding",
+  stageFoldHint: "Controls Penro stage folding independently.",
+  penroPreset: "Penro preset",
+  penroPresetHint: "Defaults to latest. A session override takes precedence.",
+  activeWorkHysteresis: "Active work hysteresis",
+  activeWorkHysteresisHint: "Enter a positive number. Defaults to 2 and is fixed at 2 for paper-v1.",
+  foldConservatism: "Fold conservatism",
+  foldConservatismHint: "Choose auto, light, standard, or a custom multiplier greater than 0.",
+  limits: "Cut limits and cooldown",
+  chunkMin: "Minimum tokens per cut",
+  chunkMax: "Maximum tokens per cut",
+  atLeast: "Minimum: {min}. Default: {value}.",
+  turnEndMinGain: "Minimum turn-end token reduction",
+  turnEndMinGainHint: "Zero disables the floor. Local and cloud routes defer costly rewrites only with window headroom.",
+  keepRoundTokens: "Turn-end stop threshold",
+  bigGate: "Absolute cut ceiling",
+  cooldownMs: "Cooldown after official compaction (ms)",
+  cooldownMsHint: "Default 0 skips once.",
+  summary: "Compaction and retries",
+  thresholdRatio: "Official compaction trigger ratio",
+  thresholdRatioHint: "Between 0 and 1. AGY triggers native compaction. The adapter uses {value} by default for summary pre-slim.",
+  headroomTokens: "Official compaction headroom",
+  headroomTokensHint: "Used to estimate available context space. Defaults to 65536 tokens.",
+  retainTokens: "Tokens retained by official compaction",
+  retainTokensHint: "Keep complete recent turns within the token limit.",
+  maxOverflowRetries: "Maximum overflow retries",
+  maxOverflowRetriesHint: "Retry the AGY request once if it exceeds the context window."
+};
+
+// src/i18n/locales/group1.ts
+var LOCALES_GROUP_1 = {
+  "zh-CN": {
+    bridge: "Bridge \u8BF7\u6C42\u538B\u7F29",
+    bridgeIntro: "\u5F00\u542F\u540E\uFF0CBridge \u4F1A\u5728\u672C\u673A\u538B\u7F29\u6A21\u578B\u8BF7\u6C42\u3002\u63D2\u4EF6\u4F1A\u4E3A\u5F53\u524D Windows \u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u5E76\u8BBE\u7F6E\u6A21\u578B\u5730\u5740\uFF0C\u5173\u95ED\u6216\u5378\u8F7D\u540E\u81EA\u52A8\u6062\u590D\u3002",
+    bridgeLoading: "\u6B63\u5728\u8BFB\u53D6 Bridge \u72B6\u6001\u2026",
+    bridgeRetry: "\u6B63\u5728\u91CD\u65B0\u786E\u8BA4 Bridge \u72B6\u6001\u2026",
+    bridgeReadError: "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6 Bridge \u72B6\u6001\u3002",
+    bridgeRestart: "\u5B8C\u5168\u9000\u51FA\u5E76\u91CD\u65B0\u6253\u5F00 AGY \u540E\u751F\u6548\u3002",
+    bridgeConflict: "\u5F53\u524D\u7528\u6237\u5DF2\u6709\u5176\u4ED6\u6A21\u578B\u5730\u5740\u6216\u542F\u52A8\u914D\u7F6E\uFF0C\u65E0\u6CD5\u5F00\u542F Bridge\u3002",
+    bridgeLegacy: "\u68C0\u6D4B\u5230\u65E7\u7248 Bridge \u914D\u7F6E\uFF0C\u8BF7\u5148\u6062\u590D\u65E7\u7248\u8BBE\u7F6E\u3002",
+    bridgeDenied: "Windows \u672A\u5141\u8BB8\u4E3A\u5F53\u524D\u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u3002",
+    bridgeFailed: "Bridge \u542F\u52A8\u5931\u8D25\uFF0C\u5DF2\u64A4\u9500\u672C\u6B21\u66F4\u6539\u3002",
+    bridgeChanged: "\u8BBE\u7F6E\u5DF2\u5728\u53E6\u4E00\u7A97\u53E3\u66F4\u65B0\u3002",
+    bridgeDraining: "\u73B0\u6709\u4F1A\u8BDD\u53EF\u7EE7\u7EED\u4F7F\u7528\uFF0C\u9000\u51FA AGY \u540E\u91CA\u653E\u8FDE\u63A5\u3002",
+    bridgeReverted: "Windows \u4E2D\u7684\u914D\u7F6E\u5DF2\u66F4\u6539\uFF0CBridge \u5DF2\u5173\u95ED\u3002",
+    bridgeRestoring: "\u6B63\u5728\u6062\u590D Bridge\u2026",
+    on: "\u5DF2\u5F00\u542F",
+    off: "\u5DF2\u5173\u95ED",
+    language: "\u754C\u9762\u8BED\u8A00",
+    languageAuto: "\u81EA\u52A8\uFF08\u8DDF\u968F AGY\uFF09",
+    languageHint: "\u9009\u62E9\u540E\u7ACB\u5373\u9884\u89C8\uFF0C\u4FDD\u5B58\u540E\u8BB0\u4F4F\u6B64\u8BED\u8A00\u3002",
+    advanced: "\u9AD8\u7EA7\u8BBE\u7F6E",
+    allSessions: "\u6240\u6709\u4F1A\u8BDD",
+    settingsHint: "\u53EA\u4FDD\u5B58\u6539\u52A8\u7684\u9879\u3002\u7559\u7A7A\u6216\u9009\u62E9\u201C\u6062\u590D\u9ED8\u8BA4\u201D\u53EF\u7EE7\u627F\u914D\u7F6E\u3002",
+    save: "\u4FDD\u5B58\u8BBE\u7F6E",
+    discard: "\u653E\u5F03\u4FEE\u6539",
+    refresh: "\u5237\u65B0",
+    reset: "\u6062\u590D\u9ED8\u8BA4",
+    inherit: "\u7EE7\u627F\u9ED8\u8BA4",
+    defaultValue: "\u7EE7\u627F\uFF08\u9ED8\u8BA4 {value}\uFF09",
+    custom: "\u81EA\u5B9A\u4E49\u500D\u7387",
+    positive: "\u6B63\u6570\u500D\u7387",
+    auto: "\u81EA\u52A8",
+    light: "\u8F7B\u5EA6",
+    standard: "\u6807\u51C6",
+    retryOnce: "\u91CD\u8BD5 1 \u6B21\uFF08\u9ED8\u8BA4\uFF09",
+    loading: "\u8BFB\u53D6\u4E2D\u2026",
+    saving: "\u4FDD\u5B58\u4E2D\u2026",
+    saved: "\u5DF2\u4FDD\u5B58\u5168\u90E8\u6539\u52A8\u3002",
+    dirty: "{count} \u9879\u672A\u4FDD\u5B58",
+    invalid: "\u8F93\u5165\u65E0\u6548",
+    fix: "\u8BF7\u68C0\u67E5\u6807\u7EA2\u7684\u65E0\u6548\u8BBE\u7F6E\u9879\u3002",
+    loadFailed: "\u65E0\u6CD5\u8BFB\u53D6\u9AD8\u7EA7\u8BBE\u7F6E\uFF0C\u8BF7\u70B9\u51FB\u201C\u5237\u65B0\u201D\u91CD\u8BD5\u3002",
+    changed: "\u914D\u7F6E\u5DF2\u5728\u5176\u4ED6\u5730\u65B9\u66F4\u65B0\u3002\u5DF2\u4FDD\u7559\u4F60\u7684\u4FEE\u6539\uFF0C\u8BF7\u6838\u5BF9\u540E\u518D\u4FDD\u5B58\u3002",
+    saveFailed: "\u4FDD\u5B58\u5931\u8D25\uFF0C\u5DF2\u4FDD\u7559\u4F60\u7684\u4FEE\u6539\u3002\u8BF7\u5237\u65B0\u540E\u91CD\u8BD5\u3002",
+    connecting: "\u6B63\u5728\u8FDE\u63A5 AGY\u2026",
+    sessions: "\u6700\u8FD1\u4F1A\u8BDD",
+    refreshList: "\u5237\u65B0\u5217\u8868",
+    empty: "\u6682\u65E0\u6700\u8FD1\u4F1A\u8BDD\u3002",
+    currentId: "\u5F53\u524D\u4F1A\u8BDD ID",
+    freeze: "\u6682\u505C\u538B\u7F29",
+    resume: "\u6062\u590D\u538B\u7F29",
+    refreshStatus: "\u5237\u65B0\u72B6\u6001",
+    preset: "\u538B\u7F29\u7B56\u7565",
+    policyLatest: "\u81EA\u52A8\u8C03\u8282",
+    policyPaper: "\u8BBA\u6587\u57FA\u51C6",
+    policyExperimental: "\u5B9E\u9A8C\u529F\u80FD",
+    policyMetrics: "\u590D\u7528\u95F4\u9694\uFF08\u6B65\uFF09 / \u9884\u8BA1\u56DE\u8BFB\u6982\u7387",
+    active: "\u5F53\u524D\u7528\u91CF",
+    peak: "\u5CF0\u503C",
+    savedTokens: "\u9884\u8BA1\u8282\u7701\uFF08token\uFF09",
+    estimatedSavings: "\u9884\u4F30\u8282\u7701\u8D39\u7528",
+    localCut: "\u542F\u7528\u672C\u5730\u786E\u5B9A\u6027\u5C0F\u5207",
+    localCutHint: "\u5728\u672C\u5730\u88C1\u526A\u8F83\u65E9\u7684\u5DE5\u5177\u7ED3\u679C\uFF0C\u65E0\u9700\u8C03\u7528\u6458\u8981\u6A21\u578B\u3002",
+    cache: "\u7F13\u5B58\u547D\u4E2D\u7387",
+    window: "\u4E0A\u4E0B\u6587\u7A97\u53E3",
+    offloads: "\u5165\u7AD9\u5F52\u6863",
+    cuts: "\u672C\u5730\u5C0F\u5207",
+    folds: "\u9636\u6BB5\u6298\u53E0",
+    native: "\u539F\u751F\u538B\u7F29",
+    selectSession: "\u9009\u62E9\u4F1A\u8BDD {id}\uFF0C\u66F4\u65B0\u4E8E {date}",
+    controls: "\u4F1A\u8BDD\u63A7\u5236",
+    choose: "\u9009\u62E9\u4F1A\u8BDD\u4EE5\u67E5\u770B\u7528\u91CF\u6216\u8C03\u6574\u538B\u7F29\u7B56\u7565",
+    collapse: "\u6536\u8D77\u9762\u677F",
+    expand: "\u5C55\u5F00\u9762\u677F",
+    frozen: "\u5DF2\u6682\u505C",
+    notFrozen: "\u672A\u6682\u505C",
+    mode: "\u8FD0\u884C\u6A21\u5F0F",
+    modeFusion: "\u4E09\u5C42\u878D\u5408",
+    modePenro: "\u539F\u751F Penro Loop \u6A21\u5F0F",
+    modeClassic: "\u7ECF\u5178\u6A21\u5F0F",
+    waiting: "\u7B49\u5F85\u6A21\u578B\u8BF7\u6C42\u2026",
+    traffic: "\u672C\u6B21\u542F\u52A8\u4EE5\u6765\uFF0C\u5168\u90E8\u4F1A\u8BDD\u6536\u5230 {received} \u6B21\u751F\u6210\u8BF7\u6C42\uFF0C\u6210\u529F {successful} \u6B21\uFF0C\u5B9E\u9645\u7F29\u77ED {shortened} \u6B21\u3002",
+    listFailed: "\u65E0\u6CD5\u8BFB\u53D6\u6700\u8FD1\u4F1A\u8BDD\uFF0C\u8BF7\u70B9\u51FB\u201C\u5237\u65B0\u5217\u8868\u201D\u91CD\u8BD5\u3002",
+    notRecent: "\u5F53\u524D\u4F1A\u8BDD\u5DF2\u4E0D\u5728\u6700\u8FD1\u5217\u8868\u4E2D\uFF0C\u4ECD\u53EF\u67E5\u770B\u5176\u72B6\u6001\u3002",
+    statusFailed: "\u65E0\u6CD5\u8BFB\u53D6\u4F1A\u8BDD\u72B6\u6001\uFF0C\u8BF7\u70B9\u51FB\u201C\u5237\u65B0\u72B6\u6001\u201D\u91CD\u8BD5\u3002",
+    refreshing: "\u6B63\u5728\u5237\u65B0\u72B6\u6001\u2026",
+    actionFailed: "\u672A\u80FD\u786E\u8BA4\u66F4\u6539\u7ED3\u679C\uFF0C\u6B63\u5728\u91CD\u65B0\u8BFB\u53D6\u5F53\u524D\u72B6\u6001\u3002",
+    presetChanged: "\u5DF2\u5207\u6362\u538B\u7F29\u7B56\u7565\u4E3A {preset}\u3002",
+    paused: "\u5F52\u6863\u3001\u5C0F\u5207\u548C\u6298\u53E0\u5DF2\u6682\u505C\uFF0C\u4ECD\u53EF\u56DE\u8BFB\u539F\u6587\u548C\u4F7F\u7528\u539F\u751F\u538B\u7F29\u3002",
+    resumed: "\u5DF2\u6062\u590D\u672C\u4F1A\u8BDD\u7684\u538B\u7F29\u3002",
+    unavailable: "\u5F53\u524D\u89C6\u56FE\u65E0\u6CD5\u4F7F\u7528\u4F1A\u8BDD\u63A7\u5236\u3002",
+    reopen: "\u8BF7\u5728 AGY \u4E2D\u91CD\u65B0\u6253\u5F00 Live Compact\u3002",
+    archive: "\u5165\u7AD9\u5F52\u6863\u4E0E\u9636\u6BB5\u6298\u53E0",
+    ingressOffload: "\u5927\u7ED3\u679C\u5165\u7AD9\u5F52\u6863",
+    ingressOffloadHint: "\u72EC\u7ACB\u63A7\u5236\u5927\u5DE5\u5177\u7ED3\u679C\u7684\u5165\u7AD9\u5F52\u6863\u3002",
+    ingressMinTokens: "\u5DE5\u5177\u7ED3\u679C\u5F52\u6863\u9644\u52A0\u4E0B\u9650",
+    ingressMinTokensHint: "\u9ED8\u8BA4 0\uFF0C\u7531 Penro \u52A8\u6001\u8BA1\u7B97\u3002",
+    stageFold: "\u9636\u6BB5\u6298\u53E0",
+    stageFoldHint: "\u72EC\u7ACB\u63A7\u5236 Penro \u9636\u6BB5\u6298\u53E0\u3002",
+    penroPreset: "Penro \u9884\u8BBE",
+    penroPresetHint: "\u9ED8\u8BA4 latest\u3002\u4F1A\u8BDD\u9884\u8BBE\u4F18\u5148\u4E8E\u6B64\u8BBE\u7F6E\u3002",
+    activeWorkHysteresis: "\u6D3B\u8DC3\u5DE5\u4F5C\u89E6\u53D1\u500D\u7387",
+    activeWorkHysteresisHint: "\u8F93\u5165\u6B63\u6570\uFF0C\u9ED8\u8BA4 2\u3002paper-v1 \u56FA\u5B9A\u4E3A 2\u3002",
+    foldConservatism: "\u6298\u53E0\u4FDD\u5B88\u7A0B\u5EA6",
+    foldConservatismHint: "\u9009\u62E9\u81EA\u52A8\u3001\u8F7B\u5EA6\u3001\u6807\u51C6\uFF0C\u6216\u8F93\u5165\u5927\u4E8E 0 \u7684\u81EA\u5B9A\u4E49\u500D\u7387\u3002",
+    limits: "\u5C0F\u5207\u9650\u5236\u4E0E\u51B7\u5374",
+    chunkMin: "\u4E00\u5200\u6700\u5C0F token",
+    chunkMax: "\u4E00\u5200\u6700\u5927 token",
+    atLeast: "\u4E0D\u5C0F\u4E8E {min}\uFF0C\u9ED8\u8BA4 {value}\u3002",
+    turnEndMinGain: "\u8F6E\u672B\u6279\u6B21\u51C0\u51CF\u4E0B\u9650",
+    turnEndMinGainHint: "\u9ED8\u8BA4 0 \u5173\u95ED\uFF1B\u672C\u5730\u548C\u4E91\u7AEF\u5747\u5728\u7A97\u53E3\u6709\u4F59\u91CF\u4E14\u9884\u8BA1\u91CD\u5199\u91CF\u5927\u4E8E\u51C0\u51CF\u91CF\u65F6\u63A8\u8FDF\u3002",
+    keepRoundTokens: "\u6536\u5C3E\u505C\u6B62\u7EBF",
+    bigGate: "\u7EDD\u5BF9\u505C\u5207\u7EBF",
+    cooldownMs: "\u5B98\u65B9\u538B\u7F29\u540E\u51B7\u5374 ms",
+    cooldownMsHint: "\u9ED8\u8BA4 0\uFF0C\u4EC5\u8DF3\u8FC7\u4E00\u6B21\u3002",
+    summary: "\u5927\u538B\u7F29\u4E0E\u91CD\u8BD5",
+    thresholdRatio: "\u5B98\u65B9\u5927\u538B\u7F29\u89E6\u53D1\u6BD4\u4F8B",
+    thresholdRatioHint: "\u5927\u4E8E 0 \u4E14\u5C0F\u4E8E 1\u3002AGY \u51B3\u5B9A\u539F\u751F\u538B\u7F29\u65F6\u673A\u3002\u6B64\u5904\u7528\u4E8E\u5224\u65AD\u6458\u8981\u8F93\u5165\u662F\u5426\u9700\u8981\u7CBE\u7B80\uFF0C\u9ED8\u8BA4 {value}\u3002",
+    headroomTokens: "\u5B98\u65B9\u5927\u538B\u7F29\u9884\u7559",
+    headroomTokensHint: "\u7528\u4E8E\u5224\u65AD\u7A97\u53E3\u4F59\u91CF\uFF0C\u9ED8\u8BA4 65536 token\u3002",
+    retainTokens: "\u5B98\u65B9\u5927\u538B\u7F29\u4FDD\u7559",
+    retainTokensHint: "\u7CBE\u7B80\u6458\u8981\u8F93\u5165\u65F6\u6309 token \u9884\u7B97\u4FDD\u7559\u5B8C\u6574\u7684\u8FD1\u671F\u5BF9\u8BDD\u8F6E\u6B21\u3002",
+    maxOverflowRetries: "\u4E0A\u6EA2\u91CD\u8BD5\u6B21\u6570",
+    maxOverflowRetriesHint: "AGY \u751F\u6210\u8BF7\u6C42\u8D85\u8FC7\u4E0A\u4E0B\u6587\u7A97\u53E3\u65F6\u91CD\u8BD5\u4E00\u6B21\u3002"
+  },
+  "zh-TW": {
+    bridge: "Bridge \u8ACB\u6C42\u58D3\u7E2E",
+    bridgeIntro: "Bridge \u6703\u5728\u672C\u6A5F\u58D3\u7E2E\u6A21\u578B\u8ACB\u6C42\u3002\u555F\u7528\u6642\u6703\u70BA\u76EE\u524D\u7684 Windows \u4F7F\u7528\u8005\u65B0\u589E\u767B\u5165\u5DE5\u4F5C\u4E26\u8A2D\u5B9A\u6A21\u578B\u7AEF\u9EDE\uFF0C\u505C\u7528\u6216\u89E3\u9664\u5B89\u88DD\u5F8C\u6703\u81EA\u52D5\u9084\u539F\u3002",
+    bridgeLoading: "\u6B63\u5728\u8B80\u53D6 Bridge \u72C0\u614B\u2026",
+    bridgeRetry: "\u6B63\u5728\u91CD\u65B0\u78BA\u8A8D Bridge \u72C0\u614B\u2026",
+    bridgeReadError: "\u66AB\u6642\u7121\u6CD5\u8B80\u53D6 Bridge \u72C0\u614B\u3002",
+    bridgeRestart: "\u8ACB\u5B8C\u5168\u7D50\u675F AGY \u4E26\u91CD\u65B0\u958B\u555F\uFF0C\u8A2D\u5B9A\u624D\u6703\u751F\u6548\u3002",
+    bridgeConflict: "\u76EE\u524D\u4F7F\u7528\u8005\u5DF2\u6709\u5176\u4ED6\u6A21\u578B\u7AEF\u9EDE\u6216\u555F\u52D5\u8A2D\u5B9A\uFF0C\u7121\u6CD5\u555F\u7528 Bridge\u3002",
+    bridgeLegacy: "\u8ACB\u5148\u9084\u539F\u820A\u7248 Bridge \u8A2D\u5B9A\u3002",
+    bridgeDenied: "Windows \u4E0D\u5141\u8A31\u65B0\u589E\u767B\u5165\u5DE5\u4F5C\u3002",
+    bridgeFailed: "Bridge \u555F\u52D5\u5931\u6557\uFF0C\u5DF2\u5FA9\u539F\u9019\u6B21\u8B8A\u66F4\u3002",
+    bridgeChanged: "\u53E6\u4E00\u500B\u8996\u7A97\u5DF2\u66F4\u65B0\u9019\u9805\u8A2D\u5B9A\u3002",
+    bridgeDraining: "\u73FE\u6709\u5C0D\u8A71\u53EF\u7E7C\u7E8C\u4F7F\u7528\uFF0C\u7D50\u675F AGY \u5F8C\u6703\u4E2D\u65B7\u9023\u7DDA\u3002",
+    bridgeReverted: "Windows \u8A2D\u5B9A\u5DF2\u8B8A\u66F4\uFF0C\u5DF2\u505C\u7528 Bridge\u3002",
+    bridgeRestoring: "\u6B63\u5728\u5FA9\u539F Bridge\u2026",
+    on: "\u5DF2\u555F\u7528",
+    off: "\u5DF2\u505C\u7528",
+    language: "\u4ECB\u9762\u8A9E\u8A00",
+    languageAuto: "\u81EA\u52D5\uFF08\u8DDF\u96A8 AGY\uFF09",
+    languageHint: "\u9078\u53D6\u5F8C\u7ACB\u5373\u9810\u89BD\uFF0C\u5132\u5B58\u5F8C\u6703\u8A18\u4F4F\u6B64\u8A9E\u8A00\u3002",
+    advanced: "\u9032\u968E\u8A2D\u5B9A",
+    allSessions: "\u6240\u6709\u5C0D\u8A71",
+    settingsHint: "\u53EA\u5132\u5B58\u5DF2\u8B8A\u66F4\u7684\u9805\u76EE\u3002\u7559\u7A7A\u6216\u9078\u64C7\u300C\u9084\u539F\u9810\u8A2D\u503C\u300D\u5373\u53EF\u6CBF\u7528\u9810\u8A2D\u503C\u3002",
+    save: "\u5132\u5B58\u8A2D\u5B9A",
+    discard: "\u6368\u68C4\u8B8A\u66F4",
+    refresh: "\u91CD\u65B0\u6574\u7406",
+    reset: "\u9084\u539F\u9810\u8A2D\u503C",
+    inherit: "\u6CBF\u7528\u9810\u8A2D\u503C",
+    defaultValue: "\u9810\u8A2D\u503C\uFF1A{value}",
+    custom: "\u81EA\u8A02\u500D\u6578",
+    positive: "\u6B63\u6578\u500D\u6578",
+    auto: "\u81EA\u52D5",
+    light: "\u8F15\u5EA6",
+    standard: "\u6A19\u6E96",
+    retryOnce: "\u91CD\u8A66 1 \u6B21\uFF08\u9810\u8A2D\uFF09",
+    loading: "\u8B80\u53D6\u4E2D\u2026",
+    saving: "\u5132\u5B58\u4E2D\u2026",
+    saved: "\u5DF2\u5132\u5B58\u8B8A\u66F4\u3002",
+    dirty: "{count} \u9805\u8B8A\u66F4\u5C1A\u672A\u5132\u5B58",
+    invalid: "\u8F38\u5165\u503C\u7121\u6548",
+    fix: "\u8ACB\u6AA2\u67E5\u6A19\u793A\u7684\u6B04\u4F4D\u3002",
+    loadFailed: "\u7121\u6CD5\u8F09\u5165\u8A2D\u5B9A\uFF0C\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002",
+    changed: "\u8A2D\u5B9A\u5DF2\u5728\u5176\u4ED6\u5730\u65B9\u66F4\u65B0\u3002\u8ACB\u5148\u78BA\u8A8D\u5C1A\u672A\u5132\u5B58\u7684\u8B8A\u66F4\u3002",
+    saveFailed: "\u5132\u5B58\u5931\u6557\uFF0C\u5DF2\u4FDD\u7559\u8B8A\u66F4\u3002\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002",
+    connecting: "\u6B63\u5728\u9023\u7DDA\u81F3 AGY\u2026",
+    sessions: "\u6700\u8FD1\u7684\u5C0D\u8A71",
+    refreshList: "\u91CD\u65B0\u6574\u7406\u6E05\u55AE",
+    empty: "\u6C92\u6709\u6700\u8FD1\u7684\u5C0D\u8A71\u3002",
+    currentId: "\u76EE\u524D\u5C0D\u8A71 ID",
+    freeze: "\u66AB\u505C\u58D3\u7E2E",
+    resume: "\u6062\u5FA9\u58D3\u7E2E",
+    refreshStatus: "\u91CD\u65B0\u6574\u7406\u72C0\u614B",
+    preset: "\u58D3\u7E2E\u7B56\u7565",
+    policyLatest: "\u81EA\u52D5\u8ABF\u6574",
+    policyPaper: "\u8AD6\u6587\u57FA\u6E96",
+    policyExperimental: "\u5BE6\u9A57\u529F\u80FD",
+    policyMetrics: "\u91CD\u7528\u9593\u9694\uFF08\u6B65\uFF09 / \u9810\u4F30\u56DE\u8B80\u6A5F\u7387",
+    active: "\u76EE\u524D\u7528\u91CF",
+    peak: "\u5CF0\u503C",
+    savedTokens: "\u9810\u8A08\u7BC0\u7701\uFF08token\uFF09",
+    estimatedSavings: "\u9810\u4F30\u7BC0\u7701\u8CBB\u7528",
+    localCut: "\u555F\u7528\u672C\u6A5F\u78BA\u5B9A\u6027\u5C0F\u5207",
+    localCutHint: "\u5728\u672C\u6A5F\u88C1\u526A\u8F03\u65E9\u7684\u5DE5\u5177\u7D50\u679C\uFF0C\u7121\u9808\u547C\u53EB\u6458\u8981\u6A21\u578B\u3002",
+    cache: "\u5FEB\u53D6\u547D\u4E2D\u7387",
+    window: "\u4E0A\u4E0B\u6587\u8996\u7A97",
+    offloads: "\u5165\u7AD9\u5C01\u5B58",
+    cuts: "\u672C\u6A5F\u5C0F\u5207",
+    folds: "\u968E\u6BB5\u6298\u758A",
+    native: "\u539F\u751F\u58D3\u7E2E",
+    selectSession: "\u9078\u53D6\u5C0D\u8A71 {id}\uFF0C\u66F4\u65B0\u65BC {date}",
+    controls: "\u5C0D\u8A71\u63A7\u5236",
+    choose: "\u9078\u53D6\u5C0D\u8A71\u4EE5\u67E5\u770B\u7528\u91CF\u6216\u8ABF\u6574\u58D3\u7E2E\u7B56\u7565",
+    collapse: "\u6536\u5408\u9762\u677F",
+    expand: "\u5C55\u958B\u9762\u677F",
+    frozen: "\u5DF2\u66AB\u505C",
+    notFrozen: "\u672A\u66AB\u505C",
+    mode: "\u57F7\u884C\u6A21\u5F0F",
+    modeFusion: "\u4E09\u5C64\u878D\u5408",
+    modePenro: "\u539F\u751F Penro Loop \u6A21\u5F0F",
+    modeClassic: "\u7D93\u5178\u6A21\u5F0F",
+    waiting: "\u7B49\u5F85\u6A21\u578B\u8ACB\u6C42\u2026",
+    traffic: "\u672C\u6B21\u555F\u52D5\u4EE5\u4F86\uFF0C\u6240\u6709\u5C0D\u8A71\u5171\u6536\u5230 {received} \u6B21\u751F\u6210\u8ACB\u6C42\uFF0C\u6210\u529F {successful} \u6B21\uFF0C\u5BE6\u969B\u7E2E\u77ED {shortened} \u6B21\u3002",
+    listFailed: "\u7121\u6CD5\u8F09\u5165\u5C0D\u8A71\u6E05\u55AE\u3002\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002",
+    notRecent: "\u6B64\u5C0D\u8A71\u5DF2\u4E0D\u5728\u6700\u8FD1\u6E05\u55AE\u4E2D\uFF0C\u4ECD\u53EF\u67E5\u770B\u72C0\u614B\u3002",
+    statusFailed: "\u7121\u6CD5\u8F09\u5165\u5C0D\u8A71\u72C0\u614B\u3002\u8ACB\u91CD\u65B0\u6574\u7406\u5F8C\u518D\u8A66\u3002",
+    refreshing: "\u6B63\u5728\u91CD\u65B0\u6574\u7406\u72C0\u614B\u2026",
+    actionFailed: "\u7121\u6CD5\u78BA\u8A8D\u8B8A\u66F4\uFF0C\u6B63\u5728\u91CD\u65B0\u8B80\u53D6\u72C0\u614B\u3002",
+    presetChanged: "\u5DF2\u5207\u63DB\u81F3\u9810\u8A2D\u7D44 {preset}\u3002",
+    paused: "\u5DF2\u66AB\u505C\u6B64\u5C0D\u8A71\u7684\u58D3\u7E2E\u3002",
+    resumed: "\u5DF2\u7E7C\u7E8C\u58D3\u7E2E\u6B64\u5C0D\u8A71\u3002",
+    unavailable: "\u76EE\u524D\u7684\u6AA2\u8996\u7121\u6CD5\u4F7F\u7528\u5C0D\u8A71\u63A7\u5236\u3002",
+    reopen: "\u8ACB\u5728 AGY \u4E2D\u91CD\u65B0\u958B\u555F Live Compact\u3002",
+    archive: "\u5165\u7AD9\u5C01\u5B58\u8207\u968E\u6BB5\u6298\u758A",
+    ingressOffload: "\u5927\u7D50\u679C\u5165\u7AD9\u5C01\u5B58",
+    ingressOffloadHint: "\u6536\u5230\u5927\u578B\u5DE5\u5177\u7D50\u679C\u6642\u81EA\u52D5\u5C01\u5B58\u3002",
+    ingressMinTokens: "\u5DE5\u5177\u7D50\u679C\u5C01\u5B58\u9644\u52A0\u4E0B\u9650",
+    ingressMinTokensHint: "\u9810\u8A2D\u70BA 0\uFF0C\u7531 Penro \u52D5\u614B\u8A08\u7B97\u3002",
+    stageFold: "\u968E\u6BB5\u6298\u758A",
+    stageFoldHint: "\u7368\u7ACB\u63A7\u5236 Penro \u968E\u6BB5\u6298\u758A\u3002",
+    penroPreset: "Penro \u9810\u8A2D\u7D44",
+    penroPresetHint: "\u5C0D\u8A71\u9810\u8A2D\u7D44\u512A\u5148\u65BC\u6B64\u8A2D\u5B9A\u3002",
+    activeWorkHysteresis: "\u9032\u884C\u4E2D\u5DE5\u4F5C\u89F8\u767C\u500D\u6578",
+    activeWorkHysteresisHint: "\u9808\u5927\u65BC 0\uFF0C\u9810\u8A2D\u70BA 2\uFF0Cpaper-v1 \u56FA\u5B9A\u70BA 2\u3002",
+    foldConservatism: "\u6298\u758A\u4FDD\u5B88\u7A0B\u5EA6",
+    foldConservatismHint: "\u8ACB\u9078\u64C7\u5C64\u7D1A\u6216\u8F38\u5165\u6B63\u6578\u500D\u6578\u3002",
+    limits: "\u5C0F\u5207\u9650\u5236\u8207\u51B7\u537B\u6642\u9593",
+    chunkMin: "\u6BCF\u6B21\u5C0F\u5207\u7684\u6700\u5C11 token",
+    chunkMax: "\u6BCF\u6B21\u5C0F\u5207\u7684\u6700\u591A token",
+    atLeast: "\u4E0B\u9650\u70BA {min}\uFF0C\u9810\u8A2D\u70BA {value}\u3002",
+    turnEndMinGain: "\u56DE\u5408\u7D50\u675F\u6642\u7684\u6279\u6B21\u6DE8\u6E1B\u4E0B\u9650",
+    turnEndMinGainHint: "\u8A2D\u70BA 0\uFF08\u9810\u8A2D\uFF09\u53EF\u505C\u7528\u6B64\u9650\u5236\u3002",
+    keepRoundTokens: "\u56DE\u5408\u7D50\u675F\u6642\u7684\u505C\u6B62\u9580\u6ABB",
+    bigGate: "\u7D55\u5C0D\u505C\u5207\u7DDA",
+    cooldownMs: "\u5B98\u65B9\u58D3\u7E2E\u5F8C\u51B7\u537B\u6642\u9593\uFF08\u6BEB\u79D2\uFF09",
+    cooldownMsHint: "\u8A2D\u70BA 0\uFF08\u9810\u8A2D\uFF09\u6642\u53EA\u7565\u904E\u4E00\u6B21\u3002",
+    summary: "\u5927\u58D3\u7E2E\u8207\u91CD\u8A66",
+    thresholdRatio: "\u5B98\u65B9\u5927\u58D3\u7E2E\u89F8\u767C\u6BD4\u4F8B",
+    thresholdRatioHint: "\u4ECB\u65BC 0 \u548C 1 \u4E4B\u9593\u3002\u9810\u8A2D\u8DEF\u5F91\u5728\u6B77\u53F2\u8D85\u904E\u4E0A\u4E0B\u6587\u8996\u7A97\u7684 {value} \u500D\u6642\u7CBE\u7C21\u6458\u8981\u8F38\u5165\u3002\u539F\u751F\u58D3\u7E2E\u7531 AGY \u89F8\u767C\u3002",
+    headroomTokens: "\u5B98\u65B9\u5927\u58D3\u7E2E\u9810\u7559",
+    headroomTokensHint: "\u5F71\u97FF\u56DE\u5408\u7D50\u675F\u6642\u6700\u4F4E\u7BC0\u7701\u91CF\u7684\u58D3\u529B\u5224\u65B7\u3002",
+    retainTokens: "\u5B98\u65B9\u5927\u58D3\u7E2E\u4FDD\u7559",
+    retainTokensHint: "\u5728\u6B0A\u6756\u6578\u9650\u5236\u5167\u4FDD\u7559\u5B8C\u6574\u7684\u8FD1\u671F\u5C0D\u8A71\u56DE\u5408\u3002",
+    maxOverflowRetries: "\u8D85\u51FA\u4E0A\u4E0B\u6587\u6642\u7684\u91CD\u8A66\u6B21\u6578",
+    maxOverflowRetriesHint: "AGY \u8ACB\u6C42\u8D85\u904E\u4E0A\u4E0B\u6587\u8996\u7A97\u6642\u91CD\u8A66\u4E00\u6B21\u3002"
+  },
+  "ja": {
+    bridge: "Bridge \u30EA\u30AF\u30A8\u30B9\u30C8\u5727\u7E2E",
+    bridgeIntro: "Bridge \u306F\u30E2\u30C7\u30EB\u3078\u306E\u30EA\u30AF\u30A8\u30B9\u30C8\u3092\u30ED\u30FC\u30AB\u30EB\u3067\u5727\u7E2E\u3057\u307E\u3059\u3002Windows \u30A2\u30AB\u30A6\u30F3\u30C8\u306B\u30ED\u30B0\u30AA\u30F3\u30BF\u30B9\u30AF\u3092\u8FFD\u52A0\u3057\u3001\u30E2\u30C7\u30EB\u306E\u63A5\u7D9A\u5148\u3092\u8A2D\u5B9A\u3057\u307E\u3059\u3002\u30AA\u30D5\u306B\u3059\u308B\u304B\u30A2\u30F3\u30A4\u30F3\u30B9\u30C8\u30FC\u30EB\u3059\u308B\u3068\u5143\u306B\u623B\u308A\u307E\u3059\u3002",
+    bridgeLoading: "Bridge \u306E\u72B6\u614B\u3092\u78BA\u8A8D\u4E2D\u2026",
+    bridgeRetry: "Bridge \u306E\u72B6\u614B\u3092\u518D\u78BA\u8A8D\u4E2D\u2026",
+    bridgeReadError: "Bridge \u306E\u72B6\u614B\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3002",
+    bridgeRestart: "AGY \u3092\u5B8C\u5168\u306B\u7D42\u4E86\u3057\u3001\u518D\u5EA6\u958B\u304F\u3068\u53CD\u6620\u3055\u308C\u307E\u3059\u3002",
+    bridgeConflict: "\u65E2\u5B58\u306E\u30E2\u30C7\u30EB\u63A5\u7D9A\u5148\u307E\u305F\u306F\u8D77\u52D5\u8A2D\u5B9A\u3068\u7AF6\u5408\u3059\u308B\u305F\u3081\u3001Bridge \u3092\u958B\u59CB\u3067\u304D\u307E\u305B\u3093\u3002",
+    bridgeLegacy: "\u5148\u306B\u65E7\u30D0\u30FC\u30B8\u30E7\u30F3\u306E Bridge \u8A2D\u5B9A\u3092\u5FA9\u5143\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    bridgeDenied: "Windows \u304C\u30ED\u30B0\u30AA\u30F3\u30BF\u30B9\u30AF\u306E\u8FFD\u52A0\u3092\u8A31\u53EF\u3057\u307E\u305B\u3093\u3067\u3057\u305F\u3002",
+    bridgeFailed: "Bridge \u3092\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u5909\u66F4\u3092\u5143\u306B\u623B\u3057\u307E\u3057\u305F\u3002",
+    bridgeChanged: "\u5225\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u8A2D\u5B9A\u304C\u5909\u66F4\u3055\u308C\u307E\u3057\u305F\u3002",
+    bridgeDraining: "\u73FE\u5728\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306F\u5F15\u304D\u7D9A\u304D\u4F7F\u7528\u3067\u304D\u307E\u3059\u3002AGY \u3092\u7D42\u4E86\u3059\u308B\u3068\u63A5\u7D9A\u304C\u9589\u3058\u307E\u3059\u3002",
+    bridgeReverted: "Windows \u306E\u8A2D\u5B9A\u304C\u5909\u308F\u3063\u305F\u305F\u3081\u3001Bridge \u3092\u30AA\u30D5\u306B\u3057\u307E\u3057\u305F\u3002",
+    bridgeRestoring: "Bridge \u3092\u5FA9\u65E7\u4E2D\u2026",
+    on: "\u30AA\u30F3",
+    off: "\u30AA\u30D5",
+    language: "\u8868\u793A\u8A00\u8A9E",
+    languageAuto: "\u81EA\u52D5\uFF08AGY \u306B\u5408\u308F\u305B\u308B\uFF09",
+    languageHint: "\u9078\u629E\u3059\u308B\u3068\u3059\u3050\u306B\u30D7\u30EC\u30D3\u30E5\u30FC\u3067\u304D\u307E\u3059\u3002\u4FDD\u5B58\u3059\u308B\u3068\u6B21\u56DE\u3082\u9069\u7528\u3055\u308C\u307E\u3059\u3002",
+    advanced: "\u8A73\u7D30\u8A2D\u5B9A",
+    allSessions: "\u3059\u3079\u3066\u306E\u30BB\u30C3\u30B7\u30E7\u30F3",
+    settingsHint: "\u5909\u66F4\u3057\u305F\u9805\u76EE\u306E\u307F\u4FDD\u5B58\u3057\u307E\u3059\u3002\u7A7A\u6B04\u306B\u3059\u308B\u304B\u30EA\u30BB\u30C3\u30C8\u3059\u308B\u3068\u65E2\u5B9A\u5024\u306B\u623B\u308A\u307E\u3059\u3002",
+    save: "\u8A2D\u5B9A\u3092\u4FDD\u5B58",
+    discard: "\u5909\u66F4\u3092\u7834\u68C4",
+    refresh: "\u66F4\u65B0",
+    reset: "\u30EA\u30BB\u30C3\u30C8",
+    inherit: "\u65E2\u5B9A\u5024\u3092\u4F7F\u7528",
+    defaultValue: "\u65E2\u5B9A\u5024\uFF1A{value}",
+    custom: "\u30AB\u30B9\u30BF\u30E0\u500D\u7387",
+    positive: "\u6B63\u306E\u500D\u7387",
+    auto: "\u81EA\u52D5",
+    light: "\u8EFD\u3081",
+    standard: "\u6A19\u6E96",
+    retryOnce: "1 \u56DE\u518D\u8A66\u884C\uFF08\u65E2\u5B9A\uFF09",
+    loading: "\u8AAD\u307F\u8FBC\u307F\u4E2D\u2026",
+    saving: "\u4FDD\u5B58\u4E2D\u2026",
+    saved: "\u5909\u66F4\u3092\u4FDD\u5B58\u3057\u307E\u3057\u305F\u3002",
+    dirty: "\u672A\u4FDD\u5B58\u306E\u5909\u66F4\uFF1A{count} \u4EF6",
+    invalid: "\u7121\u52B9\u306A\u5024",
+    fix: "\u5F37\u8ABF\u8868\u793A\u3055\u308C\u305F\u9805\u76EE\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    loadFailed: "\u8A2D\u5B9A\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3002\u66F4\u65B0\u3057\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    changed: "\u4ED6\u306E\u5834\u6240\u3067\u8A2D\u5B9A\u304C\u5909\u308F\u308A\u307E\u3057\u305F\u3002\u672A\u4FDD\u5B58\u306E\u5909\u66F4\u3092\u78BA\u8A8D\u3057\u3066\u304B\u3089\u4FDD\u5B58\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    saveFailed: "\u4FDD\u5B58\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u7DE8\u96C6\u5185\u5BB9\u306F\u4FDD\u6301\u3055\u308C\u3066\u3044\u307E\u3059\u3002\u66F4\u65B0\u3057\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    connecting: "AGY \u306B\u63A5\u7D9A\u4E2D\u2026",
+    sessions: "\u6700\u8FD1\u306E\u30BB\u30C3\u30B7\u30E7\u30F3",
+    refreshList: "\u4E00\u89A7\u3092\u66F4\u65B0",
+    empty: "\u6700\u8FD1\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306F\u3042\u308A\u307E\u305B\u3093\u3002",
+    currentId: "\u73FE\u5728\u306E\u30BB\u30C3\u30B7\u30E7\u30F3 ID",
+    freeze: "\u5727\u7E2E\u3092\u4E00\u6642\u505C\u6B62",
+    resume: "\u5727\u7E2E\u3092\u518D\u958B",
+    refreshStatus: "\u72B6\u614B\u3092\u66F4\u65B0",
+    preset: "\u5727\u7E2E\u30D7\u30EA\u30BB\u30C3\u30C8",
+    policyLatest: "\u81EA\u52D5\u8ABF\u6574",
+    policyPaper: "\u8AD6\u6587\u306E\u57FA\u6E96",
+    policyExperimental: "\u5B9F\u9A13\u7684\u6A5F\u80FD",
+    policyMetrics: "\u518D\u5229\u7528\u9593\u9694\uFF08\u30B9\u30C6\u30C3\u30D7\uFF09 / \u63A8\u5B9A\u518D\u8AAD\u78BA\u7387",
+    active: "\u73FE\u5728\u306E\u30C8\u30FC\u30AF\u30F3\u6570",
+    peak: "\u6700\u5927\u30C8\u30FC\u30AF\u30F3\u6570",
+    savedTokens: "\u524A\u6E1B\u3057\u305F\u30C8\u30FC\u30AF\u30F3\u6570",
+    estimatedSavings: "\u63A8\u5B9A\u7BC0\u7D04\u984D",
+    localCut: "\u6C7A\u5B9A\u8AD6\u7684\u306A\u30ED\u30FC\u30AB\u30EB\u5207\u308A\u8A70\u3081\u3092\u6709\u52B9\u5316",
+    localCutHint: "\u8981\u7D04\u3092\u4F9D\u983C\u305B\u305A\u3001\u4EE5\u524D\u306E\u30C4\u30FC\u30EB\u7D50\u679C\u3092\u30ED\u30FC\u30AB\u30EB\u3067\u77ED\u7E2E\u3057\u307E\u3059\u3002",
+    cache: "\u30AD\u30E3\u30C3\u30B7\u30E5\u30D2\u30C3\u30C8\u7387",
+    window: "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u30A6\u30A3\u30F3\u30C9\u30A6",
+    offloads: "\u53D7\u4FE1\u7D50\u679C\u306E\u30A2\u30FC\u30AB\u30A4\u30D6",
+    cuts: "\u30ED\u30FC\u30AB\u30EB\u5207\u308A\u8A70\u3081",
+    folds: "\u30B9\u30C6\u30FC\u30B8\u306E\u6298\u308A\u305F\u305F\u307F",
+    native: "\u30CD\u30A4\u30C6\u30A3\u30D6\u5727\u7E2E\u56DE\u6570",
+    selectSession: "\u30BB\u30C3\u30B7\u30E7\u30F3 {id} \u3092\u9078\u629E\u3001\u66F4\u65B0\u65E5\u6642 {date}",
+    controls: "\u30BB\u30C3\u30B7\u30E7\u30F3\u64CD\u4F5C",
+    choose: "\u30BB\u30C3\u30B7\u30E7\u30F3\u3092\u9078\u629E\u3057\u3066\u4F7F\u7528\u91CF\u3092\u78BA\u8A8D\u3057\u3001\u5727\u7E2E\u3092\u8ABF\u6574",
+    collapse: "\u30D1\u30CD\u30EB\u3092\u9589\u3058\u308B",
+    expand: "\u30D1\u30CD\u30EB\u3092\u958B\u304F",
+    frozen: "\u4E00\u6642\u505C\u6B62\u4E2D",
+    notFrozen: "\u4E00\u6642\u505C\u6B62\u306A\u3057",
+    mode: "\u52D5\u4F5C\u30E2\u30FC\u30C9",
+    modeFusion: "3 \u5C64\u878D\u5408",
+    modePenro: "\u7D14\u7C8B\u306A Penro Loop",
+    modeClassic: "\u30AF\u30E9\u30B7\u30C3\u30AF",
+    waiting: "\u30E2\u30C7\u30EB\u3078\u306E\u30EA\u30AF\u30A8\u30B9\u30C8\u3092\u5F85\u6A5F\u4E2D\u2026",
+    traffic: "\u8D77\u52D5\u5F8C\u306E\u5168\u30BB\u30C3\u30B7\u30E7\u30F3 \xB7 \u53D7\u4FE1 {received} \u4EF6 \xB7 \u6210\u529F {successful} \u4EF6 \xB7 \u77ED\u7E2E {shortened} \u4EF6",
+    listFailed: "\u4E00\u89A7\u3092\u8AAD\u307F\u8FBC\u3081\u307E\u305B\u3093\u3002\u66F4\u65B0\u3057\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    notRecent: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306F\u4E00\u89A7\u304B\u3089\u5916\u308C\u307E\u3057\u305F\u304C\u3001\u72B6\u614B\u306F\u78BA\u8A8D\u3067\u304D\u307E\u3059\u3002",
+    statusFailed: "\u72B6\u614B\u3092\u53D6\u5F97\u3067\u304D\u307E\u305B\u3093\u3002\u66F4\u65B0\u3057\u3066\u518D\u8A66\u884C\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    refreshing: "\u72B6\u614B\u3092\u66F4\u65B0\u4E2D\u2026",
+    actionFailed: "\u5909\u66F4\u3092\u78BA\u8A8D\u3067\u304D\u307E\u305B\u3093\u3002\u72B6\u614B\u3092\u518D\u53D6\u5F97\u3057\u3066\u3044\u307E\u3059\u3002",
+    presetChanged: "\u30D7\u30EA\u30BB\u30C3\u30C8\u3092 {preset} \u306B\u5909\u66F4\u3057\u307E\u3057\u305F\u3002",
+    paused: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306E\u5727\u7E2E\u3092\u4E00\u6642\u505C\u6B62\u3057\u307E\u3057\u305F\u3002",
+    resumed: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306E\u5727\u7E2E\u3092\u518D\u958B\u3057\u307E\u3057\u305F\u3002",
+    unavailable: "\u3053\u306E\u30D3\u30E5\u30FC\u3067\u306F\u30BB\u30C3\u30B7\u30E7\u30F3\u3092\u64CD\u4F5C\u3067\u304D\u307E\u305B\u3093\u3002",
+    reopen: "AGY \u3067 Live Compact \u3092\u958B\u304D\u76F4\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    archive: "\u53D7\u4FE1\u7D50\u679C\u306E\u30A2\u30FC\u30AB\u30A4\u30D6\u3068\u30B9\u30C6\u30FC\u30B8\u306E\u6298\u308A\u305F\u305F\u307F",
+    ingressOffload: "\u5927\u304D\u306A\u30C4\u30FC\u30EB\u7D50\u679C\u3092\u4FDD\u5B58",
+    ingressOffloadHint: "\u5927\u304D\u306A\u30C4\u30FC\u30EB\u7D50\u679C\u3092\u53D7\u4FE1\u6642\u306B\u30A2\u30FC\u30AB\u30A4\u30D6\u3057\u307E\u3059\u3002",
+    ingressMinTokens: "\u30A2\u30FC\u30AB\u30A4\u30D6\u306E\u6700\u5C0F\u30C8\u30FC\u30AF\u30F3\u6570",
+    ingressMinTokensHint: "0\uFF08\u65E2\u5B9A\uFF09\u3067\u306F Penro \u304C\u52D5\u7684\u306B\u6C7A\u5B9A\u3057\u307E\u3059\u3002",
+    stageFold: "\u30B9\u30C6\u30FC\u30B8\u306E\u6298\u308A\u305F\u305F\u307F",
+    stageFoldHint: "Penro \u306E\u30B9\u30C6\u30FC\u30B8\u306E\u6298\u308A\u305F\u305F\u307F\u3092\u500B\u5225\u306B\u8A2D\u5B9A\u3057\u307E\u3059\u3002",
+    penroPreset: "Penro \u30D7\u30EA\u30BB\u30C3\u30C8",
+    penroPresetHint: "\u30BB\u30C3\u30B7\u30E7\u30F3\u306E\u30D7\u30EA\u30BB\u30C3\u30C8\u304C\u512A\u5148\u3055\u308C\u307E\u3059\u3002",
+    activeWorkHysteresis: "\u4F5C\u696D\u4E2D\u306E\u30C8\u30EA\u30AC\u30FC\u500D\u7387",
+    activeWorkHysteresisHint: "\u6B63\u306E\u5024\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002\u65E2\u5B9A\u5024\u306F 2\u3001paper-v1 \u3067\u306F 2 \u306B\u56FA\u5B9A\u3055\u308C\u307E\u3059\u3002",
+    foldConservatism: "\u6298\u308A\u305F\u305F\u307F\u306E\u614E\u91CD\u3055",
+    foldConservatismHint: "\u30EC\u30D9\u30EB\u3092\u9078\u629E\u3059\u308B\u304B\u3001\u6B63\u306E\u500D\u7387\u3092\u5165\u529B\u3057\u3066\u304F\u3060\u3055\u3044\u3002",
+    limits: "\u90E8\u5206\u5727\u7E2E\u306E\u5236\u9650\u3068\u5F85\u6A5F\u6642\u9593",
+    chunkMin: "1 \u56DE\u306E\u6700\u5C0F\u30C8\u30FC\u30AF\u30F3\u6570",
+    chunkMax: "1 \u56DE\u306E\u6700\u5927\u30C8\u30FC\u30AF\u30F3\u6570",
+    atLeast: "\u6700\u5C0F\u5024\uFF1A{min}\u3001\u65E2\u5B9A\u5024\uFF1A{value}\u3002",
+    turnEndMinGain: "\u30BF\u30FC\u30F3\u7D42\u4E86\u6642\u306E\u6700\u5C0F\u7D14\u524A\u6E1B\u91CF",
+    turnEndMinGainHint: "0\uFF08\u65E2\u5B9A\uFF09\u3067\u5236\u9650\u3092\u7121\u52B9\u306B\u3057\u307E\u3059\u3002",
+    keepRoundTokens: "\u30BF\u30FC\u30F3\u7D42\u4E86\u6642\u306E\u505C\u6B62\u3057\u304D\u3044\u5024",
+    bigGate: "\u90E8\u5206\u5727\u7E2E\u306E\u5F37\u5236\u505C\u6B62\u3057\u304D\u3044\u5024",
+    cooldownMs: "\u5727\u7E2E\u5F8C\u306E\u5F85\u6A5F\u6642\u9593\uFF08\u30DF\u30EA\u79D2\uFF09",
+    cooldownMsHint: "0\uFF08\u65E2\u5B9A\uFF09\u3067\u306F 1 \u56DE\u3060\u3051\u30B9\u30AD\u30C3\u30D7\u3057\u307E\u3059\u3002",
+    summary: "\u8981\u7D04\u3068\u518D\u8A66\u884C",
+    thresholdRatio: "\u8981\u7D04\u524D\u306E\u5727\u7E2E\u6BD4\u7387",
+    thresholdRatioHint: "0 \u3088\u308A\u5927\u304D\u304F 1 \u672A\u6E80\u3002\u65E2\u5B9A\u5024\uFF1A{value}\u3002",
+    headroomTokens: "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u306E\u4E88\u7D04\u30C8\u30FC\u30AF\u30F3\u6570",
+    headroomTokensHint: "\u30BF\u30FC\u30F3\u7D42\u4E86\u6642\u306B\u6700\u5C0F\u524A\u6E1B\u91CF\u3092\u5224\u5B9A\u3059\u308B\u969B\u306E\u8CA0\u8377\u306B\u5F71\u97FF\u3057\u307E\u3059\u3002",
+    retainTokens: "\u4FDD\u6301\u3059\u308B\u76F4\u8FD1\u306E\u30C8\u30FC\u30AF\u30F3\u6570",
+    retainTokensHint: "\u4E0A\u9650\u5185\u3067\u76F4\u8FD1\u306E\u30BF\u30FC\u30F3\u3092\u4E38\u3054\u3068\u4FDD\u6301\u3057\u307E\u3059\u3002",
+    maxOverflowRetries: "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u8D85\u904E\u6642\u306E\u518D\u8A66\u884C",
+    maxOverflowRetriesHint: "AGY \u306E\u30EA\u30AF\u30A8\u30B9\u30C8\u304C\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u4E0A\u9650\u3092\u8D85\u3048\u305F\u5834\u5408\u306B 1 \u56DE\u518D\u8A66\u884C\u3057\u307E\u3059\u3002"
+  },
+  "ko": {
+    bridge: "Bridge \uC694\uCCAD \uC555\uCD95",
+    bridgeIntro: "Bridge\uB294 \uBAA8\uB378 \uC694\uCCAD\uC744 \uB85C\uCEEC\uC5D0\uC11C \uC555\uCD95\uD569\uB2C8\uB2E4. Windows \uACC4\uC815\uC5D0 \uB85C\uADF8\uC778 \uC791\uC5C5\uC744 \uCD94\uAC00\uD558\uACE0 \uBAA8\uB378 \uC8FC\uC18C\uB97C \uC124\uC815\uD569\uB2C8\uB2E4. \uB044\uAC70\uB098 \uC81C\uAC70\uD558\uBA74 \uC774\uC804 \uC124\uC815\uC73C\uB85C \uBCF5\uC6D0\uB429\uB2C8\uB2E4.",
+    bridgeLoading: "Bridge \uC0C1\uD0DC \uD655\uC778 \uC911\u2026",
+    bridgeRetry: "Bridge \uC0C1\uD0DC \uB2E4\uC2DC \uD655\uC778 \uC911\u2026",
+    bridgeReadError: "Bridge \uC0C1\uD0DC\uB97C \uC77D\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.",
+    bridgeRestart: "AGY\uB97C \uC644\uC804\uD788 \uC885\uB8CC\uD55C \uD6C4 \uB2E4\uC2DC \uC5F4\uC5B4 \uC801\uC6A9\uD558\uC138\uC694.",
+    bridgeConflict: "\uAE30\uC874 \uBAA8\uB378 \uC8FC\uC18C \uB610\uB294 \uC2DC\uC791 \uC124\uC815 \uB54C\uBB38\uC5D0 Bridge\uB97C \uC2DC\uC791\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.",
+    bridgeLegacy: "\uC774\uC804 \uBC84\uC804\uC758 Bridge \uC124\uC815\uBD80\uD130 \uBCF5\uC6D0\uD558\uC138\uC694.",
+    bridgeDenied: "Windows\uC5D0\uC11C \uB85C\uADF8\uC778 \uC791\uC5C5\uC744 \uD5C8\uC6A9\uD558\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.",
+    bridgeFailed: "Bridge\uB97C \uC2DC\uC791\uD558\uC9C0 \uBABB\uD574 \uBCC0\uACBD \uC0AC\uD56D\uC744 \uB418\uB3CC\uB838\uC2B5\uB2C8\uB2E4.",
+    bridgeChanged: "\uB2E4\uB978 \uCC3D\uC5D0\uC11C \uC124\uC815\uC744 \uBCC0\uACBD\uD588\uC2B5\uB2C8\uB2E4.",
+    bridgeDraining: "\uAE30\uC874 \uC138\uC158\uC740 \uACC4\uC18D \uC0AC\uC6A9\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4. AGY\uB97C \uC885\uB8CC\uD558\uBA74 \uC5F0\uACB0\uC774 \uB2EB\uD799\uB2C8\uB2E4.",
+    bridgeReverted: "Windows \uC124\uC815\uC774 \uBCC0\uACBD\uB418\uC5B4 Bridge\uB97C \uAED0\uC2B5\uB2C8\uB2E4.",
+    bridgeRestoring: "Bridge \uBCF5\uAD6C \uC911\u2026",
+    on: "\uCF1C\uC9D0",
+    off: "\uAEBC\uC9D0",
+    language: "\uD45C\uC2DC \uC5B8\uC5B4",
+    languageAuto: "\uC790\uB3D9(AGY \uC5B8\uC5B4 \uC0AC\uC6A9)",
+    languageHint: "\uC120\uD0DD\uD558\uBA74 \uBC14\uB85C \uBBF8\uB9AC \uBCFC \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB2E4\uC74C\uC5D0\uB3C4 \uC0AC\uC6A9\uD558\uB824\uBA74 \uC800\uC7A5\uD558\uC138\uC694.",
+    advanced: "\uACE0\uAE09 \uC124\uC815",
+    allSessions: "\uBAA8\uB4E0 \uC138\uC158",
+    settingsHint: "\uBCC0\uACBD\uD55C \uD56D\uBAA9\uB9CC \uC800\uC7A5\uD569\uB2C8\uB2E4. \uBE44\uC6CC \uB450\uAC70\uB098 \uCD08\uAE30\uD654\uD558\uBA74 \uAE30\uBCF8\uAC12\uC744 \uC0AC\uC6A9\uD569\uB2C8\uB2E4.",
+    save: "\uC124\uC815 \uC800\uC7A5",
+    discard: "\uBCC0\uACBD \uCDE8\uC18C",
+    refresh: "\uC0C8\uB85C\uACE0\uCE68",
+    reset: "\uCD08\uAE30\uD654",
+    inherit: "\uAE30\uBCF8\uAC12 \uC0AC\uC6A9",
+    defaultValue: "\uAE30\uBCF8\uAC12: {value}",
+    custom: "\uC0AC\uC6A9\uC790 \uC9C0\uC815 \uBC30\uC218",
+    positive: "\uC591\uC218 \uBC30\uC218",
+    auto: "\uC790\uB3D9",
+    light: "\uC57D\uD558\uAC8C",
+    standard: "\uD45C\uC900",
+    retryOnce: "\uD55C \uBC88 \uC7AC\uC2DC\uB3C4(\uAE30\uBCF8\uAC12)",
+    loading: "\uBD88\uB7EC\uC624\uB294 \uC911\u2026",
+    saving: "\uC800\uC7A5 \uC911\u2026",
+    saved: "\uBCC0\uACBD \uC0AC\uD56D\uC744 \uC800\uC7A5\uD588\uC2B5\uB2C8\uB2E4.",
+    dirty: "\uC800\uC7A5\uD558\uC9C0 \uC54A\uC740 \uBCC0\uACBD \uC0AC\uD56D: {count}\uAC1C",
+    invalid: "\uC798\uBABB\uB41C \uAC12",
+    fix: "\uAC15\uC870 \uD45C\uC2DC\uB41C \uD56D\uBAA9\uC744 \uD655\uC778\uD558\uC138\uC694.",
+    loadFailed: "\uC124\uC815\uC744 \uBD88\uB7EC\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.",
+    changed: "\uB2E4\uB978 \uACF3\uC5D0\uC11C \uC124\uC815\uC774 \uBCC0\uACBD\uB418\uC5C8\uC2B5\uB2C8\uB2E4. \uC800\uC7A5\uD558\uAE30 \uC804\uC5D0 \uD3B8\uC9D1 \uB0B4\uC6A9\uC744 \uD655\uC778\uD558\uC138\uC694.",
+    saveFailed: "\uC800\uC7A5\uD558\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4. \uD3B8\uC9D1 \uB0B4\uC6A9\uC740 \uC720\uC9C0\uB429\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.",
+    connecting: "AGY\uC5D0 \uC5F0\uACB0 \uC911\u2026",
+    sessions: "\uCD5C\uADFC \uC138\uC158",
+    refreshList: "\uBAA9\uB85D \uC0C8\uB85C\uACE0\uCE68",
+    empty: "\uCD5C\uADFC \uC138\uC158\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.",
+    currentId: "\uD604\uC7AC \uC138\uC158 ID",
+    freeze: "\uC555\uCD95 \uC77C\uC2DC \uC911\uC9C0",
+    resume: "\uC555\uCD95 \uC7AC\uAC1C",
+    refreshStatus: "\uC0C1\uD0DC \uC0C8\uB85C\uACE0\uCE68",
+    preset: "\uC555\uCD95 \uD504\uB9AC\uC14B",
+    policyLatest: "\uC790\uB3D9 \uC870\uC815",
+    policyPaper: "\uB17C\uBB38 \uAE30\uC900",
+    policyExperimental: "\uC2E4\uD5D8 \uAE30\uB2A5",
+    policyMetrics: "\uC7AC\uC0AC\uC6A9 \uAC04\uACA9(\uB2E8\uACC4) / \uC608\uC0C1 \uC7AC\uC870\uD68C \uD655\uB960",
+    active: "\uD604\uC7AC \uD1A0\uD070 \uC218",
+    peak: "\uCD5C\uB300 \uD1A0\uD070 \uC218",
+    savedTokens: "\uC808\uC57D\uD55C \uD1A0\uD070 \uC218",
+    estimatedSavings: "\uC608\uC0C1 \uC808\uAC10\uC561",
+    localCut: "\uACB0\uC815\uC801 \uB85C\uCEEC \uCD95\uC57D \uC0AC\uC6A9",
+    localCutHint: "\uC694\uC57D\uC744 \uC694\uCCAD\uD558\uC9C0 \uC54A\uACE0 \uC774\uC804 \uB3C4\uAD6C \uACB0\uACFC\uB97C \uB85C\uCEEC\uC5D0\uC11C \uC904\uC785\uB2C8\uB2E4.",
+    cache: "\uCE90\uC2DC \uC801\uC911\uB960",
+    window: "\uCEE8\uD14D\uC2A4\uD2B8 \uCC3D",
+    offloads: "\uC218\uC2E0 \uACB0\uACFC \uBCF4\uAD00",
+    cuts: "\uB85C\uCEEC \uCD95\uC57D",
+    folds: "\uB2E8\uACC4 \uC811\uAE30",
+    native: "\uAE30\uBCF8 \uC555\uCD95 \uD69F\uC218",
+    selectSession: "\uC138\uC158 {id} \uC120\uD0DD, \uC5C5\uB370\uC774\uD2B8: {date}",
+    controls: "\uC138\uC158 \uC81C\uC5B4",
+    choose: "\uC138\uC158\uC744 \uC120\uD0DD\uD558\uC5EC \uC0AC\uC6A9\uB7C9\uC744 \uD655\uC778\uD558\uAC70\uB098 \uC555\uCD95 \uC124\uC815 \uC870\uC815",
+    collapse: "\uD328\uB110 \uC811\uAE30",
+    expand: "\uD328\uB110 \uD3BC\uCE58\uAE30",
+    frozen: "\uC77C\uC2DC \uC911\uC9C0\uB428",
+    notFrozen: "\uC77C\uC2DC \uC911\uC9C0 \uD574\uC81C\uB428",
+    mode: "\uC2E4\uD589 \uBAA8\uB4DC",
+    modeFusion: "3\uACC4\uCE35 \uC735\uD569",
+    modePenro: "\uC21C\uC218 Penro Loop",
+    modeClassic: "\uD074\uB798\uC2DD",
+    waiting: "\uBAA8\uB378 \uC694\uCCAD \uB300\uAE30 \uC911\u2026",
+    traffic: "\uC2DC\uC791 \uC774\uD6C4 \uBAA8\uB4E0 \uC138\uC158 \xB7 \uC218\uC2E0 {received}\uAC74 \xB7 \uC131\uACF5 {successful}\uAC74 \xB7 \uB2E8\uCD95 {shortened}\uAC74",
+    listFailed: "\uC138\uC158 \uBAA9\uB85D\uC744 \uBD88\uB7EC\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.",
+    notRecent: "\uBAA9\uB85D\uC5D0\uC11C \uC0AC\uB77C\uC9C4 \uC138\uC158\uB3C4 \uC0C1\uD0DC\uB97C \uD655\uC778\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.",
+    statusFailed: "\uC0C1\uD0DC\uB97C \uBD88\uB7EC\uC62C \uC218 \uC5C6\uC2B5\uB2C8\uB2E4. \uC0C8\uB85C\uACE0\uCE68 \uD6C4 \uB2E4\uC2DC \uC2DC\uB3C4\uD558\uC138\uC694.",
+    refreshing: "\uC0C1\uD0DC \uC0C8\uB85C\uACE0\uCE68 \uC911\u2026",
+    actionFailed: "\uBCC0\uACBD \uC0AC\uD56D\uC744 \uD655\uC778\uD560 \uC218 \uC5C6\uC5B4 \uC0C1\uD0DC\uB97C \uB2E4\uC2DC \uBD88\uB7EC\uC635\uB2C8\uB2E4.",
+    presetChanged: "\uD504\uB9AC\uC14B\uC744 {preset}(\uC73C)\uB85C \uBCC0\uACBD\uD588\uC2B5\uB2C8\uB2E4.",
+    paused: "\uC774 \uC138\uC158\uC758 \uC555\uCD95\uC744 \uC77C\uC2DC \uC911\uC9C0\uD588\uC2B5\uB2C8\uB2E4.",
+    resumed: "\uC774 \uC138\uC158\uC758 \uC555\uCD95\uC744 \uC7AC\uAC1C\uD588\uC2B5\uB2C8\uB2E4.",
+    unavailable: "\uC774 \uD654\uBA74\uC5D0\uC11C\uB294 \uC138\uC158\uC744 \uC81C\uC5B4\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4.",
+    reopen: "AGY\uC5D0\uC11C Live Compact\uB97C \uB2E4\uC2DC \uC5EC\uC138\uC694.",
+    archive: "\uC218\uC2E0 \uACB0\uACFC \uBCF4\uAD00 \uBC0F \uB2E8\uACC4 \uC811\uAE30",
+    ingressOffload: "\uB300\uC6A9\uB7C9 \uB3C4\uAD6C \uACB0\uACFC \uBCF4\uAD00",
+    ingressOffloadHint: "\uD070 \uB3C4\uAD6C \uACB0\uACFC\uB97C \uBC1B\uB294 \uC989\uC2DC \uBCF4\uAD00\uD569\uB2C8\uB2E4.",
+    ingressMinTokens: "\uBCF4\uAD00\uD560 \uCD5C\uC18C \uD1A0\uD070 \uC218",
+    ingressMinTokensHint: "0(\uAE30\uBCF8\uAC12)\uC774\uBA74 Penro\uAC00 \uB3D9\uC801\uC73C\uB85C \uACB0\uC815\uD569\uB2C8\uB2E4.",
+    stageFold: "\uB2E8\uACC4 \uC811\uAE30",
+    stageFoldHint: "Penro \uB2E8\uACC4 \uC811\uAE30\uB97C \uAC1C\uBCC4 \uC124\uC815\uD569\uB2C8\uB2E4.",
+    penroPreset: "Penro \uD504\uB9AC\uC14B",
+    penroPresetHint: "\uC138\uC158 \uD504\uB9AC\uC14B\uC774 \uC6B0\uC120\uD569\uB2C8\uB2E4.",
+    activeWorkHysteresis: "\uC791\uC5C5 \uC911 \uC2E4\uD589 \uAE30\uC900 \uBC30\uC218",
+    activeWorkHysteresisHint: "\uC591\uC218\uC5EC\uC57C \uD569\uB2C8\uB2E4. \uAE30\uBCF8\uAC12\uC740 2\uC774\uBA70 paper-v1\uC5D0\uC11C\uB294 2\uB85C \uACE0\uC815\uB429\uB2C8\uB2E4.",
+    foldConservatism: "\uB2E8\uACC4 \uC811\uAE30 \uBCF4\uC218\uC131",
+    foldConservatismHint: "\uC218\uC900\uC744 \uC120\uD0DD\uD558\uAC70\uB098 \uC591\uC218 \uBC30\uC218\uB97C \uC785\uB825\uD558\uC138\uC694.",
+    limits: "\uBD80\uBD84 \uC555\uCD95 \uD55C\uB3C4 \uBC0F \uB300\uAE30 \uC2DC\uAC04",
+    chunkMin: "\uD68C\uB2F9 \uCD5C\uC18C \uD1A0\uD070 \uC218",
+    chunkMax: "\uD68C\uB2F9 \uCD5C\uB300 \uD1A0\uD070 \uC218",
+    atLeast: "\uCD5C\uC19F\uAC12: {min}. \uAE30\uBCF8\uAC12: {value}.",
+    turnEndMinGain: "\uD134 \uC885\uB8CC \uC2DC \uCD5C\uC18C \uC21C\uC808\uAC10\uB7C9",
+    turnEndMinGainHint: "0(\uAE30\uBCF8\uAC12)\uC774\uBA74 \uD55C\uB3C4\uB97C \uD574\uC81C\uD569\uB2C8\uB2E4.",
+    keepRoundTokens: "\uD134 \uC885\uB8CC \uC2DC \uC911\uB2E8 \uAE30\uC900",
+    bigGate: "\uBD80\uBD84 \uC555\uCD95 \uAC15\uC81C \uC911\uB2E8 \uAE30\uC900",
+    cooldownMs: "\uC555\uCD95 \uD6C4 \uB300\uAE30 \uC2DC\uAC04(ms)",
+    cooldownMsHint: "0(\uAE30\uBCF8\uAC12)\uC774\uBA74 \uD55C \uBC88\uB9CC \uAC74\uB108\uB701\uB2C8\uB2E4.",
+    summary: "\uC694\uC57D \uBC0F \uC7AC\uC2DC\uB3C4",
+    thresholdRatio: "\uC694\uC57D \uC804 \uC555\uCD95 \uBE44\uC728",
+    thresholdRatioHint: "0\uBCF4\uB2E4 \uD06C\uACE0 1\uBCF4\uB2E4 \uC791\uC544\uC57C \uD569\uB2C8\uB2E4. \uAE30\uBCF8\uAC12: {value}.",
+    headroomTokens: "\uCEE8\uD14D\uC2A4\uD2B8 \uC5EC\uC720 \uD1A0\uD070 \uC218",
+    headroomTokensHint: "\uD134 \uC885\uB8CC \uC2DC \uCD5C\uC18C \uC808\uAC10\uB7C9\uC744 \uC704\uD55C \uCEE8\uD14D\uC2A4\uD2B8 \uC555\uB825 \uD310\uB2E8\uC5D0 \uC601\uD5A5\uC744 \uC90D\uB2C8\uB2E4.",
+    retainTokens: "\uC720\uC9C0\uD560 \uCD5C\uADFC \uD1A0\uD070 \uC218",
+    retainTokensHint: "\uD1A0\uD070 \uD55C\uB3C4 \uB0B4\uC5D0\uC11C \uCD5C\uADFC \uD134 \uC804\uCCB4\uB97C \uC720\uC9C0\uD569\uB2C8\uB2E4.",
+    maxOverflowRetries: "\uCEE8\uD14D\uC2A4\uD2B8 \uCD08\uACFC \uC2DC \uC7AC\uC2DC\uB3C4",
+    maxOverflowRetriesHint: "AGY \uC694\uCCAD\uC774 \uCEE8\uD14D\uC2A4\uD2B8 \uCC3D\uC744 \uCD08\uACFC\uD558\uBA74 \uD55C \uBC88 \uC7AC\uC2DC\uB3C4\uD569\uB2C8\uB2E4."
+  },
+  "vi": {
+    bridge: "N\xE9n y\xEAu c\u1EA7u b\u1EB1ng Bridge",
+    bridgeIntro: "Bridge n\xE9n y\xEAu c\u1EA7u g\u1EEDi \u0111\u1EBFn m\xF4 h\xECnh ngay tr\xEAn m\xE1y, th\xEAm t\xE1c v\u1EE5 khi \u0111\u0103ng nh\u1EADp v\xE0 \u0111\u1EB7t \u0111\u1ECBa ch\u1EC9 m\xF4 h\xECnh cho t\xE0i kho\u1EA3n Windows c\u1EE7a b\u1EA1n. T\u1EAFt ho\u1EB7c g\u1EE1 c\xE0i \u0111\u1EB7t s\u1EBD kh\xF4i ph\u1EE5c c\u1EA5u h\xECnh tr\u01B0\u1EDBc \u0111\xF3.",
+    bridgeLoading: "\u0110ang ki\u1EC3m tra Bridge\u2026",
+    bridgeRetry: "\u0110ang ki\u1EC3m tra l\u1EA1i Bridge\u2026",
+    bridgeReadError: "Kh\xF4ng \u0111\u1ECDc \u0111\u01B0\u1EE3c tr\u1EA1ng th\xE1i Bridge.",
+    bridgeRestart: "Tho\xE1t h\u1EB3n r\u1ED3i m\u1EDF l\u1EA1i AGY \u0111\u1EC3 \xE1p d\u1EE5ng.",
+    bridgeConflict: "\u0110\u1ECBa ch\u1EC9 m\xF4 h\xECnh ho\u1EB7c c\u1EA5u h\xECnh kh\u1EDFi \u0111\u1ED9ng hi\u1EC7n c\xF3 ng\u0103n Bridge kh\u1EDFi ch\u1EA1y.",
+    bridgeLegacy: "H\xE3y kh\xF4i ph\u1EE5c c\u1EA5u h\xECnh Bridge c\u0169 tr\u01B0\u1EDBc.",
+    bridgeDenied: "Windows kh\xF4ng cho ph\xE9p th\xEAm t\xE1c v\u1EE5 khi \u0111\u0103ng nh\u1EADp.",
+    bridgeFailed: "Kh\xF4ng kh\u1EDFi \u0111\u1ED9ng \u0111\u01B0\u1EE3c Bridge. \u0110\xE3 ho\xE0n t\xE1c thay \u0111\u1ED5i.",
+    bridgeChanged: "C\u1EEDa s\u1ED5 kh\xE1c \u0111\xE3 thay \u0111\u1ED5i c\xE0i \u0111\u1EB7t n\xE0y.",
+    bridgeDraining: "C\xE1c phi\xEAn hi\u1EC7n t\u1EA1i v\u1EABn d\xF9ng \u0111\u01B0\u1EE3c. K\u1EBFt n\u1ED1i s\u1EBD \u0111\xF3ng khi b\u1EA1n tho\xE1t AGY.",
+    bridgeReverted: "C\xE0i \u0111\u1EB7t Windows \u0111\xE3 thay \u0111\u1ED5i. \u0110\xE3 t\u1EAFt Bridge.",
+    bridgeRestoring: "\u0110ang kh\xF4i ph\u1EE5c Bridge\u2026",
+    on: "B\u1EADt",
+    off: "T\u1EAFt",
+    language: "Ng\xF4n ng\u1EEF",
+    languageAuto: "T\u1EF1 \u0111\u1ED9ng (theo AGY)",
+    languageHint: "Xem tr\u01B0\u1EDBc ngay khi ch\u1ECDn. L\u01B0u \u0111\u1EC3 gi\u1EEF ng\xF4n ng\u1EEF n\xE0y.",
+    advanced: "C\xE0i \u0111\u1EB7t n\xE2ng cao",
+    allSessions: "T\u1EA5t c\u1EA3 phi\xEAn",
+    settingsHint: "Ch\u1EC9 l\u01B0u m\u1EE5c \u0111\xE3 s\u1EEDa. \u0110\u1EC3 tr\u1ED1ng ho\u1EB7c \u0111\u1EB7t l\u1EA1i \u0111\u1EC3 d\xF9ng m\u1EB7c \u0111\u1ECBnh.",
+    save: "L\u01B0u c\xE0i \u0111\u1EB7t",
+    discard: "H\u1EE7y thay \u0111\u1ED5i",
+    refresh: "L\xE0m m\u1EDBi",
+    reset: "\u0110\u1EB7t l\u1EA1i",
+    inherit: "D\xF9ng m\u1EB7c \u0111\u1ECBnh",
+    defaultValue: "M\u1EB7c \u0111\u1ECBnh: {value}",
+    custom: "H\u1EC7 s\u1ED1 t\xF9y ch\u1EC9nh",
+    positive: "H\u1EC7 s\u1ED1 d\u01B0\u01A1ng",
+    auto: "T\u1EF1 \u0111\u1ED9ng",
+    light: "Nh\u1EB9",
+    standard: "Ti\xEAu chu\u1EA9n",
+    retryOnce: "Th\u1EED l\u1EA1i m\u1ED9t l\u1EA7n (m\u1EB7c \u0111\u1ECBnh)",
+    loading: "\u0110ang t\u1EA3i\u2026",
+    saving: "\u0110ang l\u01B0u\u2026",
+    saved: "\u0110\xE3 l\u01B0u thay \u0111\u1ED5i.",
+    dirty: "Thay \u0111\u1ED5i ch\u01B0a l\u01B0u: {count}",
+    invalid: "Gi\xE1 tr\u1ECB kh\xF4ng h\u1EE3p l\u1EC7",
+    fix: "Ki\u1EC3m tra c\xE1c tr\u01B0\u1EDDng \u0111\u01B0\u1EE3c \u0111\xE1nh d\u1EA5u.",
+    loadFailed: "Kh\xF4ng t\u1EA3i \u0111\u01B0\u1EE3c c\xE0i \u0111\u1EB7t. H\xE3y l\xE0m m\u1EDBi \u0111\u1EC3 th\u1EED l\u1EA1i.",
+    changed: "C\xE0i \u0111\u1EB7t \u0111\xE3 thay \u0111\u1ED5i \u1EDF n\u01A1i kh\xE1c. Ki\u1EC3m tra n\u1ED9i dung \u0111\xE3 s\u1EEDa tr\u01B0\u1EDBc khi l\u01B0u.",
+    saveFailed: "Kh\xF4ng l\u01B0u \u0111\u01B0\u1EE3c. C\xE1c ch\u1EC9nh s\u1EEDa v\u1EABn \u0111\u01B0\u1EE3c gi\u1EEF l\u1EA1i. H\xE3y l\xE0m m\u1EDBi r\u1ED3i th\u1EED l\u1EA1i.",
+    connecting: "\u0110ang k\u1EBFt n\u1ED1i v\u1EDBi AGY\u2026",
+    sessions: "Phi\xEAn g\u1EA7n \u0111\xE2y",
+    refreshList: "L\xE0m m\u1EDBi danh s\xE1ch",
+    empty: "Kh\xF4ng c\xF3 phi\xEAn g\u1EA7n \u0111\xE2y.",
+    currentId: "ID phi\xEAn hi\u1EC7n t\u1EA1i",
+    freeze: "T\u1EA1m d\u1EEBng n\xE9n",
+    resume: "Ti\u1EBFp t\u1EE5c n\xE9n",
+    refreshStatus: "L\xE0m m\u1EDBi tr\u1EA1ng th\xE1i",
+    preset: "C\u1EA5u h\xECnh n\xE9n",
+    policyLatest: "T\u1EF1 \u0111\u1ED9ng",
+    policyPaper: "M\u1ED1c theo b\xE0i b\xE1o",
+    policyExperimental: "Th\u1EED nghi\u1EC7m",
+    policyMetrics: "Kho\u1EA3ng t\xE1i s\u1EED d\u1EE5ng (b\u01B0\u1EDBc) / X\xE1c su\u1EA5t \u0111\u1ECDc l\u1EA1i \u01B0\u1EDBc t\xEDnh",
+    active: "Token hi\u1EC7n t\u1EA1i",
+    peak: "Token cao nh\u1EA5t",
+    savedTokens: "Token ti\u1EBFt ki\u1EC7m",
+    estimatedSavings: "Chi ph\xED ti\u1EBFt ki\u1EC7m \u01B0\u1EDBc t\xEDnh",
+    localCut: "B\u1EADt c\u1EAFt c\u1EE5c b\u1ED9 theo quy t\u1EAFc c\u1ED1 \u0111\u1ECBnh",
+    localCutHint: "R\xFAt g\u1ECDn k\u1EBFt qu\u1EA3 c\xF4ng c\u1EE5 c\u0169 tr\xEAn m\xE1y m\xE0 kh\xF4ng c\u1EA7n y\xEAu c\u1EA7u t\xF3m t\u1EAFt.",
+    cache: "T\u1EF7 l\u1EC7 tr\xFAng b\u1ED9 nh\u1EDB \u0111\u1EC7m",
+    window: "C\u1EEDa s\u1ED5 ng\u1EEF c\u1EA3nh",
+    offloads: "K\u1EBFt qu\u1EA3 \u0111\u1EA7u v\xE0o \u0111\xE3 l\u01B0u tr\u1EEF",
+    cuts: "L\u01B0\u1EE3t c\u1EAFt c\u1EE5c b\u1ED9",
+    folds: "G\u1ED9p giai \u0111o\u1EA1n",
+    native: "L\u01B0\u1EE3t n\xE9n g\u1ED1c",
+    selectSession: "Ch\u1ECDn phi\xEAn {id}, c\u1EADp nh\u1EADt {date}",
+    controls: "\u0110i\u1EC1u khi\u1EC3n phi\xEAn",
+    choose: "Ch\u1ECDn phi\xEAn \u0111\u1EC3 xem m\u1EE9c s\u1EED d\u1EE5ng ho\u1EB7c \u0111i\u1EC1u ch\u1EC9nh n\xE9n",
+    collapse: "Thu g\u1ECDn b\u1EA3ng",
+    expand: "M\u1EDF r\u1ED9ng b\u1EA3ng",
+    frozen: "\u0110\xE3 t\u1EA1m d\u1EEBng",
+    notFrozen: "Kh\xF4ng t\u1EA1m d\u1EEBng",
+    mode: "Ch\u1EBF \u0111\u1ED9",
+    modeFusion: "K\u1EBFt h\u1EE3p ba l\u1EDBp",
+    modePenro: "Penro Loop thu\u1EA7n t\xFAy",
+    modeClassic: "C\u1ED5 \u0111i\u1EC3n",
+    waiting: "\u0110ang ch\u1EDD y\xEAu c\u1EA7u t\u1EDBi m\xF4 h\xECnh\u2026",
+    traffic: "M\u1ECDi phi\xEAn t\u1EEB khi kh\u1EDFi \u0111\u1ED9ng \xB7 \u0110\xE3 nh\u1EADn {received} \xB7 Th\xE0nh c\xF4ng {successful} \xB7 \u0110\xE3 r\xFAt g\u1ECDn {shortened}",
+    listFailed: "Kh\xF4ng t\u1EA3i \u0111\u01B0\u1EE3c danh s\xE1ch phi\xEAn. H\xE3y l\xE0m m\u1EDBi \u0111\u1EC3 th\u1EED l\u1EA1i.",
+    notRecent: "Phi\xEAn n\xE0y kh\xF4ng c\xF2n trong danh s\xE1ch nh\u01B0ng b\u1EA1n v\u1EABn c\xF3 th\u1EC3 xem tr\u1EA1ng th\xE1i.",
+    statusFailed: "Kh\xF4ng t\u1EA3i \u0111\u01B0\u1EE3c tr\u1EA1ng th\xE1i phi\xEAn. H\xE3y l\xE0m m\u1EDBi \u0111\u1EC3 th\u1EED l\u1EA1i.",
+    refreshing: "\u0110ang c\u1EADp nh\u1EADt tr\u1EA1ng th\xE1i\u2026",
+    actionFailed: "Kh\xF4ng x\xE1c nh\u1EADn \u0111\u01B0\u1EE3c thay \u0111\u1ED5i. \u0110ang ki\u1EC3m tra l\u1EA1i tr\u1EA1ng th\xE1i.",
+    presetChanged: "\u0110\xE3 chuy\u1EC3n sang c\u1EA5u h\xECnh {preset}.",
+    paused: "\u0110\xE3 t\u1EA1m d\u1EEBng n\xE9n cho phi\xEAn n\xE0y.",
+    resumed: "\u0110\xE3 ti\u1EBFp t\u1EE5c n\xE9n cho phi\xEAn n\xE0y.",
+    unavailable: "Kh\xF4ng th\u1EC3 \u0111i\u1EC1u khi\u1EC3n phi\xEAn \u1EDF ch\u1EBF \u0111\u1ED9 xem n\xE0y.",
+    reopen: "M\u1EDF l\u1EA1i Live Compact trong AGY.",
+    archive: "L\u01B0u tr\u1EEF \u0111\u1EA7u v\xE0o v\xE0 g\u1ED9p giai \u0111o\u1EA1n",
+    ingressOffload: "L\u01B0u tr\u1EEF k\u1EBFt qu\u1EA3 l\u1EDBn t\u1EEB c\xF4ng c\u1EE5",
+    ingressOffloadHint: "L\u01B0u tr\u1EEF k\u1EBFt qu\u1EA3 l\u1EDBn ngay khi nh\u1EADn.",
+    ingressMinTokens: "S\u1ED1 token t\u1ED1i thi\u1EC3u \u0111\u1EC3 l\u01B0u tr\u1EEF",
+    ingressMinTokensHint: "V\u1EDBi 0 (m\u1EB7c \u0111\u1ECBnh), Penro t\u1EF1 t\xEDnh ng\u01B0\u1EE1ng.",
+    stageFold: "G\u1ED9p giai \u0111o\u1EA1n",
+    stageFoldHint: "\u0110i\u1EC1u khi\u1EC3n ri\xEAng t\xEDnh n\u0103ng g\u1ED9p giai \u0111o\u1EA1n c\u1EE7a Penro.",
+    penroPreset: "C\u1EA5u h\xECnh Penro",
+    penroPresetHint: "\u01AFu ti\xEAn c\u1EA5u h\xECnh c\u1EE7a phi\xEAn.",
+    activeWorkHysteresis: "H\u1EC7 s\u1ED1 k\xEDch ho\u1EA1t khi \u0111ang l\xE0m vi\u1EC7c",
+    activeWorkHysteresisHint: "Ph\u1EA3i l\xE0 s\u1ED1 d\u01B0\u01A1ng. M\u1EB7c \u0111\u1ECBnh l\xE0 2, c\u1ED1 \u0111\u1ECBnh \u1EDF 2 v\u1EDBi paper-v1.",
+    foldConservatism: "M\u1EE9c \u0111\u1ED9 th\u1EADn tr\u1ECDng khi g\u1ED9p",
+    foldConservatismHint: "Ch\u1ECDn m\u1ED9t m\u1EE9c ho\u1EB7c nh\u1EADp h\u1EC7 s\u1ED1 d\u01B0\u01A1ng.",
+    limits: "Gi\u1EDBi h\u1EA1n c\u1EAFt l\u1ECBch s\u1EED v\xE0 th\u1EDDi gian ch\u1EDD",
+    chunkMin: "Token t\u1ED1i thi\u1EC3u m\u1ED7i l\u1EA7n c\u1EAFt",
+    chunkMax: "Token t\u1ED1i \u0111a m\u1ED7i l\u1EA7n c\u1EAFt",
+    atLeast: "T\u1ED1i thi\u1EC3u: {min}. M\u1EB7c \u0111\u1ECBnh: {value}.",
+    turnEndMinGain: "M\u1EE9c ti\u1EBFt ki\u1EC7m t\u1ED1i thi\u1EC3u cu\u1ED1i l\u01B0\u1EE3t",
+    turnEndMinGainHint: "0 (m\u1EB7c \u0111\u1ECBnh) t\u1EAFt gi\u1EDBi h\u1EA1n n\xE0y.",
+    keepRoundTokens: "Ng\u01B0\u1EE1ng d\u1EEBng cu\u1ED1i l\u01B0\u1EE3t",
+    bigGate: "Ng\u01B0\u1EE1ng bu\u1ED9c d\u1EEBng c\u1EAFt",
+    cooldownMs: "Th\u1EDDi gian ch\u1EDD sau n\xE9n (ms)",
+    cooldownMsHint: "V\u1EDBi 0 (m\u1EB7c \u0111\u1ECBnh), ch\u1EC9 b\u1ECF qua m\u1ED9t l\u1EA7n.",
+    summary: "T\xF3m t\u1EAFt v\xE0 th\u1EED l\u1EA1i",
+    thresholdRatio: "T\u1EF7 l\u1EC7 n\xE9n tr\u01B0\u1EDBc khi t\xF3m t\u1EAFt",
+    thresholdRatioHint: "L\u1EDBn h\u01A1n 0 v\xE0 nh\u1ECF h\u01A1n 1. M\u1EB7c \u0111\u1ECBnh: {value}.",
+    headroomTokens: "Token ng\u1EEF c\u1EA3nh d\u1EF1 ph\xF2ng",
+    headroomTokensHint: "\u1EA2nh h\u01B0\u1EDFng \u0111\u1EBFn vi\u1EC7c \u0111\xE1nh gi\xE1 \xE1p l\u1EF1c ng\u1EEF c\u1EA3nh \u0111\u1EC3 t\xEDnh m\u1EE9c ti\u1EBFt ki\u1EC7m t\u1ED1i thi\u1EC3u cu\u1ED1i l\u01B0\u1EE3t.",
+    retainTokens: "Token g\u1EA7n \u0111\xE2y c\u1EA7n gi\u1EEF",
+    retainTokensHint: "Gi\u1EEF tr\u1ECDn c\xE1c l\u01B0\u1EE3t g\u1EA7n \u0111\xE2y trong gi\u1EDBi h\u1EA1n token.",
+    maxOverflowRetries: "Th\u1EED l\u1EA1i khi tr\xE0n ng\u1EEF c\u1EA3nh",
+    maxOverflowRetriesHint: "Th\u1EED l\u1EA1i m\u1ED9t l\u1EA7n n\u1EBFu y\xEAu c\u1EA7u AGY v\u01B0\u1EE3t c\u1EEDa s\u1ED5 ng\u1EEF c\u1EA3nh."
+  }
+};
+
+// src/i18n/locales/group2.ts
+var spanish = {
+  bridge: "Compresi\xF3n de solicitudes con Bridge",
+  bridgeIntro: "Bridge comprime en local las solicitudes al modelo. A\xF1ade una tarea de inicio de sesi\xF3n y configura la direcci\xF3n del modelo en tu cuenta de Windows. Al desactivarlo o desinstalarlo, se restaura la configuraci\xF3n anterior.",
+  bridgeLoading: "Comprobando Bridge\u2026",
+  bridgeRetry: "Volviendo a comprobar Bridge\u2026",
+  bridgeReadError: "No se ha podido consultar el estado de Bridge.",
+  bridgeRestart: "Cierra AGY por completo y vuelve a abrirlo para aplicar el cambio.",
+  bridgeConflict: "Una direcci\xF3n del modelo o configuraci\xF3n de inicio existente impide iniciar Bridge.",
+  bridgeLegacy: "Restaura primero la configuraci\xF3n anterior de Bridge.",
+  bridgeDenied: "Windows no ha permitido crear la tarea de inicio de sesi\xF3n.",
+  bridgeFailed: "No se ha podido iniciar Bridge. Se han deshecho los cambios.",
+  bridgeChanged: "Este ajuste se ha cambiado en otra ventana.",
+  bridgeDraining: "Las sesiones actuales seguir\xE1n disponibles. La conexi\xF3n se cerrar\xE1 al salir de AGY.",
+  bridgeReverted: "La configuraci\xF3n de Windows ha cambiado. Se ha desactivado Bridge.",
+  bridgeRestoring: "Restableciendo Bridge\u2026",
+  on: "Activado",
+  off: "Desactivado",
+  language: "Idioma",
+  languageAuto: "Autom\xE1tico (seg\xFAn AGY)",
+  languageHint: "La vista previa cambia al instante. Guarda para conservar el idioma.",
+  advanced: "Ajustes avanzados",
+  allSessions: "Todas las sesiones",
+  settingsHint: "Solo se guardan los cambios. Vac\xEDa un campo o restabl\xE9celo para usar su valor predeterminado.",
+  save: "Guardar ajustes",
+  discard: "Descartar cambios",
+  refresh: "Actualizar",
+  reset: "Restablecer",
+  inherit: "Usar valor predeterminado",
+  defaultValue: "Predeterminado: {value}",
+  custom: "Multiplicador personalizado",
+  positive: "Multiplicador positivo",
+  auto: "Autom\xE1tico",
+  light: "Ligero",
+  standard: "Est\xE1ndar",
+  retryOnce: "Reintentar una vez (predeterminado)",
+  loading: "Cargando\u2026",
+  saving: "Guardando\u2026",
+  saved: "Cambios guardados.",
+  dirty: "Cambios sin guardar: {count}",
+  invalid: "Valor no v\xE1lido",
+  fix: "Comprueba los campos resaltados.",
+  loadFailed: "No se han podido cargar los ajustes. Actualiza para volver a intentarlo.",
+  changed: "Los ajustes se han modificado en otro lugar. Revisa tus cambios antes de guardarlos.",
+  saveFailed: "No se ha podido guardar. Se conservan tus cambios. Actualiza y vuelve a intentarlo.",
+  connecting: "Conectando con AGY\u2026",
+  sessions: "Sesiones recientes",
+  refreshList: "Actualizar lista",
+  empty: "No hay sesiones recientes.",
+  currentId: "ID de la sesi\xF3n actual",
+  freeze: "Pausar compresi\xF3n",
+  resume: "Reanudar compresi\xF3n",
+  refreshStatus: "Actualizar estado",
+  preset: "Perfil de compresi\xF3n",
+  policyLatest: "Autom\xE1tico",
+  policyPaper: "Base del art\xEDculo",
+  policyExperimental: "Experimental",
+  policyMetrics: "Intervalo de reutilizaci\xF3n (pasos) / Probabilidad de relectura estimada",
+  active: "Tokens actuales",
+  peak: "Pico de tokens",
+  savedTokens: "Tokens ahorrados",
+  estimatedSavings: "Ahorro estimado",
+  localCut: "Activar recortes locales deterministas",
+  localCutHint: "Recorta los resultados anteriores de las herramientas en local sin solicitar un resumen.",
+  cache: "Aciertos de cach\xE9",
+  window: "Ventana de contexto",
+  offloads: "Resultados entrantes archivados",
+  cuts: "Recortes locales",
+  folds: "Plegado de etapas",
+  native: "Compresiones nativas",
+  selectSession: "Seleccionar la sesi\xF3n {id}, actualizada el {date}",
+  controls: "Controles de sesi\xF3n",
+  choose: "Elige una sesi\xF3n para consultar el consumo o ajustar la compresi\xF3n",
+  collapse: "Contraer panel",
+  expand: "Expandir panel",
+  frozen: "En pausa",
+  notFrozen: "Sin pausa",
+  mode: "Modo",
+  modeFusion: "Fusi\xF3n de tres capas",
+  modePenro: "Penro Loop puro",
+  modeClassic: "Cl\xE1sico",
+  waiting: "Esperando solicitudes al modelo\u2026",
+  traffic: "Todas las sesiones desde el inicio \xB7 Recibidas: {received} \xB7 Correctas: {successful} \xB7 Acortadas: {shortened}",
+  listFailed: "No se ha podido cargar la lista. Actualiza para volver a intentarlo.",
+  notRecent: "Esta sesi\xF3n ya no figura en la lista. A\xFAn puedes consultar su estado.",
+  statusFailed: "No se ha podido obtener el estado. Actualiza para volver a intentarlo.",
+  refreshing: "Actualizando estado\u2026",
+  actionFailed: "No se ha podido confirmar el cambio. Comprobando el estado de nuevo.",
+  presetChanged: "Perfil cambiado a {preset}.",
+  paused: "Compresi\xF3n en pausa para esta sesi\xF3n.",
+  resumed: "Compresi\xF3n reanudada para esta sesi\xF3n.",
+  unavailable: "Los controles de sesi\xF3n no est\xE1n disponibles en esta vista.",
+  reopen: "Vuelve a abrir Live Compact en AGY.",
+  archive: "Resultados entrantes y resumen por etapas",
+  ingressOffload: "Archivar resultados grandes",
+  ingressOffloadHint: "Archiva los resultados grandes de herramientas al recibirlos.",
+  ingressMinTokens: "M\xEDnimo de tokens para archivar",
+  ingressMinTokensHint: "Con 0 (predeterminado), Penro calcula el umbral de forma din\xE1mica.",
+  stageFold: "Plegado de etapas",
+  stageFoldHint: "Controla de forma independiente el plegado de etapas de Penro.",
+  penroPreset: "Perfil de Penro",
+  penroPresetHint: "El perfil de la sesi\xF3n tiene prioridad.",
+  activeWorkHysteresis: "Multiplicador de activaci\xF3n durante el trabajo",
+  activeWorkHysteresisHint: "Debe ser positivo. El valor predeterminado es 2 y en paper-v1 es siempre 2.",
+  foldConservatism: "Cautela al resumir etapas",
+  foldConservatismHint: "Elige un nivel o introduce un multiplicador positivo.",
+  limits: "L\xEDmites de recorte y espera",
+  chunkMin: "M\xEDnimo de tokens por recorte",
+  chunkMax: "M\xE1ximo de tokens por recorte",
+  atLeast: "M\xEDnimo: {min}. Predeterminado: {value}.",
+  turnEndMinGain: "Ahorro neto m\xEDnimo al final del turno",
+  turnEndMinGainHint: "0 (predeterminado) desactiva este l\xEDmite.",
+  keepRoundTokens: "Umbral de parada al final del turno",
+  bigGate: "L\xEDmite absoluto de recorte",
+  cooldownMs: "Espera tras la compresi\xF3n (ms)",
+  cooldownMsHint: "Con 0 (predeterminado), solo se omite una vez.",
+  summary: "Res\xFAmenes y reintentos",
+  thresholdRatio: "Proporci\xF3n de compresi\xF3n previa al resumen",
+  thresholdRatioHint: "Mayor que 0 y menor que 1. Predeterminado: {value}.",
+  headroomTokens: "Tokens de contexto reservados",
+  headroomTokensHint: "Influye en la evaluaci\xF3n de la presi\xF3n del contexto para el ahorro m\xEDnimo al final del turno.",
+  retainTokens: "Tokens recientes que se conservan",
+  retainTokensHint: "Conserva turnos recientes completos dentro del l\xEDmite de tokens.",
+  maxOverflowRetries: "Reintento al superar el contexto",
+  maxOverflowRetriesHint: "Reintenta la solicitud de AGY una vez si supera la ventana de contexto."
+};
+var LOCALES_GROUP_2 = {
+  fr: {
+    bridge: "Compression des requ\xEAtes par Bridge",
+    bridgeIntro: "Bridge compresse les requ\xEAtes localement. Il ajoute une t\xE2che \xE0 l\u2019ouverture de session et d\xE9finit l\u2019adresse du mod\xE8le pour votre compte Windows. La d\xE9sactivation ou la d\xE9sinstallation r\xE9tablit les param\xE8tres pr\xE9c\xE9dents.",
+    bridgeLoading: "V\xE9rification de Bridge\u2026",
+    bridgeRetry: "Nouvelle v\xE9rification de Bridge\u2026",
+    bridgeReadError: "Impossible de lire l\u2019\xE9tat de Bridge.",
+    bridgeRestart: "Quittez compl\xE8tement AGY et rouvrez-le pour appliquer la modification.",
+    bridgeConflict: "Une adresse de mod\xE8le ou un r\xE9glage de d\xE9marrage existant emp\xEAche le lancement de Bridge.",
+    bridgeLegacy: "Restaurez d\u2019abord l\u2019ancienne configuration de Bridge.",
+    bridgeDenied: "Windows a refus\xE9 la t\xE2che d\u2019ouverture de session.",
+    bridgeFailed: "\xC9chec du d\xE9marrage de Bridge. Les modifications ont \xE9t\xE9 annul\xE9es.",
+    bridgeChanged: "Ce r\xE9glage a chang\xE9 dans une autre fen\xEAtre.",
+    bridgeDraining: "Les sessions en cours restent disponibles. La connexion se fermera en quittant AGY.",
+    bridgeReverted: "Les param\xE8tres Windows ont chang\xE9. Bridge a \xE9t\xE9 d\xE9sactiv\xE9.",
+    bridgeRestoring: "R\xE9tablissement de Bridge\u2026",
+    on: "Activ\xE9",
+    off: "D\xE9sactiv\xE9",
+    language: "Langue",
+    languageAuto: "Automatique (comme AGY)",
+    languageHint: "Aper\xE7u imm\xE9diat. Enregistrez pour conserver cette langue.",
+    advanced: "Param\xE8tres avanc\xE9s",
+    allSessions: "Toutes les sessions",
+    settingsHint: "Seules les modifications sont enregistr\xE9es. Videz ou r\xE9initialisez un champ pour utiliser sa valeur par d\xE9faut.",
+    save: "Enregistrer",
+    discard: "Annuler les modifications",
+    refresh: "Actualiser",
+    reset: "R\xE9initialiser",
+    inherit: "Valeur par d\xE9faut",
+    defaultValue: "Par d\xE9faut : {value}",
+    custom: "Multiplicateur personnalis\xE9",
+    positive: "Multiplicateur positif",
+    auto: "Automatique",
+    light: "L\xE9ger",
+    standard: "Standard",
+    retryOnce: "R\xE9essayer une fois (par d\xE9faut)",
+    loading: "Chargement\u2026",
+    saving: "Enregistrement\u2026",
+    saved: "Modifications enregistr\xE9es.",
+    dirty: "Modifications non enregistr\xE9es : {count}",
+    invalid: "Valeur incorrecte",
+    fix: "V\xE9rifiez les champs en surbrillance.",
+    loadFailed: "Chargement des param\xE8tres impossible. Actualisez pour r\xE9essayer.",
+    changed: "Les param\xE8tres ont chang\xE9 ailleurs. V\xE9rifiez vos modifications avant de les enregistrer.",
+    saveFailed: "\xC9chec de l\u2019enregistrement. Vos modifications sont conserv\xE9es. Actualisez et r\xE9essayez.",
+    connecting: "Connexion \xE0 AGY\u2026",
+    sessions: "Sessions r\xE9centes",
+    refreshList: "Actualiser la liste",
+    empty: "Aucune session r\xE9cente.",
+    currentId: "ID de la session active",
+    freeze: "Suspendre la compression",
+    resume: "Reprendre la compression",
+    refreshStatus: "Actualiser l\u2019\xE9tat",
+    preset: "Profil de compression",
+    policyLatest: "Automatique",
+    policyPaper: "R\xE9f\xE9rence de l\u2019article",
+    policyExperimental: "Exp\xE9rimental",
+    policyMetrics: "Intervalle de r\xE9utilisation (\xE9tapes) / Probabilit\xE9 estim\xE9e de relecture",
+    active: "Tokens actuels",
+    peak: "Pic de tokens",
+    savedTokens: "Tokens \xE9conomis\xE9s",
+    estimatedSavings: "\xC9conomies estim\xE9es",
+    localCut: "Activer les coupes locales d\xE9terministes",
+    localCutHint: "R\xE9duire localement les anciens r\xE9sultats des outils sans demander de r\xE9sum\xE9.",
+    cache: "Taux de succ\xE8s du cache",
+    window: "Fen\xEAtre de contexte",
+    offloads: "R\xE9sultats entrants archiv\xE9s",
+    cuts: "Coupes locales",
+    folds: "Regroupement des \xE9tapes",
+    native: "Compressions natives",
+    selectSession: "S\xE9lectionner la session {id}, mise \xE0 jour le {date}",
+    controls: "Gestion des sessions",
+    choose: "S\xE9lectionnez une session pour consulter l\u2019utilisation ou r\xE9gler la compression",
+    collapse: "R\xE9duire le panneau",
+    expand: "D\xE9velopper le panneau",
+    frozen: "En pause",
+    notFrozen: "Non suspendue",
+    mode: "Mode",
+    modeFusion: "Fusion des trois couches",
+    modePenro: "Penro Loop pur",
+    modeClassic: "Classique",
+    waiting: "En attente de requ\xEAtes au mod\xE8le\u2026",
+    traffic: "Toutes les sessions depuis le d\xE9marrage \xB7 Re\xE7ues : {received} \xB7 R\xE9ussies : {successful} \xB7 Raccourcies : {shortened}",
+    listFailed: "Impossible de charger la liste. Actualisez pour r\xE9essayer.",
+    notRecent: "Cette session ne figure plus dans la liste. Son \xE9tat reste accessible.",
+    statusFailed: "Impossible de charger l\u2019\xE9tat. Actualisez pour r\xE9essayer.",
+    refreshing: "Actualisation de l\u2019\xE9tat\u2026",
+    actionFailed: "Modification non confirm\xE9e. Nouvelle v\xE9rification de l\u2019\xE9tat.",
+    presetChanged: "Profil s\xE9lectionn\xE9 : {preset}.",
+    paused: "Compression suspendue pour cette session.",
+    resumed: "Compression r\xE9activ\xE9e pour cette session.",
+    unavailable: "La gestion des sessions est indisponible dans cette vue.",
+    reopen: "Rouvrez Live Compact dans AGY.",
+    archive: "R\xE9sultats entrants et regroupement des \xE9tapes",
+    ingressOffload: "Archiver les r\xE9sultats volumineux",
+    ingressOffloadHint: "Archive les r\xE9sultats volumineux des outils d\xE8s leur r\xE9ception.",
+    ingressMinTokens: "Seuil d\u2019archivage en tokens",
+    ingressMinTokensHint: "Avec 0 (par d\xE9faut), Penro ajuste le seuil dynamiquement.",
+    stageFold: "Regroupement des \xE9tapes",
+    stageFoldHint: "Contr\xF4le s\xE9par\xE9ment le regroupement des \xE9tapes par Penro.",
+    penroPreset: "Profil Penro",
+    penroPresetHint: "Le profil de la session est prioritaire.",
+    activeWorkHysteresis: "Multiplicateur de d\xE9clenchement en cours de travail",
+    activeWorkHysteresisHint: "Valeur positive. 2 par d\xE9faut, toujours 2 pour paper-v1.",
+    foldConservatism: "Prudence du regroupement",
+    foldConservatismHint: "Choisissez un niveau ou saisissez un multiplicateur positif.",
+    limits: "Limites de coupe et d\xE9lai d\u2019attente",
+    chunkMin: "Tokens minimum par coupe",
+    chunkMax: "Tokens maximum par coupe",
+    atLeast: "Minimum : {min}. Par d\xE9faut : {value}.",
+    turnEndMinGain: "Gain net minimal en fin de tour",
+    turnEndMinGainHint: "0 (par d\xE9faut) d\xE9sactive cette limite.",
+    keepRoundTokens: "Seuil d\u2019arr\xEAt en fin de tour",
+    bigGate: "Seuil d\u2019arr\xEAt absolu des coupes",
+    cooldownMs: "D\xE9lai apr\xE8s compression (ms)",
+    cooldownMsHint: "Avec 0 (par d\xE9faut), une seule op\xE9ration est ignor\xE9e.",
+    summary: "R\xE9sum\xE9s et nouvelles tentatives",
+    thresholdRatio: "Taux de pr\xE9compression des r\xE9sum\xE9s",
+    thresholdRatioHint: "Strictement entre 0 et 1. Par d\xE9faut : {value}.",
+    headroomTokens: "Tokens de contexte r\xE9serv\xE9s",
+    headroomTokensHint: "Influe sur l\u2019\xE9valuation de la pression du contexte pour le gain minimal en fin de tour.",
+    retainTokens: "Tokens r\xE9cents \xE0 conserver",
+    retainTokensHint: "Garde les derniers tours complets dans la limite de tokens.",
+    maxOverflowRetries: "R\xE9essayer en cas de d\xE9passement",
+    maxOverflowRetriesHint: "R\xE9essayer une fois si la requ\xEAte AGY d\xE9passe la fen\xEAtre de contexte."
+  },
+  de: {
+    bridge: "Anfragen mit Bridge komprimieren",
+    bridgeIntro: "Bridge komprimiert Modellanfragen lokal. F\xFCr dein Windows-Konto werden eine Anmeldeaufgabe und die Modelladresse eingerichtet. Beim Ausschalten oder Deinstallieren werden die vorherigen Einstellungen wiederhergestellt.",
+    bridgeLoading: "Bridge wird gepr\xFCft\u2026",
+    bridgeRetry: "Bridge wird erneut gepr\xFCft\u2026",
+    bridgeReadError: "Bridge-Status konnte nicht abgerufen werden.",
+    bridgeRestart: "Beende AGY vollst\xE4ndig und \xF6ffne es erneut, um die \xC4nderung zu \xFCbernehmen.",
+    bridgeConflict: "Eine vorhandene Modelladresse oder Startkonfiguration verhindert den Start von Bridge.",
+    bridgeLegacy: "Stelle zuerst die fr\xFChere Bridge-Konfiguration wieder her.",
+    bridgeDenied: "Windows hat die Anmeldeaufgabe abgelehnt.",
+    bridgeFailed: "Bridge konnte nicht starten. Die \xC4nderungen wurden r\xFCckg\xE4ngig gemacht.",
+    bridgeChanged: "Die Einstellung wurde in einem anderen Fenster ge\xE4ndert.",
+    bridgeDraining: "Laufende Sitzungen bleiben verf\xFCgbar. Die Verbindung endet beim Beenden von AGY.",
+    bridgeReverted: "Die Windows-Einstellungen haben sich ge\xE4ndert. Bridge wurde ausgeschaltet.",
+    bridgeRestoring: "Bridge wird wiederhergestellt\u2026",
+    on: "Ein",
+    off: "Aus",
+    language: "Sprache",
+    languageAuto: "Automatisch (wie AGY)",
+    languageHint: "Die Vorschau \xE4ndert sich sofort. Speichere, um die Sprache beizubehalten.",
+    advanced: "Erweiterte Einstellungen",
+    allSessions: "Alle Sitzungen",
+    settingsHint: "Nur \xC4nderungen werden gespeichert. Leere ein Feld oder setze es zur\xFCck, um den Standardwert zu verwenden.",
+    save: "Speichern",
+    discard: "\xC4nderungen verwerfen",
+    refresh: "Aktualisieren",
+    reset: "Zur\xFCcksetzen",
+    inherit: "Standard \xFCbernehmen",
+    defaultValue: "Standard: {value}",
+    custom: "Eigener Faktor",
+    positive: "Positiver Faktor",
+    auto: "Automatisch",
+    light: "Leicht",
+    standard: "Standard",
+    retryOnce: "Einmal wiederholen (Standard)",
+    loading: "Wird geladen\u2026",
+    saving: "Wird gespeichert\u2026",
+    saved: "\xC4nderungen gespeichert.",
+    dirty: "Ungespeicherte \xC4nderungen: {count}",
+    invalid: "Ung\xFCltiger Wert",
+    fix: "Pr\xFCfe die markierten Felder.",
+    loadFailed: "Einstellungen konnten nicht geladen werden. Aktualisiere die Ansicht.",
+    changed: "Die Einstellungen wurden andernorts ge\xE4ndert. Pr\xFCfe deine \xC4nderungen vor dem Speichern.",
+    saveFailed: "Speichern fehlgeschlagen. Deine \xC4nderungen bleiben erhalten. Aktualisiere die Ansicht und versuche es erneut.",
+    connecting: "Verbindung mit AGY wird hergestellt\u2026",
+    sessions: "Letzte Sitzungen",
+    refreshList: "Liste aktualisieren",
+    empty: "Keine aktuellen Sitzungen.",
+    currentId: "Aktuelle Sitzungs-ID",
+    freeze: "Komprimierung pausieren",
+    resume: "Komprimierung fortsetzen",
+    refreshStatus: "Status aktualisieren",
+    preset: "Komprimierungsprofil",
+    policyLatest: "Automatisch",
+    policyPaper: "Studienreferenz",
+    policyExperimental: "Experimentell",
+    policyMetrics: "Wiederverwendung (Schritte) / Gesch\xE4tzte Nachlesewahrscheinlichkeit",
+    active: "Aktuelle Token",
+    peak: "Token-Spitzenwert",
+    savedTokens: "Eingesparte Token",
+    estimatedSavings: "Gesch\xE4tzte Ersparnis",
+    localCut: "Deterministische lokale K\xFCrzungen aktivieren",
+    localCutHint: "\xC4ltere Werkzeugergebnisse lokal k\xFCrzen, ohne eine Zusammenfassung anzufordern.",
+    cache: "Cache-Trefferrate",
+    window: "Kontextfenster",
+    offloads: "Archivierte Ergebnisse",
+    cuts: "Lokale K\xFCrzungen",
+    folds: "Phasenverdichtung",
+    native: "Native Komprimierungen",
+    selectSession: "Sitzung {id} ausw\xE4hlen, aktualisiert am {date}",
+    controls: "Sitzungssteuerung",
+    choose: "Sitzung w\xE4hlen, um Verbrauch anzuzeigen oder Komprimierung anzupassen",
+    collapse: "Bereich einklappen",
+    expand: "Bereich ausklappen",
+    frozen: "Pausiert",
+    notFrozen: "Nicht pausiert",
+    mode: "Modus",
+    modeFusion: "Drei-Ebenen-Fusion",
+    modePenro: "Reiner Penro Loop",
+    modeClassic: "Klassisch",
+    waiting: "Warte auf Modellanfragen\u2026",
+    traffic: "Alle Sitzungen seit dem Start \xB7 Empfangen: {received} \xB7 Erfolgreich: {successful} \xB7 Gek\xFCrzt: {shortened}",
+    listFailed: "Sitzungsliste konnte nicht geladen werden. Aktualisiere die Liste.",
+    notRecent: "Diese Sitzung steht nicht mehr in der Liste. Ihr Status ist weiterhin abrufbar.",
+    statusFailed: "Sitzungsstatus konnte nicht geladen werden. Aktualisiere den Status.",
+    refreshing: "Status wird aktualisiert\u2026",
+    actionFailed: "\xC4nderung nicht best\xE4tigt. Der Status wird erneut abgerufen.",
+    presetChanged: "Profil auf {preset} umgestellt.",
+    paused: "Komprimierung f\xFCr diese Sitzung pausiert.",
+    resumed: "Komprimierung f\xFCr diese Sitzung fortgesetzt.",
+    unavailable: "Die Sitzungssteuerung ist in dieser Ansicht nicht verf\xFCgbar.",
+    reopen: "\xD6ffne Live Compact in AGY erneut.",
+    archive: "Eingehende Ergebnisse und Phasenverdichtung",
+    ingressOffload: "Gro\xDFe Werkzeugergebnisse archivieren",
+    ingressOffloadHint: "Gro\xDFe Ergebnisse beim Empfang archivieren.",
+    ingressMinTokens: "Token-Untergrenze f\xFCr Archivierung",
+    ingressMinTokensHint: "Bei 0 (Standard) bestimmt Penro den Schwellenwert dynamisch.",
+    stageFold: "Phasenverdichtung",
+    stageFoldHint: "Steuert die Phasenverdichtung von Penro separat.",
+    penroPreset: "Penro-Profil",
+    penroPresetHint: "Das Sitzungsprofil hat Vorrang.",
+    activeWorkHysteresis: "Ausl\xF6sefaktor bei laufender Arbeit",
+    activeWorkHysteresisHint: "Positiver Wert. Standard ist 2, bei paper-v1 immer 2.",
+    foldConservatism: "Zur\xFCckhaltung bei der Verdichtung",
+    foldConservatismHint: "W\xE4hle eine Stufe oder gib einen positiven Faktor ein.",
+    limits: "K\xFCrzungsgrenzen und Wartezeit",
+    chunkMin: "Minimale Token pro K\xFCrzung",
+    chunkMax: "Maximale Token pro K\xFCrzung",
+    atLeast: "Minimum: {min}. Standard: {value}.",
+    turnEndMinGain: "Mindestersparnis am Rundenende",
+    turnEndMinGainHint: "0 (Standard) deaktiviert diese Grenze.",
+    keepRoundTokens: "Stoppgrenze am Rundenende",
+    bigGate: "Absolute Stoppgrenze f\xFCr K\xFCrzungen",
+    cooldownMs: "Wartezeit nach Komprimierung (ms)",
+    cooldownMsHint: "Bei 0 (Standard) wird nur einmal ausgesetzt.",
+    summary: "Zusammenfassungen und Wiederholungen",
+    thresholdRatio: "Vorkomprimierung f\xFCr Zusammenfassungen",
+    thresholdRatioHint: "Gr\xF6\xDFer als 0 und kleiner als 1. Standard: {value}.",
+    headroomTokens: "Reservierte Kontext-Token",
+    headroomTokensHint: "Beeinflusst die Pr\xFCfung der Kontextauslastung f\xFCr die Mindestersparnis am Rundenende.",
+    retainTokens: "Beizubehaltende aktuelle Token",
+    retainTokensHint: "Die letzten vollst\xE4ndigen Runden innerhalb des Token-Limits behalten.",
+    maxOverflowRetries: "Bei Kontext\xFCberlauf wiederholen",
+    maxOverflowRetriesHint: "AGY-Anfrage einmal wiederholen, wenn sie das Kontextfenster \xFCberschreitet."
+  },
+  it: {
+    bridge: "Compressione richieste con Bridge",
+    bridgeIntro: "Bridge comprime le richieste al modello in locale. Aggiunge un\u2019attivit\xE0 all\u2019accesso e imposta l\u2019indirizzo del modello per il tuo account Windows. La disattivazione o la disinstallazione ripristina le impostazioni precedenti.",
+    bridgeLoading: "Verifica di Bridge\u2026",
+    bridgeRetry: "Nuova verifica di Bridge\u2026",
+    bridgeReadError: "Impossibile leggere lo stato di Bridge.",
+    bridgeRestart: "Chiudi completamente AGY e riaprilo per applicare la modifica.",
+    bridgeConflict: "Un indirizzo del modello o una configurazione di avvio esistente impedisce l\u2019avvio di Bridge.",
+    bridgeLegacy: "Ripristina prima la configurazione precedente di Bridge.",
+    bridgeDenied: "Windows non ha consentito l\u2019attivit\xE0 all\u2019accesso.",
+    bridgeFailed: "Avvio di Bridge non riuscito. Modifiche annullate.",
+    bridgeChanged: "L\u2019impostazione \xE8 cambiata in un\u2019altra finestra.",
+    bridgeDraining: "Le sessioni in corso restano disponibili. La connessione si chiuder\xE0 all\u2019uscita da AGY.",
+    bridgeReverted: "Le impostazioni di Windows sono cambiate. Bridge \xE8 stato disattivato.",
+    bridgeRestoring: "Ripristino di Bridge\u2026",
+    on: "Attivo",
+    off: "Disattivato",
+    language: "Lingua",
+    languageAuto: "Automatica (come AGY)",
+    languageHint: "Anteprima immediata. Salva per mantenere la lingua.",
+    advanced: "Impostazioni avanzate",
+    allSessions: "Tutte le sessioni",
+    settingsHint: "Si salvano solo le modifiche. Svuota un campo o ripristinalo per usare il valore predefinito.",
+    save: "Salva impostazioni",
+    discard: "Annulla modifiche",
+    refresh: "Aggiorna",
+    reset: "Ripristina",
+    inherit: "Usa predefinito",
+    defaultValue: "Predefinito: {value}",
+    custom: "Moltiplicatore personalizzato",
+    positive: "Moltiplicatore positivo",
+    auto: "Automatico",
+    light: "Leggero",
+    standard: "Standard",
+    retryOnce: "Riprova una volta (predefinito)",
+    loading: "Caricamento\u2026",
+    saving: "Salvataggio\u2026",
+    saved: "Modifiche salvate.",
+    dirty: "Modifiche non salvate: {count}",
+    invalid: "Valore non valido",
+    fix: "Controlla i campi evidenziati.",
+    loadFailed: "Impossibile caricare le impostazioni. Aggiorna per riprovare.",
+    changed: "Le impostazioni sono cambiate altrove. Controlla le tue modifiche prima di salvare.",
+    saveFailed: "Salvataggio non riuscito. Le modifiche sono conservate. Aggiorna e riprova.",
+    connecting: "Connessione ad AGY\u2026",
+    sessions: "Sessioni recenti",
+    refreshList: "Aggiorna elenco",
+    empty: "Nessuna sessione recente.",
+    currentId: "ID sessione corrente",
+    freeze: "Sospendi compressione",
+    resume: "Riprendi compressione",
+    refreshStatus: "Aggiorna stato",
+    preset: "Profilo di compressione",
+    policyLatest: "Automatico",
+    policyPaper: "Base dello studio",
+    policyExperimental: "Sperimentale",
+    policyMetrics: "Intervallo di riutilizzo (passi) / Probabilit\xE0 di rilettura stimata",
+    active: "Token attuali",
+    peak: "Picco di token",
+    savedTokens: "Token risparmiati",
+    estimatedSavings: "Risparmio stimato",
+    localCut: "Attiva tagli locali deterministici",
+    localCutHint: "Riduci localmente i risultati precedenti degli strumenti senza richiedere un riepilogo.",
+    cache: "Percentuale di riscontri nella cache",
+    window: "Finestra di contesto",
+    offloads: "Risultati in ingresso archiviati",
+    cuts: "Tagli locali",
+    folds: "Sintesi delle fasi",
+    native: "Compressioni native",
+    selectSession: "Seleziona la sessione {id}, aggiornata il {date}",
+    controls: "Controlli sessione",
+    choose: "Scegli una sessione per vedere i consumi o regolare la compressione",
+    collapse: "Comprimi pannello",
+    expand: "Espandi pannello",
+    frozen: "In pausa",
+    notFrozen: "Non sospesa",
+    mode: "Modalit\xE0",
+    modeFusion: "Fusione dei tre livelli",
+    modePenro: "Penro Loop puro",
+    modeClassic: "Classica",
+    waiting: "In attesa di richieste al modello\u2026",
+    traffic: "Tutte le sessioni dall\u2019avvio \xB7 Ricevute: {received} \xB7 Riuscite: {successful} \xB7 Ridotte: {shortened}",
+    listFailed: "Impossibile caricare l\u2019elenco. Aggiorna per riprovare.",
+    notRecent: "Questa sessione non \xE8 pi\xF9 in elenco. Puoi ancora consultarne lo stato.",
+    statusFailed: "Impossibile caricare lo stato. Aggiorna per riprovare.",
+    refreshing: "Aggiornamento dello stato\u2026",
+    actionFailed: "Modifica non confermata. Nuova verifica dello stato.",
+    presetChanged: "Profilo impostato su {preset}.",
+    paused: "Compressione sospesa per questa sessione.",
+    resumed: "Compressione ripresa per questa sessione.",
+    unavailable: "Controlli della sessione non disponibili in questa vista.",
+    reopen: "Riapri Live Compact in AGY.",
+    archive: "Risultati in ingresso e sintesi delle fasi",
+    ingressOffload: "Archivia risultati voluminosi",
+    ingressOffloadHint: "Archivia subito i risultati voluminosi degli strumenti.",
+    ingressMinTokens: "Token minimi per l\u2019archiviazione",
+    ingressMinTokensHint: "Con 0 (predefinito), Penro calcola la soglia dinamicamente.",
+    stageFold: "Sintesi delle fasi",
+    stageFoldHint: "Controlla separatamente la sintesi delle fasi di Penro.",
+    penroPreset: "Profilo Penro",
+    penroPresetHint: "Il profilo della sessione ha la precedenza.",
+    activeWorkHysteresis: "Fattore di attivazione durante il lavoro",
+    activeWorkHysteresisHint: "Deve essere positivo. Predefinito 2, fisso a 2 per paper-v1.",
+    foldConservatism: "Prudenza nella sintesi",
+    foldConservatismHint: "Scegli un livello o inserisci un moltiplicatore positivo.",
+    limits: "Limiti dei tagli e attesa",
+    chunkMin: "Token minimi per taglio",
+    chunkMax: "Token massimi per taglio",
+    atLeast: "Minimo: {min}. Predefinito: {value}.",
+    turnEndMinGain: "Risparmio netto minimo a fine turno",
+    turnEndMinGainHint: "0 (predefinito) disattiva il limite.",
+    keepRoundTokens: "Soglia di arresto a fine turno",
+    bigGate: "Soglia di arresto assoluta dei tagli",
+    cooldownMs: "Attesa dopo la compressione (ms)",
+    cooldownMsHint: "Con 0 (predefinito) si salta una sola volta.",
+    summary: "Riepiloghi e tentativi",
+    thresholdRatio: "Rapporto di precompressione dei riepiloghi",
+    thresholdRatioHint: "Maggiore di 0 e minore di 1. Predefinito: {value}.",
+    headroomTokens: "Token di contesto riservati",
+    headroomTokensHint: "Incide sulla verifica della pressione sul contesto per il risparmio minimo a fine turno.",
+    retainTokens: "Token recenti da conservare",
+    retainTokensHint: "Mantieni i turni recenti completi entro il limite di token.",
+    maxOverflowRetries: "Nuovo tentativo per contesto eccessivo",
+    maxOverflowRetriesHint: "Riprova una volta se la richiesta AGY supera la finestra di contesto."
+  },
+  es: spanish,
+  "es-419": {
+    ...spanish,
+    bridgeIntro: "Bridge comprime las solicitudes al modelo en tu equipo. Agrega una tarea de inicio de sesi\xF3n y configura la direcci\xF3n del modelo en tu cuenta de Windows. Al desactivarlo o desinstalarlo se restaura la configuraci\xF3n anterior.",
+    bridgeLoading: "Verificando Bridge\u2026",
+    bridgeRetry: "Verificando Bridge de nuevo\u2026",
+    bridgeReadError: "No se pudo consultar el estado de Bridge.",
+    bridgeDenied: "Windows no permiti\xF3 crear la tarea de inicio de sesi\xF3n.",
+    bridgeFailed: "No se pudo iniciar Bridge. Se revirtieron los cambios.",
+    bridgeChanged: "Esta opci\xF3n cambi\xF3 en otra ventana.",
+    bridgeReverted: "La configuraci\xF3n de Windows cambi\xF3. Se desactiv\xF3 Bridge.",
+    advanced: "Configuraci\xF3n avanzada",
+    save: "Guardar configuraci\xF3n",
+    fix: "Revisa los campos resaltados.",
+    loadFailed: "No se pudo cargar la configuraci\xF3n. Actualiza para volver a intentarlo.",
+    changed: "La configuraci\xF3n cambi\xF3 en otro lugar. Revisa tus cambios antes de guardarlos.",
+    saveFailed: "No se pudo guardar. Conservamos tus cambios. Actualiza e int\xE9ntalo de nuevo.",
+    peak: "M\xE1ximo de tokens",
+    cache: "Tasa de aciertos de cach\xE9",
+    choose: "Selecciona una sesi\xF3n para ver el uso o ajustar la compresi\xF3n",
+    listFailed: "No se pudo cargar la lista. Actualiza para volver a intentarlo.",
+    notRecent: "La sesi\xF3n ya no aparece en la lista. Todav\xEDa puedes consultar su estado.",
+    statusFailed: "No se pudo obtener el estado. Actualiza para volver a intentarlo.",
+    actionFailed: "No se pudo confirmar el cambio. Verificando el estado de nuevo.",
+    foldConservatismHint: "Elige un nivel o ingresa un multiplicador positivo.",
+    cooldownMs: "Espera despu\xE9s de la compresi\xF3n (ms)"
+  }
+};
+
+// src/i18n/locales/group3.ts
+var LOCALES_GROUP_3 = {
+  "pt-BR": {
+    bridge: "Compress\xE3o de solicita\xE7\xF5es com o Bridge",
+    bridgeIntro: "O Bridge comprime localmente as solicita\xE7\xF5es ao modelo. Ele cria uma tarefa de logon e define o endere\xE7o do modelo na sua conta do Windows. Desativar ou desinstalar restaura a configura\xE7\xE3o anterior.",
+    bridgeLoading: "Verificando o Bridge\u2026",
+    bridgeRetry: "Verificando o Bridge novamente\u2026",
+    bridgeReadError: "N\xE3o foi poss\xEDvel ler o status do Bridge.",
+    bridgeRestart: "Feche o AGY por completo e abra-o novamente para aplicar a altera\xE7\xE3o.",
+    bridgeConflict: "Um endere\xE7o de modelo ou uma configura\xE7\xE3o de inicializa\xE7\xE3o existente impede o in\xEDcio do Bridge.",
+    bridgeLegacy: "Restaure primeiro a configura\xE7\xE3o anterior do Bridge.",
+    bridgeDenied: "O Windows n\xE3o permitiu a tarefa de logon.",
+    bridgeFailed: "Falha ao iniciar o Bridge. As altera\xE7\xF5es foram desfeitas.",
+    bridgeChanged: "Esta configura\xE7\xE3o mudou em outra janela.",
+    bridgeDraining: "As sess\xF5es atuais continuam dispon\xEDveis. A conex\xE3o ser\xE1 encerrada ao sair do AGY.",
+    bridgeReverted: "As configura\xE7\xF5es do Windows mudaram. O Bridge foi desativado.",
+    bridgeRestoring: "Restaurando o Bridge\u2026",
+    on: "Ativado",
+    off: "Desativado",
+    language: "Idioma",
+    languageAuto: "Autom\xE1tico (seguir o AGY)",
+    languageHint: "Veja a altera\xE7\xE3o na hora. Salve para manter este idioma.",
+    advanced: "Configura\xE7\xF5es avan\xE7adas",
+    allSessions: "Todas as sess\xF5es",
+    settingsHint: "Apenas as altera\xE7\xF5es s\xE3o salvas. Limpe ou redefina um campo para usar o padr\xE3o.",
+    save: "Salvar configura\xE7\xF5es",
+    discard: "Descartar altera\xE7\xF5es",
+    refresh: "Atualizar",
+    reset: "Redefinir",
+    inherit: "Usar padr\xE3o",
+    defaultValue: "Padr\xE3o: {value}",
+    custom: "Multiplicador personalizado",
+    positive: "Multiplicador positivo",
+    auto: "Autom\xE1tico",
+    light: "Leve",
+    standard: "Padr\xE3o",
+    retryOnce: "Tentar mais uma vez (padr\xE3o)",
+    loading: "Carregando\u2026",
+    saving: "Salvando\u2026",
+    saved: "Altera\xE7\xF5es salvas.",
+    dirty: "Altera\xE7\xF5es n\xE3o salvas: {count}",
+    invalid: "Valor inv\xE1lido",
+    fix: "Confira os campos destacados.",
+    loadFailed: "N\xE3o foi poss\xEDvel carregar as configura\xE7\xF5es. Atualize para tentar de novo.",
+    changed: "As configura\xE7\xF5es mudaram em outro lugar. Confira suas altera\xE7\xF5es antes de salvar.",
+    saveFailed: "Falha ao salvar. Suas altera\xE7\xF5es foram mantidas. Atualize e tente novamente.",
+    connecting: "Conectando ao AGY\u2026",
+    sessions: "Sess\xF5es recentes",
+    refreshList: "Atualizar lista",
+    empty: "Nenhuma sess\xE3o recente.",
+    currentId: "ID da sess\xE3o atual",
+    freeze: "Pausar compress\xE3o",
+    resume: "Retomar compress\xE3o",
+    refreshStatus: "Atualizar status",
+    preset: "Perfil de compress\xE3o",
+    policyLatest: "Autom\xE1tico",
+    policyPaper: "Base do artigo",
+    policyExperimental: "Experimental",
+    policyMetrics: "Intervalo de reutiliza\xE7\xE3o (etapas) / Probabilidade de releitura estimada",
+    active: "Tokens atuais",
+    peak: "Pico de tokens",
+    savedTokens: "Tokens economizados",
+    estimatedSavings: "Economia estimada",
+    localCut: "Ativar cortes locais determin\xEDsticos",
+    localCutHint: "Reduza os resultados antigos das ferramentas no dispositivo sem solicitar um resumo.",
+    cache: "Taxa de acertos do cache",
+    window: "Janela de contexto",
+    offloads: "Resultados recebidos arquivados",
+    cuts: "Cortes locais",
+    folds: "Resumo de etapas",
+    native: "Compress\xF5es nativas",
+    selectSession: "Selecionar sess\xE3o {id}, atualizada em {date}",
+    controls: "Controles da sess\xE3o",
+    choose: "Selecione uma sess\xE3o para ver o uso ou ajustar a compress\xE3o",
+    collapse: "Recolher painel",
+    expand: "Expandir painel",
+    frozen: "Em pausa",
+    notFrozen: "Sem pausa",
+    mode: "Modo",
+    modeFusion: "Fus\xE3o de tr\xEAs camadas",
+    modePenro: "Penro Loop puro",
+    modeClassic: "Cl\xE1ssico",
+    waiting: "Aguardando solicita\xE7\xF5es ao modelo\u2026",
+    traffic: "Todas as sess\xF5es desde a inicializa\xE7\xE3o \xB7 Recebidas: {received} \xB7 Bem-sucedidas: {successful} \xB7 Reduzidas: {shortened}",
+    listFailed: "N\xE3o foi poss\xEDvel carregar a lista. Atualize e tente novamente.",
+    notRecent: "A sess\xE3o saiu da lista, mas o status ainda est\xE1 dispon\xEDvel.",
+    statusFailed: "N\xE3o foi poss\xEDvel carregar o status. Atualize e tente novamente.",
+    refreshing: "Atualizando status\u2026",
+    actionFailed: "N\xE3o foi poss\xEDvel confirmar a altera\xE7\xE3o. Verificando o status novamente.",
+    presetChanged: "Perfil alterado para {preset}.",
+    paused: "Compress\xE3o pausada nesta sess\xE3o.",
+    resumed: "Compress\xE3o retomada nesta sess\xE3o.",
+    unavailable: "Controles da sess\xE3o indispon\xEDveis nesta visualiza\xE7\xE3o.",
+    reopen: "Reabra o Live Compact no AGY.",
+    archive: "Resultados recebidos e resumo de etapas",
+    ingressOffload: "Arquivar resultados grandes",
+    ingressOffloadHint: "Arquive os resultados grandes das ferramentas assim que chegarem.",
+    ingressMinTokens: "M\xEDnimo de tokens para arquivar",
+    ingressMinTokensHint: "Com 0 (padr\xE3o), o Penro calcula o limite dinamicamente.",
+    stageFold: "Resumo de etapas",
+    stageFoldHint: "Controla separadamente a compacta\xE7\xE3o de etapas do Penro.",
+    penroPreset: "Perfil do Penro",
+    penroPresetHint: "O perfil da sess\xE3o tem prioridade.",
+    activeWorkHysteresis: "Multiplicador de ativa\xE7\xE3o durante o trabalho",
+    activeWorkHysteresisHint: "Deve ser positivo. O padr\xE3o \xE9 2, fixo em 2 no paper-v1.",
+    foldConservatism: "Cautela ao resumir etapas",
+    foldConservatismHint: "Escolha um n\xEDvel ou insira um multiplicador positivo.",
+    limits: "Limites de corte e espera",
+    chunkMin: "M\xEDnimo de tokens por corte",
+    chunkMax: "M\xE1ximo de tokens por corte",
+    atLeast: "M\xEDnimo: {min}. Padr\xE3o: {value}.",
+    turnEndMinGain: "Economia l\xEDquida m\xEDnima ao fim do turno",
+    turnEndMinGainHint: "0 (padr\xE3o) desativa esse limite.",
+    keepRoundTokens: "Limite de parada no fim do turno",
+    bigGate: "Limite absoluto de corte",
+    cooldownMs: "Espera ap\xF3s a compress\xE3o (ms)",
+    cooldownMsHint: "Com 0 (padr\xE3o), pula apenas uma vez.",
+    summary: "Resumos e novas tentativas",
+    thresholdRatio: "Taxa de pr\xE9-compress\xE3o para resumos",
+    thresholdRatioHint: "Maior que 0 e menor que 1. Padr\xE3o: {value}.",
+    headroomTokens: "Tokens de contexto reservados",
+    headroomTokensHint: "Afeta a avalia\xE7\xE3o da press\xE3o do contexto para a economia m\xEDnima ao fim do turno.",
+    retainTokens: "Tokens recentes a manter",
+    retainTokensHint: "Mantenha os turnos recentes completos dentro do limite de tokens.",
+    maxOverflowRetries: "Nova tentativa se o contexto exceder o limite",
+    maxOverflowRetriesHint: "Repita a solicita\xE7\xE3o do AGY uma vez se ela ultrapassar a janela de contexto."
+  },
+  "ru": {
+    bridge: "\u0421\u0436\u0430\u0442\u0438\u0435 \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432 \u0447\u0435\u0440\u0435\u0437 Bridge",
+    bridgeIntro: "Bridge \u0441\u0436\u0438\u043C\u0430\u0435\u0442 \u0437\u0430\u043F\u0440\u043E\u0441\u044B \u043A \u043C\u043E\u0434\u0435\u043B\u0438 \u043D\u0430 \u044D\u0442\u043E\u043C \u043A\u043E\u043C\u043F\u044C\u044E\u0442\u0435\u0440\u0435. \u041E\u043D \u0434\u043E\u0431\u0430\u0432\u043B\u044F\u0435\u0442 \u0437\u0430\u0434\u0430\u0447\u0443 \u043F\u0440\u0438 \u0432\u0445\u043E\u0434\u0435 \u0432 Windows \u0438 \u0437\u0430\u0434\u0430\u0451\u0442 \u0430\u0434\u0440\u0435\u0441 \u043C\u043E\u0434\u0435\u043B\u0438 \u0434\u043B\u044F \u0432\u0430\u0448\u0435\u0439 \u0443\u0447\u0451\u0442\u043D\u043E\u0439 \u0437\u0430\u043F\u0438\u0441\u0438. \u041F\u0440\u0438 \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0438 \u0438\u043B\u0438 \u0443\u0434\u0430\u043B\u0435\u043D\u0438\u0438 \u043F\u0440\u0435\u0436\u043D\u0438\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u044E\u0442\u0441\u044F.",
+    bridgeLoading: "\u041F\u0440\u043E\u0432\u0435\u0440\u044F\u0435\u043C Bridge\u2026",
+    bridgeRetry: "\u041F\u043E\u0432\u0442\u043E\u0440\u043D\u043E \u043F\u0440\u043E\u0432\u0435\u0440\u044F\u0435\u043C Bridge\u2026",
+    bridgeReadError: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u043B\u0443\u0447\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 Bridge.",
+    bridgeRestart: "\u041F\u043E\u043B\u043D\u043E\u0441\u0442\u044C\u044E \u0437\u0430\u043A\u0440\u043E\u0439\u0442\u0435 AGY \u0438 \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 \u0441\u043D\u043E\u0432\u0430, \u0447\u0442\u043E\u0431\u044B \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0435.",
+    bridgeConflict: "\u0417\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C Bridge \u043C\u0435\u0448\u0430\u0435\u0442 \u0443\u0436\u0435 \u0437\u0430\u0434\u0430\u043D\u043D\u044B\u0439 \u0430\u0434\u0440\u0435\u0441 \u043C\u043E\u0434\u0435\u043B\u0438 \u0438\u043B\u0438 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440 \u0437\u0430\u043F\u0443\u0441\u043A\u0430.",
+    bridgeLegacy: "\u0421\u043D\u0430\u0447\u0430\u043B\u0430 \u0432\u043E\u0441\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u0435 \u043F\u0440\u0435\u0436\u043D\u0438\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 Bridge.",
+    bridgeDenied: "Windows \u043D\u0435 \u0440\u0430\u0437\u0440\u0435\u0448\u0438\u043B\u0430 \u0441\u043E\u0437\u0434\u0430\u0442\u044C \u0437\u0430\u0434\u0430\u0447\u0443 \u043F\u0440\u0438 \u0432\u0445\u043E\u0434\u0435.",
+    bridgeFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u044C Bridge. \u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u043E\u0442\u043C\u0435\u043D\u0435\u043D\u044B.",
+    bridgeChanged: "\u042D\u0442\u0443 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0443 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438 \u0432 \u0434\u0440\u0443\u0433\u043E\u043C \u043E\u043A\u043D\u0435.",
+    bridgeDraining: "\u0422\u0435\u043A\u0443\u0449\u0438\u0435 \u0441\u0435\u0430\u043D\u0441\u044B \u043F\u0440\u043E\u0434\u043E\u043B\u0436\u0430\u0442 \u0440\u0430\u0431\u043E\u0442\u0443. \u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u0437\u0430\u043A\u0440\u043E\u0435\u0442\u0441\u044F \u043F\u0440\u0438 \u0432\u044B\u0445\u043E\u0434\u0435 \u0438\u0437 AGY.",
+    bridgeReverted: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 Windows \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C. Bridge \u043E\u0442\u043A\u043B\u044E\u0447\u0451\u043D.",
+    bridgeRestoring: "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u0435\u043C Bridge\u2026",
+    on: "\u0412\u043A\u043B\u044E\u0447\u0435\u043D\u043E",
+    off: "\u0412\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E",
+    language: "\u042F\u0437\u044B\u043A",
+    languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 (\u043A\u0430\u043A \u0432 AGY)",
+    languageHint: "\u042F\u0437\u044B\u043A \u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443. \u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432\u044B\u0431\u043E\u0440, \u0447\u0442\u043E\u0431\u044B \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u044C \u0435\u0433\u043E \u0432 \u0434\u0430\u043B\u044C\u043D\u0435\u0439\u0448\u0435\u043C.",
+    advanced: "\u0420\u0430\u0441\u0448\u0438\u0440\u0435\u043D\u043D\u044B\u0435 \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438",
+    allSessions: "\u0412\u0441\u0435 \u0441\u0435\u0430\u043D\u0441\u044B",
+    settingsHint: "\u0421\u043E\u0445\u0440\u0430\u043D\u044F\u044E\u0442\u0441\u044F \u0442\u043E\u043B\u044C\u043A\u043E \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F. \u041E\u0447\u0438\u0441\u0442\u0438\u0442\u0435 \u0438\u043B\u0438 \u0441\u0431\u0440\u043E\u0441\u044C\u0442\u0435 \u043F\u043E\u043B\u0435, \u0447\u0442\u043E\u0431\u044B \u0432\u0435\u0440\u043D\u0443\u0442\u044C \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435 \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E.",
+    save: "\u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C",
+    discard: "\u041E\u0442\u043C\u0435\u043D\u0438\u0442\u044C \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F",
+    refresh: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C",
+    reset: "\u0421\u0431\u0440\u043E\u0441\u0438\u0442\u044C",
+    inherit: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E",
+    defaultValue: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E: {value}",
+    custom: "\u0421\u0432\u043E\u0439 \u043C\u043D\u043E\u0436\u0438\u0442\u0435\u043B\u044C",
+    positive: "\u041F\u043E\u043B\u043E\u0436\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0439 \u043C\u043D\u043E\u0436\u0438\u0442\u0435\u043B\u044C",
+    auto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438",
+    light: "\u041C\u044F\u0433\u043A\u0438\u0439",
+    standard: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u044B\u0439",
+    retryOnce: "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C \u043E\u0434\u0438\u043D \u0440\u0430\u0437 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E)",
+    loading: "\u0417\u0430\u0433\u0440\u0443\u0437\u043A\u0430\u2026",
+    saving: "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u0435\u2026",
+    saved: "\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u044F \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u044B.",
+    dirty: "\u041D\u0435\u0441\u043E\u0445\u0440\u0430\u043D\u0451\u043D\u043D\u044B\u0445 \u0438\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0439: {count}",
+    invalid: "\u041D\u0435\u0432\u0435\u0440\u043D\u043E\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u0438\u0435",
+    fix: "\u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0432\u044B\u0434\u0435\u043B\u0435\u043D\u043D\u044B\u0435 \u043F\u043E\u043B\u044F.",
+    loadFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u043F\u043E\u043F\u044B\u0442\u043A\u0443.",
+    changed: "\u041D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u0438\u0437\u043C\u0435\u043D\u0438\u043B\u0438\u0441\u044C \u0432 \u0434\u0440\u0443\u0433\u043E\u043C \u043C\u0435\u0441\u0442\u0435. \u041F\u0440\u043E\u0432\u0435\u0440\u044C\u0442\u0435 \u0441\u0432\u043E\u0438 \u043F\u0440\u0430\u0432\u043A\u0438 \u043F\u0435\u0440\u0435\u0434 \u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u0438\u0435\u043C.",
+    saveFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C. \u041F\u0440\u0430\u0432\u043A\u0438 \u043E\u0441\u0442\u0430\u043B\u0438\u0441\u044C \u0432 \u0444\u043E\u0440\u043C\u0435. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u043F\u043E\u043F\u044B\u0442\u043A\u0443.",
+    connecting: "\u041F\u043E\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u0435 \u043A AGY\u2026",
+    sessions: "\u041D\u0435\u0434\u0430\u0432\u043D\u0438\u0435 \u0441\u0435\u0430\u043D\u0441\u044B",
+    refreshList: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A",
+    empty: "\u041D\u0435\u0442 \u043D\u0435\u0434\u0430\u0432\u043D\u0438\u0445 \u0441\u0435\u0430\u043D\u0441\u043E\u0432.",
+    currentId: "ID \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0430",
+    freeze: "\u041F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0436\u0430\u0442\u0438\u0435",
+    resume: "\u0412\u043E\u0437\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0436\u0430\u0442\u0438\u0435",
+    refreshStatus: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435",
+    preset: "\u041F\u0440\u043E\u0444\u0438\u043B\u044C \u0441\u0436\u0430\u0442\u0438\u044F",
+    policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438",
+    policyPaper: "\u041A\u0430\u043A \u0432 \u0441\u0442\u0430\u0442\u044C\u0435",
+    policyExperimental: "\u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442",
+    policyMetrics: "\u0418\u043D\u0442\u0435\u0440\u0432\u0430\u043B \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E\u0433\u043E \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u044F (\u0448\u0430\u0433\u0438) / \u0412\u0435\u0440\u043E\u044F\u0442\u043D\u043E\u0441\u0442\u044C \u043F\u0435\u0440\u0435\u0447\u0438\u0442\u044B\u0432\u0430\u043D\u0438\u044F",
+    active: "\u0422\u043E\u043A\u0435\u043D\u043E\u0432 \u0441\u0435\u0439\u0447\u0430\u0441",
+    peak: "\u041F\u0438\u043A\u043E\u0432\u043E\u0435 \u0447\u0438\u0441\u043B\u043E \u0442\u043E\u043A\u0435\u043D\u043E\u0432",
+    savedTokens: "\u0421\u044D\u043A\u043E\u043D\u043E\u043C\u043B\u0435\u043D\u043E \u0442\u043E\u043A\u0435\u043D\u043E\u0432",
+    estimatedSavings: "\u041E\u0446\u0435\u043D\u043A\u0430 \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u0438",
+    localCut: "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0434\u0435\u0442\u0435\u0440\u043C\u0438\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u044F",
+    localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043E\u043A\u0440\u0430\u0449\u0430\u0442\u044C \u0441\u0442\u0430\u0440\u044B\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u043E\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0440\u043E\u0441\u0430 \u0441\u0432\u043E\u0434\u043A\u0438.",
+    cache: "\u041F\u043E\u043F\u0430\u0434\u0430\u043D\u0438\u044F \u0432 \u043A\u0435\u0448",
+    window: "\u041E\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430",
+    offloads: "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432",
+    cuts: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u044F",
+    folds: "\u0421\u0432\u0451\u0440\u0442\u043A\u0430 \u044D\u0442\u0430\u043F\u043E\u0432",
+    native: "\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0435 \u0441\u0436\u0430\u0442\u0438\u044F",
+    selectSession: "\u0412\u044B\u0431\u0440\u0430\u0442\u044C \u0441\u0435\u0430\u043D\u0441 {id}, \u043E\u0431\u043D\u043E\u0432\u043B\u0451\u043D {date}",
+    controls: "\u0423\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u0441\u0435\u0430\u043D\u0441\u0430\u043C\u0438",
+    choose: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0441\u0435\u0430\u043D\u0441, \u0447\u0442\u043E\u0431\u044B \u043F\u043E\u0441\u043C\u043E\u0442\u0440\u0435\u0442\u044C \u0440\u0430\u0441\u0445\u043E\u0434 \u0438\u043B\u0438 \u043D\u0430\u0441\u0442\u0440\u043E\u0438\u0442\u044C \u0441\u0436\u0430\u0442\u0438\u0435",
+    collapse: "\u0421\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C",
+    expand: "\u0420\u0430\u0437\u0432\u0435\u0440\u043D\u0443\u0442\u044C \u043F\u0430\u043D\u0435\u043B\u044C",
+    frozen: "\u041F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E",
+    notFrozen: "\u041D\u0435 \u043F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E",
+    mode: "\u0420\u0435\u0436\u0438\u043C",
+    modeFusion: "\u041E\u0431\u044A\u0435\u0434\u0438\u043D\u0435\u043D\u0438\u0435 \u0442\u0440\u0451\u0445 \u0443\u0440\u043E\u0432\u043D\u0435\u0439",
+    modePenro: "\u0427\u0438\u0441\u0442\u044B\u0439 Penro Loop",
+    modeClassic: "\u041A\u043B\u0430\u0441\u0441\u0438\u0447\u0435\u0441\u043A\u0438\u0439",
+    waiting: "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435 \u0437\u0430\u043F\u0440\u043E\u0441\u043E\u0432 \u043A \u043C\u043E\u0434\u0435\u043B\u0438\u2026",
+    traffic: "\u0412\u0441\u0435 \u0441\u0435\u0430\u043D\u0441\u044B \u0441 \u043C\u043E\u043C\u0435\u043D\u0442\u0430 \u0437\u0430\u043F\u0443\u0441\u043A\u0430 \xB7 \u041F\u043E\u043B\u0443\u0447\u0435\u043D\u043E: {received} \xB7 \u0423\u0441\u043F\u0435\u0448\u043D\u043E: {successful} \xB7 \u0421\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u043E: {shortened}",
+    listFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u0437\u0430\u0433\u0440\u0443\u0437\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u043F\u043E\u043F\u044B\u0442\u043A\u0443.",
+    notRecent: "\u042D\u0442\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0430 \u0431\u043E\u043B\u044C\u0448\u0435 \u043D\u0435\u0442 \u0432 \u0441\u043F\u0438\u0441\u043A\u0435, \u043D\u043E \u0435\u0433\u043E \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E.",
+    statusFailed: "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u043E\u043B\u0443\u0447\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435. \u041E\u0431\u043D\u043E\u0432\u0438\u0442\u0435 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0435 \u043F\u043E\u043F\u044B\u0442\u043A\u0443.",
+    refreshing: "\u041E\u0431\u043D\u043E\u0432\u043B\u044F\u0435\u043C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435\u2026",
+    actionFailed: "\u0418\u0437\u043C\u0435\u043D\u0435\u043D\u0438\u0435 \u043D\u0435 \u043F\u043E\u0434\u0442\u0432\u0435\u0440\u0436\u0434\u0435\u043D\u043E. \u041F\u0440\u043E\u0432\u0435\u0440\u044F\u0435\u043C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0435\u0449\u0451 \u0440\u0430\u0437.",
+    presetChanged: "\u0412\u044B\u0431\u0440\u0430\u043D \u043F\u0440\u043E\u0444\u0438\u043B\u044C {preset}.",
+    paused: "\u0421\u0436\u0430\u0442\u0438\u0435 \u0432 \u044D\u0442\u043E\u043C \u0441\u0435\u0430\u043D\u0441\u0435 \u043F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043B\u0435\u043D\u043E.",
+    resumed: "\u0421\u0436\u0430\u0442\u0438\u0435 \u0432 \u044D\u0442\u043E\u043C \u0441\u0435\u0430\u043D\u0441\u0435 \u0432\u043E\u0437\u043E\u0431\u043D\u043E\u0432\u043B\u0435\u043D\u043E.",
+    unavailable: "\u0412 \u044D\u0442\u043E\u043C \u0440\u0435\u0436\u0438\u043C\u0435 \u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 \u0441\u0435\u0430\u043D\u0441\u0430\u043C\u0438 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u043E.",
+    reopen: "\u0417\u0430\u043D\u043E\u0432\u043E \u043E\u0442\u043A\u0440\u043E\u0439\u0442\u0435 Live Compact \u0432 AGY.",
+    archive: "\u0412\u0445\u043E\u0434\u044F\u0449\u0438\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438 \u0441\u0432\u0451\u0440\u0442\u043A\u0430 \u044D\u0442\u0430\u043F\u043E\u0432",
+    ingressOffload: "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u0431\u043E\u043B\u044C\u0448\u0438\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B",
+    ingressOffloadHint: "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u0442\u044C \u043A\u0440\u0443\u043F\u043D\u044B\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u043E\u0432 \u043F\u0440\u0438 \u043F\u043E\u043B\u0443\u0447\u0435\u043D\u0438\u0438.",
+    ingressMinTokens: "\u041F\u043E\u0440\u043E\u0433 \u0430\u0440\u0445\u0438\u0432\u0430\u0446\u0438\u0438 \u0432 \u0442\u043E\u043A\u0435\u043D\u0430\u0445",
+    ingressMinTokensHint: "\u041F\u0440\u0438 0 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E) Penro \u043E\u043F\u0440\u0435\u0434\u0435\u043B\u044F\u0435\u0442 \u043F\u043E\u0440\u043E\u0433 \u0434\u0438\u043D\u0430\u043C\u0438\u0447\u0435\u0441\u043A\u0438.",
+    stageFold: "\u0421\u0432\u0451\u0440\u0442\u043A\u0430 \u044D\u0442\u0430\u043F\u043E\u0432",
+    stageFoldHint: "\u041E\u0442\u0434\u0435\u043B\u044C\u043D\u043E \u0443\u043F\u0440\u0430\u0432\u043B\u044F\u0435\u0442 \u0441\u0432\u0451\u0440\u0442\u043A\u043E\u0439 \u044D\u0442\u0430\u043F\u043E\u0432 Penro.",
+    penroPreset: "\u041F\u0440\u043E\u0444\u0438\u043B\u044C Penro",
+    penroPresetHint: "\u041F\u0440\u043E\u0444\u0438\u043B\u044C \u0441\u0435\u0430\u043D\u0441\u0430 \u0438\u043C\u0435\u0435\u0442 \u043F\u0440\u0438\u043E\u0440\u0438\u0442\u0435\u0442.",
+    activeWorkHysteresis: "\u041C\u043D\u043E\u0436\u0438\u0442\u0435\u043B\u044C \u0441\u0440\u0430\u0431\u0430\u0442\u044B\u0432\u0430\u043D\u0438\u044F \u0432\u043E \u0432\u0440\u0435\u043C\u044F \u0440\u0430\u0431\u043E\u0442\u044B",
+    activeWorkHysteresisHint: "\u0411\u043E\u043B\u044C\u0448\u0435 0. \u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E 2, \u0434\u043B\u044F paper-v1 \u0432\u0441\u0435\u0433\u0434\u0430 2.",
+    foldConservatism: "\u041E\u0441\u0442\u043E\u0440\u043E\u0436\u043D\u043E\u0441\u0442\u044C \u0441\u0432\u0451\u0440\u0442\u043A\u0438",
+    foldConservatismHint: "\u0412\u044B\u0431\u0435\u0440\u0438\u0442\u0435 \u0443\u0440\u043E\u0432\u0435\u043D\u044C \u0438\u043B\u0438 \u0432\u0432\u0435\u0434\u0438\u0442\u0435 \u043F\u043E\u043B\u043E\u0436\u0438\u0442\u0435\u043B\u044C\u043D\u044B\u0439 \u043C\u043D\u043E\u0436\u0438\u0442\u0435\u043B\u044C.",
+    limits: "\u041E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u0438\u044F \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0439 \u0438 \u043F\u0430\u0443\u0437\u0430",
+    chunkMin: "\u041C\u0438\u043D\u0438\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u0437\u0430 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0435",
+    chunkMax: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u0437\u0430 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0435",
+    atLeast: "\u041C\u0438\u043D\u0438\u043C\u0443\u043C: {min}. \u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E: {value}.",
+    turnEndMinGain: "\u041C\u0438\u043D\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u044F \u0432 \u043A\u043E\u043D\u0446\u0435 \u0445\u043E\u0434\u0430",
+    turnEndMinGainHint: "0 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E) \u043E\u0442\u043A\u043B\u044E\u0447\u0430\u0435\u0442 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u0438\u0435.",
+    keepRoundTokens: "\u041F\u043E\u0440\u043E\u0433 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438 \u0432 \u043A\u043E\u043D\u0446\u0435 \u0445\u043E\u0434\u0430",
+    bigGate: "\u0416\u0451\u0441\u0442\u043A\u0438\u0439 \u043F\u043E\u0440\u043E\u0433 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0439",
+    cooldownMs: "\u041F\u0430\u0443\u0437\u0430 \u043F\u043E\u0441\u043B\u0435 \u0441\u0436\u0430\u0442\u0438\u044F (\u043C\u0441)",
+    cooldownMsHint: "\u041F\u0440\u0438 0 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E) \u043F\u0440\u043E\u043F\u0443\u0441\u043A\u0430\u0435\u0442\u0441\u044F \u043E\u0434\u0438\u043D \u0440\u0430\u0437.",
+    summary: "\u0421\u0432\u043E\u0434\u043A\u0438 \u0438 \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u044B\u0435 \u043F\u043E\u043F\u044B\u0442\u043A\u0438",
+    thresholdRatio: "\u0414\u043E\u043B\u044F \u043F\u0440\u0435\u0434\u0432\u0430\u0440\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0433\u043E \u0441\u0436\u0430\u0442\u0438\u044F \u0434\u043B\u044F \u0441\u0432\u043E\u0434\u043A\u0438",
+    thresholdRatioHint: "\u0411\u043E\u043B\u044C\u0448\u0435 0 \u0438 \u043C\u0435\u043D\u044C\u0448\u0435 1. \u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E: {value}.",
+    headroomTokens: "\u0420\u0435\u0437\u0435\u0440\u0432 \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430",
+    headroomTokensHint: "\u0412\u043B\u0438\u044F\u0435\u0442 \u043D\u0430 \u043E\u0446\u0435\u043D\u043A\u0443 \u0437\u0430\u043F\u043E\u043B\u043D\u0435\u043D\u043D\u043E\u0441\u0442\u0438 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430 \u0434\u043B\u044F \u043C\u0438\u043D\u0438\u043C\u0430\u043B\u044C\u043D\u043E\u0439 \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u0438 \u0432 \u043A\u043E\u043D\u0446\u0435 \u0445\u043E\u0434\u0430.",
+    retainTokens: "\u0421\u043A\u043E\u043B\u044C\u043A\u043E \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0445 \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u0441\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u044C",
+    retainTokensHint: "\u0421\u043E\u0445\u0440\u0430\u043D\u044F\u0442\u044C \u043F\u043E\u0441\u043B\u0435\u0434\u043D\u0438\u0435 \u0445\u043E\u0434\u044B \u0446\u0435\u043B\u0438\u043A\u043E\u043C \u0432 \u043F\u0440\u0435\u0434\u0435\u043B\u0430\u0445 \u043B\u0438\u043C\u0438\u0442\u0430 \u0442\u043E\u043A\u0435\u043D\u043E\u0432.",
+    maxOverflowRetries: "\u041F\u043E\u0432\u0442\u043E\u0440 \u043F\u0440\u0438 \u043F\u0435\u0440\u0435\u043F\u043E\u043B\u043D\u0435\u043D\u0438\u0438 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430",
+    maxOverflowRetriesHint: "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u044C \u0437\u0430\u043F\u0440\u043E\u0441 AGY \u043E\u0434\u0438\u043D \u0440\u0430\u0437, \u0435\u0441\u043B\u0438 \u043E\u043D \u0432\u044B\u0445\u043E\u0434\u0438\u0442 \u0437\u0430 \u043F\u0440\u0435\u0434\u0435\u043B\u044B \u043E\u043A\u043D\u0430 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430."
+  },
+  "uk": {
+    bridge: "\u0421\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0437\u0430\u043F\u0438\u0442\u0456\u0432 \u0447\u0435\u0440\u0435\u0437 Bridge",
+    bridgeIntro: "Bridge \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u0442\u0438\u0441\u043A\u0430\u0454 \u0437\u0430\u043F\u0438\u0442\u0438 \u0434\u043E \u043C\u043E\u0434\u0435\u043B\u0456. \u0412\u0456\u043D \u0434\u043E\u0434\u0430\u0454 \u0437\u0430\u0432\u0434\u0430\u043D\u043D\u044F \u043F\u0456\u0434 \u0447\u0430\u0441 \u0432\u0445\u043E\u0434\u0443 \u0443 Windows \u0456 \u0437\u0430\u0434\u0430\u0454 \u0430\u0434\u0440\u0435\u0441\u0443 \u043C\u043E\u0434\u0435\u043B\u0456 \u0434\u043B\u044F \u0432\u0430\u0448\u043E\u0433\u043E \u043E\u0431\u043B\u0456\u043A\u043E\u0432\u043E\u0433\u043E \u0437\u0430\u043F\u0438\u0441\u0443. \u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043D\u044F \u0430\u0431\u043E \u0432\u0438\u0434\u0430\u043B\u0435\u043D\u043D\u044F \u0432\u0456\u0434\u043D\u043E\u0432\u043B\u044E\u0454 \u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F.",
+    bridgeLoading: "\u041F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0430 Bridge\u2026",
+    bridgeRetry: "\u041F\u043E\u0432\u0442\u043E\u0440\u043D\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0430 Bridge\u2026",
+    bridgeReadError: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043E\u0442\u0440\u0438\u043C\u0430\u0442\u0438 \u0441\u0442\u0430\u043D Bridge.",
+    bridgeRestart: "\u041F\u043E\u0432\u043D\u0456\u0441\u0442\u044E \u0437\u0430\u043A\u0440\u0438\u0439\u0442\u0435 AGY \u0456 \u0432\u0456\u0434\u043A\u0440\u0438\u0439\u0442\u0435 \u0437\u043D\u043E\u0432\u0443, \u0449\u043E\u0431 \u0437\u0430\u0441\u0442\u043E\u0441\u0443\u0432\u0430\u0442\u0438 \u0437\u043C\u0456\u043D\u0443.",
+    bridgeConflict: "\u041D\u0430\u044F\u0432\u043D\u0430 \u0430\u0434\u0440\u0435\u0441\u0430 \u043C\u043E\u0434\u0435\u043B\u0456 \u0430\u0431\u043E \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u0438 \u0437\u0430\u043F\u0443\u0441\u043A\u0443 \u0437\u0430\u0432\u0430\u0436\u0430\u044E\u0442\u044C \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0438 Bridge.",
+    bridgeLegacy: "\u0421\u043F\u0435\u0440\u0448\u0443 \u0432\u0456\u0434\u043D\u043E\u0432\u0456\u0442\u044C \u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F Bridge.",
+    bridgeDenied: "Windows \u043D\u0435 \u0434\u043E\u0437\u0432\u043E\u043B\u0438\u043B\u0430 \u0441\u0442\u0432\u043E\u0440\u0438\u0442\u0438 \u0437\u0430\u0432\u0434\u0430\u043D\u043D\u044F \u043F\u0456\u0434 \u0447\u0430\u0441 \u0432\u0445\u043E\u0434\u0443.",
+    bridgeFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u0430\u043F\u0443\u0441\u0442\u0438\u0442\u0438 Bridge. \u0417\u043C\u0456\u043D\u0438 \u0441\u043A\u0430\u0441\u043E\u0432\u0430\u043D\u043E.",
+    bridgeChanged: "\u0426\u0435\u0439 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440 \u0437\u043C\u0456\u043D\u0435\u043D\u043E \u0432 \u0456\u043D\u0448\u043E\u043C\u0443 \u0432\u0456\u043A\u043D\u0456.",
+    bridgeDraining: "\u041F\u043E\u0442\u043E\u0447\u043D\u0456 \u0441\u0435\u0430\u043D\u0441\u0438 \u0439 \u0434\u0430\u043B\u0456 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0456. \u0417\u2019\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0437\u0430\u043A\u0440\u0438\u0454\u0442\u044C\u0441\u044F \u043F\u0456\u0441\u043B\u044F \u0432\u0438\u0445\u043E\u0434\u0443 \u0437 AGY.",
+    bridgeReverted: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F Windows \u0437\u043C\u0456\u043D\u0438\u043B\u0438\u0441\u044F. Bridge \u0432\u0438\u043C\u043A\u043D\u0435\u043D\u043E.",
+    bridgeRestoring: "\u0412\u0456\u0434\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F Bridge\u2026",
+    on: "\u0423\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E",
+    off: "\u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043E",
+    language: "\u041C\u043E\u0432\u0430",
+    languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u043D\u043E (\u044F\u043A \u0432 AGY)",
+    languageHint: "\u041C\u043E\u0432\u0430 \u0437\u043C\u0456\u043D\u044E\u0454\u0442\u044C\u0441\u044F \u043E\u0434\u0440\u0430\u0437\u0443. \u0417\u0431\u0435\u0440\u0435\u0436\u0456\u0442\u044C \u0432\u0438\u0431\u0456\u0440 \u0434\u043B\u044F \u043F\u043E\u0434\u0430\u043B\u044C\u0448\u043E\u0457 \u0440\u043E\u0431\u043E\u0442\u0438.",
+    advanced: "\u0420\u043E\u0437\u0448\u0438\u0440\u0435\u043D\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+    allSessions: "\u0423\u0441\u0456 \u0441\u0435\u0430\u043D\u0441\u0438",
+    settingsHint: "\u0417\u0431\u0435\u0440\u0456\u0433\u0430\u044E\u0442\u044C\u0441\u044F \u043B\u0438\u0448\u0435 \u0437\u043C\u0456\u043D\u0438. \u041E\u0447\u0438\u0441\u0442\u044C\u0442\u0435 \u0430\u0431\u043E \u0441\u043A\u0438\u043D\u044C\u0442\u0435 \u043F\u043E\u043B\u0435, \u0449\u043E\u0431 \u043F\u043E\u0432\u0435\u0440\u043D\u0443\u0442\u0438 \u0442\u0438\u043F\u043E\u0432\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F.",
+    save: "\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438",
+    discard: "\u0421\u043A\u0430\u0441\u0443\u0432\u0430\u0442\u0438 \u0437\u043C\u0456\u043D\u0438",
+    refresh: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438",
+    reset: "\u0421\u043A\u0438\u043D\u0443\u0442\u0438",
+    inherit: "\u0422\u0438\u043F\u043E\u0432\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F",
+    defaultValue: "\u0422\u0438\u043F\u043E\u0432\u043E: {value}",
+    custom: "\u0412\u043B\u0430\u0441\u043D\u0438\u0439 \u043C\u043D\u043E\u0436\u043D\u0438\u043A",
+    positive: "\u0414\u043E\u0434\u0430\u0442\u043D\u0438\u0439 \u043C\u043D\u043E\u0436\u043D\u0438\u043A",
+    auto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u043D\u043E",
+    light: "\u041B\u0435\u0433\u043A\u0438\u0439",
+    standard: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u043D\u0438\u0439",
+    retryOnce: "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0438 \u0440\u0430\u0437 (\u0442\u0438\u043F\u043E\u0432\u043E)",
+    loading: "\u0417\u0430\u0432\u0430\u043D\u0442\u0430\u0436\u0435\u043D\u043D\u044F\u2026",
+    saving: "\u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043D\u044F\u2026",
+    saved: "\u0417\u043C\u0456\u043D\u0438 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043E.",
+    dirty: "\u041D\u0435\u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u0438\u0445 \u0437\u043C\u0456\u043D: {count}",
+    invalid: "\u041D\u0435\u043F\u0440\u0438\u043F\u0443\u0441\u0442\u0438\u043C\u0435 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F",
+    fix: "\u041F\u0435\u0440\u0435\u0432\u0456\u0440\u0442\u0435 \u0432\u0438\u0434\u0456\u043B\u0435\u043D\u0456 \u043F\u043E\u043B\u044F.",
+    loadFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u0430\u0432\u0430\u043D\u0442\u0430\u0436\u0438\u0442\u0438 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F. \u041E\u043D\u043E\u0432\u0456\u0442\u044C \u0456 \u043F\u043E\u0432\u0442\u043E\u0440\u0456\u0442\u044C \u0441\u043F\u0440\u043E\u0431\u0443.",
+    changed: "\u041D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F \u0437\u043C\u0456\u043D\u0438\u043B\u0438\u0441\u044F \u0434\u0435\u0456\u043D\u0434\u0435. \u041F\u0435\u0440\u0435\u0433\u043B\u044F\u043D\u044C\u0442\u0435 \u043F\u0440\u0430\u0432\u043A\u0438 \u043F\u0435\u0440\u0435\u0434 \u0437\u0431\u0435\u0440\u0435\u0436\u0435\u043D\u043D\u044F\u043C.",
+    saveFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u0431\u0435\u0440\u0435\u0433\u0442\u0438. \u041F\u0440\u0430\u0432\u043A\u0438 \u043B\u0438\u0448\u0438\u043B\u0438\u0441\u044F \u0443 \u0444\u043E\u0440\u043C\u0456. \u041E\u043D\u043E\u0432\u0456\u0442\u044C \u0456 \u043F\u043E\u0432\u0442\u043E\u0440\u0456\u0442\u044C \u0441\u043F\u0440\u043E\u0431\u0443.",
+    connecting: "\u041F\u0456\u0434\u043A\u043B\u044E\u0447\u0435\u043D\u043D\u044F \u0434\u043E AGY\u2026",
+    sessions: "\u041D\u0435\u0449\u043E\u0434\u0430\u0432\u043D\u0456 \u0441\u0435\u0430\u043D\u0441\u0438",
+    refreshList: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u043F\u0438\u0441\u043E\u043A",
+    empty: "\u041D\u0435\u043C\u0430\u0454 \u043D\u0435\u0449\u043E\u0434\u0430\u0432\u043D\u0456\u0445 \u0441\u0435\u0430\u043D\u0441\u0456\u0432.",
+    currentId: "ID \u043F\u043E\u0442\u043E\u0447\u043D\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443",
+    freeze: "\u041F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0438\u0442\u0438 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    resume: "\u0412\u0456\u0434\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    refreshStatus: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u0442\u0430\u043D",
+    preset: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u043D\u043E",
+    policyPaper: "\u042F\u043A \u0443 \u0441\u0442\u0430\u0442\u0442\u0456",
+    policyExperimental: "\u0415\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442",
+    policyMetrics: "\u0406\u043D\u0442\u0435\u0440\u0432\u0430\u043B \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E\u0433\u043E \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u0430\u043D\u043D\u044F (\u043A\u0440\u043E\u043A\u0438) / \u0406\u043C\u043E\u0432\u0456\u0440\u043D\u0456\u0441\u0442\u044C \u043F\u0435\u0440\u0435\u0447\u0438\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+    active: "\u041F\u043E\u0442\u043E\u0447\u043D\u0430 \u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
+    peak: "\u041F\u0456\u043A\u043E\u0432\u0430 \u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
+    savedTokens: "\u0417\u0430\u043E\u0449\u0430\u0434\u0436\u0435\u043D\u043E \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
+    estimatedSavings: "\u041E\u0440\u0456\u0454\u043D\u0442\u043E\u0432\u043D\u0430 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u044F",
+    localCut: "\u0423\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0434\u0435\u0442\u0435\u0440\u043C\u0456\u043D\u043E\u0432\u0430\u043D\u0456 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
+    localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043A\u043E\u0440\u043E\u0447\u0443\u0432\u0430\u0442\u0438 \u0434\u0430\u0432\u043D\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438 \u0456\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0456\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0438\u0442\u0443 \u043F\u0456\u0434\u0441\u0443\u043C\u043A\u0443.",
+    cache: "\u0412\u043B\u0443\u0447\u0430\u043D\u043D\u044F \u0432 \u043A\u0435\u0448",
+    window: "\u0412\u0456\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443",
+    offloads: "\u0417\u0430\u0430\u0440\u0445\u0456\u0432\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0456\u0432",
+    cuts: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
+    folds: "\u0417\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F \u0435\u0442\u0430\u043F\u0456\u0432",
+    native: "\u0412\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0456 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    selectSession: "\u0412\u0438\u0431\u0440\u0430\u0442\u0438 \u0441\u0435\u0430\u043D\u0441 {id}, \u043E\u043D\u043E\u0432\u043B\u0435\u043D\u043E {date}",
+    controls: "\u041A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0441\u0435\u0430\u043D\u0441\u0430\u043C\u0438",
+    choose: "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C \u0441\u0435\u0430\u043D\u0441, \u0449\u043E\u0431 \u043F\u0435\u0440\u0435\u0433\u043B\u044F\u043D\u0443\u0442\u0438 \u0432\u0438\u0442\u0440\u0430\u0442\u0438 \u0430\u0431\u043E \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u0442\u0438 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    collapse: "\u0417\u0433\u043E\u0440\u043D\u0443\u0442\u0438 \u043F\u0430\u043D\u0435\u043B\u044C",
+    expand: "\u0420\u043E\u0437\u0433\u043E\u0440\u043D\u0443\u0442\u0438 \u043F\u0430\u043D\u0435\u043B\u044C",
+    frozen: "\u041F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0435\u043D\u043E",
+    notFrozen: "\u041D\u0435 \u043F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0435\u043D\u043E",
+    mode: "\u0420\u0435\u0436\u0438\u043C",
+    modeFusion: "\u041E\u0431\u2019\u0454\u0434\u043D\u0430\u043D\u043D\u044F \u0442\u0440\u044C\u043E\u0445 \u0440\u0456\u0432\u043D\u0456\u0432",
+    modePenro: "\u0427\u0438\u0441\u0442\u0438\u0439 Penro Loop",
+    modeClassic: "\u041A\u043B\u0430\u0441\u0438\u0447\u043D\u0438\u0439",
+    waiting: "\u041E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F \u0437\u0430\u043F\u0438\u0442\u0456\u0432 \u0434\u043E \u043C\u043E\u0434\u0435\u043B\u0456\u2026",
+    traffic: "\u0423\u0441\u0456 \u0441\u0435\u0430\u043D\u0441\u0438 \u0437 \u043C\u043E\u043C\u0435\u043D\u0442\u0443 \u0437\u0430\u043F\u0443\u0441\u043A\u0443 \xB7 \u041E\u0442\u0440\u0438\u043C\u0430\u043D\u043E: {received} \xB7 \u0423\u0441\u043F\u0456\u0448\u043D\u043E: {successful} \xB7 \u0421\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043E: {shortened}",
+    listFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u0437\u0430\u0432\u0430\u043D\u0442\u0430\u0436\u0438\u0442\u0438 \u0441\u043F\u0438\u0441\u043E\u043A. \u041E\u043D\u043E\u0432\u0456\u0442\u044C \u0456 \u043F\u043E\u0432\u0442\u043E\u0440\u0456\u0442\u044C \u0441\u043F\u0440\u043E\u0431\u0443.",
+    notRecent: "\u0421\u0435\u0430\u043D\u0441\u0443 \u0432\u0436\u0435 \u043D\u0435\u043C\u0430\u0454 \u0432 \u0441\u043F\u0438\u0441\u043A\u0443, \u0430\u043B\u0435 \u0439\u043E\u0433\u043E \u0441\u0442\u0430\u043D \u0434\u043E\u0441\u0456 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u0439.",
+    statusFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043E\u0442\u0440\u0438\u043C\u0430\u0442\u0438 \u0441\u0442\u0430\u043D \u0441\u0435\u0430\u043D\u0441\u0443. \u041E\u043D\u043E\u0432\u0456\u0442\u044C \u0456 \u043F\u043E\u0432\u0442\u043E\u0440\u0456\u0442\u044C \u0441\u043F\u0440\u043E\u0431\u0443.",
+    refreshing: "\u041E\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F \u0441\u0442\u0430\u043D\u0443\u2026",
+    actionFailed: "\u041D\u0435 \u0432\u0434\u0430\u043B\u043E\u0441\u044F \u043F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0438 \u0437\u043C\u0456\u043D\u0443. \u041F\u043E\u0432\u0442\u043E\u0440\u043D\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0430 \u0441\u0442\u0430\u043D\u0443.",
+    presetChanged: "\u0412\u0438\u0431\u0440\u0430\u043D\u043E \u043F\u0440\u043E\u0444\u0456\u043B\u044C {preset}.",
+    paused: "\u0421\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0446\u044C\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443 \u043F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0435\u043D\u043E.",
+    resumed: "\u0421\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0446\u044C\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443 \u0432\u0456\u0434\u043D\u043E\u0432\u043B\u0435\u043D\u043E.",
+    unavailable: "\u041A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0441\u0435\u0430\u043D\u0441\u0430\u043C\u0438 \u0442\u0443\u0442 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0435.",
+    reopen: "\u0417\u043D\u043E\u0432\u0443 \u0432\u0456\u0434\u043A\u0440\u0438\u0439\u0442\u0435 Live Compact \u0432 AGY.",
+    archive: "\u0412\u0445\u0456\u0434\u043D\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438 \u0442\u0430 \u0437\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F \u0435\u0442\u0430\u043F\u0456\u0432",
+    ingressOffload: "\u0410\u0440\u0445\u0456\u0432\u0443\u0432\u0430\u0442\u0438 \u0432\u0435\u043B\u0438\u043A\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438",
+    ingressOffloadHint: "\u0410\u0440\u0445\u0456\u0432\u0443\u0432\u0430\u0442\u0438 \u0432\u0435\u043B\u0438\u043A\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438 \u0456\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0456\u0432 \u043F\u0456\u0434 \u0447\u0430\u0441 \u043E\u0442\u0440\u0438\u043C\u0430\u043D\u043D\u044F.",
+    ingressMinTokens: "\u041C\u0456\u043D\u0456\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u0434\u043B\u044F \u0430\u0440\u0445\u0456\u0432\u0430\u0446\u0456\u0457",
+    ingressMinTokensHint: "\u0417\u0430 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F 0 (\u0442\u0438\u043F\u043E\u0432\u043E) Penro \u0434\u0438\u043D\u0430\u043C\u0456\u0447\u043D\u043E \u0432\u0438\u0437\u043D\u0430\u0447\u0430\u0454 \u043F\u043E\u0440\u0456\u0433.",
+    stageFold: "\u0417\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F \u0435\u0442\u0430\u043F\u0456\u0432",
+    stageFoldHint: "\u041E\u043A\u0440\u0435\u043C\u043E \u043A\u0435\u0440\u0443\u0454 \u0437\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F\u043C \u0435\u0442\u0430\u043F\u0456\u0432 Penro.",
+    penroPreset: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C Penro",
+    penroPresetHint: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C \u0441\u0435\u0430\u043D\u0441\u0443 \u043C\u0430\u0454 \u043F\u0440\u0456\u043E\u0440\u0438\u0442\u0435\u0442.",
+    activeWorkHysteresis: "\u041C\u043D\u043E\u0436\u043D\u0438\u043A \u0441\u043F\u0440\u0430\u0446\u044E\u0432\u0430\u043D\u043D\u044F \u043F\u0456\u0434 \u0447\u0430\u0441 \u0440\u043E\u0431\u043E\u0442\u0438",
+    activeWorkHysteresisHint: "\u041C\u0430\u0454 \u0431\u0443\u0442\u0438 \u0434\u043E\u0434\u0430\u0442\u043D\u0438\u043C. \u0422\u0438\u043F\u043E\u0432\u043E 2, \u0434\u043B\u044F paper-v1 \u0437\u0430\u0432\u0436\u0434\u0438 2.",
+    foldConservatism: "\u041E\u0431\u0435\u0440\u0435\u0436\u043D\u0456\u0441\u0442\u044C \u0437\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F",
+    foldConservatismHint: "\u0412\u0438\u0431\u0435\u0440\u0456\u0442\u044C \u0440\u0456\u0432\u0435\u043D\u044C \u0430\u0431\u043E \u0432\u0432\u0435\u0434\u0456\u0442\u044C \u0434\u043E\u0434\u0430\u0442\u043D\u0438\u0439 \u043C\u043D\u043E\u0436\u043D\u0438\u043A.",
+    limits: "\u041C\u0435\u0436\u0456 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F \u0456\u0441\u0442\u043E\u0440\u0456\u0457 \u0442\u0430 \u043F\u0430\u0443\u0437\u0430",
+    chunkMin: "\u041C\u0456\u043D\u0456\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u0437\u0430 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
+    chunkMax: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u0437\u0430 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
+    atLeast: "\u041C\u0456\u043D\u0456\u043C\u0443\u043C: {min}. \u0422\u0438\u043F\u043E\u0432\u043E: {value}.",
+    turnEndMinGain: "\u041C\u0456\u043D\u0456\u043C\u0430\u043B\u044C\u043D\u0430 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u044F \u043D\u0430\u043F\u0440\u0438\u043A\u0456\u043D\u0446\u0456 \u0445\u043E\u0434\u0443",
+    turnEndMinGainHint: "0 (\u0442\u0438\u043F\u043E\u0432\u043E) \u0432\u0438\u043C\u0438\u043A\u0430\u0454 \u043E\u0431\u043C\u0435\u0436\u0435\u043D\u043D\u044F.",
+    keepRoundTokens: "\u041F\u043E\u0440\u0456\u0433 \u0437\u0443\u043F\u0438\u043D\u043A\u0438 \u043D\u0430\u043F\u0440\u0438\u043A\u0456\u043D\u0446\u0456 \u0445\u043E\u0434\u0443",
+    bigGate: "\u0413\u0440\u0430\u043D\u0438\u0447\u043D\u0438\u0439 \u043F\u043E\u0440\u0456\u0433 \u0437\u0443\u043F\u0438\u043D\u043A\u0438 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u044C",
+    cooldownMs: "\u041F\u0430\u0443\u0437\u0430 \u043F\u0456\u0441\u043B\u044F \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F (\u043C\u0441)",
+    cooldownMsHint: "\u0417\u0430 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F 0 (\u0442\u0438\u043F\u043E\u0432\u043E) \u043F\u0440\u043E\u043F\u0443\u0441\u043A \u043B\u0438\u0448\u0435 \u0440\u0430\u0437.",
+    summary: "\u041F\u0456\u0434\u0441\u0443\u043C\u043A\u0438 \u0439 \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u0456 \u0441\u043F\u0440\u043E\u0431\u0438",
+    thresholdRatio: "\u0427\u0430\u0441\u0442\u043A\u0430 \u043F\u043E\u043F\u0435\u0440\u0435\u0434\u043D\u044C\u043E\u0433\u043E \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0434\u043B\u044F \u043F\u0456\u0434\u0441\u0443\u043C\u043A\u0456\u0432",
+    thresholdRatioHint: "\u0411\u0456\u043B\u044C\u0448\u0435 \u0437\u0430 0 \u0439 \u043C\u0435\u043D\u0448\u0435 \u0437\u0430 1. \u0422\u0438\u043F\u043E\u0432\u043E: {value}.",
+    headroomTokens: "\u0420\u0435\u0437\u0435\u0440\u0432 \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443",
+    headroomTokensHint: "\u0412\u043F\u043B\u0438\u0432\u0430\u0454 \u043D\u0430 \u043E\u0446\u0456\u043D\u043A\u0443 \u0437\u0430\u043F\u043E\u0432\u043D\u0435\u043D\u043D\u044F \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443 \u0434\u043B\u044F \u043C\u0456\u043D\u0456\u043C\u0430\u043B\u044C\u043D\u043E\u0457 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u0457 \u043D\u0430\u043F\u0440\u0438\u043A\u0456\u043D\u0446\u0456 \u0445\u043E\u0434\u0443.",
+    retainTokens: "\u0421\u043A\u0456\u043B\u044C\u043A\u0438 \u043E\u0441\u0442\u0430\u043D\u043D\u0456\u0445 \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u0437\u0431\u0435\u0440\u0435\u0433\u0442\u0438",
+    retainTokensHint: "\u0417\u0431\u0435\u0440\u0456\u0433\u0430\u0442\u0438 \u043E\u0441\u0442\u0430\u043D\u043D\u0456 \u0445\u043E\u0434\u0438 \u0446\u0456\u043B\u043A\u043E\u043C \u0443 \u043C\u0435\u0436\u0430\u0445 \u043B\u0456\u043C\u0456\u0442\u0443 \u0442\u043E\u043A\u0435\u043D\u0456\u0432.",
+    maxOverflowRetries: "\u041F\u043E\u0432\u0442\u043E\u0440 \u043F\u0440\u0438 \u043F\u0435\u0440\u0435\u043F\u043E\u0432\u043D\u0435\u043D\u043D\u0456 \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443",
+    maxOverflowRetriesHint: "\u041F\u043E\u0432\u0442\u043E\u0440\u0438\u0442\u0438 \u0437\u0430\u043F\u0438\u0442 AGY \u043E\u0434\u0438\u043D \u0440\u0430\u0437, \u044F\u043A\u0449\u043E \u0432\u0456\u043D \u043F\u0435\u0440\u0435\u0432\u0438\u0449\u0443\u0454 \u0432\u0456\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443."
+  },
+  "pl": {
+    bridge: "Kompresja \u017C\u0105da\u0144 przez Bridge",
+    bridgeIntro: "Bridge lokalnie kompresuje \u017C\u0105dania do modelu. Dodaje zadanie przy logowaniu i ustawia adres modelu dla konta Windows. Wy\u0142\u0105czenie lub odinstalowanie przywraca poprzednie ustawienia.",
+    bridgeLoading: "Sprawdzanie Bridge\u2026",
+    bridgeRetry: "Ponowne sprawdzanie Bridge\u2026",
+    bridgeReadError: "Nie mo\u017Cna odczyta\u0107 stanu Bridge.",
+    bridgeRestart: "Zamknij ca\u0142kowicie AGY i otw\xF3rz ponownie, aby zastosowa\u0107 zmian\u0119.",
+    bridgeConflict: "Istniej\u0105cy adres modelu lub konfiguracja startowa uniemo\u017Cliwia uruchomienie Bridge.",
+    bridgeLegacy: "Najpierw przywr\xF3\u0107 poprzedni\u0105 konfiguracj\u0119 Bridge.",
+    bridgeDenied: "Windows nie zezwoli\u0142 na dodanie zadania przy logowaniu.",
+    bridgeFailed: "Nie uda\u0142o si\u0119 uruchomi\u0107 Bridge. Cofni\u0119to zmiany.",
+    bridgeChanged: "Ustawienie zmieniono w innym oknie.",
+    bridgeDraining: "Bie\u017C\u0105ce sesje nadal dzia\u0142aj\u0105. Po\u0142\u0105czenie zostanie zamkni\u0119te po wyj\u015Bciu z AGY.",
+    bridgeReverted: "Ustawienia Windows uleg\u0142y zmianie. Wy\u0142\u0105czono Bridge.",
+    bridgeRestoring: "Przywracanie Bridge\u2026",
+    on: "W\u0142.",
+    off: "Wy\u0142.",
+    language: "J\u0119zyk",
+    languageAuto: "Automatycznie (jak w AGY)",
+    languageHint: "Podgl\u0105d zmienia si\u0119 od razu. Zapisz, aby zachowa\u0107 j\u0119zyk.",
+    advanced: "Ustawienia zaawansowane",
+    allSessions: "Wszystkie sesje",
+    settingsHint: "Zapisywane s\u0105 tylko zmiany. Wyczy\u015B\u0107 lub zresetuj pole, aby u\u017Cy\u0107 warto\u015Bci domy\u015Blnej.",
+    save: "Zapisz ustawienia",
+    discard: "Odrzu\u0107 zmiany",
+    refresh: "Od\u015Bwie\u017C",
+    reset: "Resetuj",
+    inherit: "U\u017Cyj domy\u015Blnej",
+    defaultValue: "Domy\u015Blnie: {value}",
+    custom: "W\u0142asny mno\u017Cnik",
+    positive: "Dodatni mno\u017Cnik",
+    auto: "Automatycznie",
+    light: "\u0141agodnie",
+    standard: "Standardowo",
+    retryOnce: "Pon\xF3w raz (domy\u015Blnie)",
+    loading: "Wczytywanie\u2026",
+    saving: "Zapisywanie\u2026",
+    saved: "Zapisano zmiany.",
+    dirty: "Niezapisane zmiany: {count}",
+    invalid: "Nieprawid\u0142owa warto\u015B\u0107",
+    fix: "Sprawd\u017A wyr\xF3\u017Cnione pola.",
+    loadFailed: "Nie mo\u017Cna wczyta\u0107 ustawie\u0144. Od\u015Bwie\u017C i spr\xF3buj ponownie.",
+    changed: "Ustawienia zmieniono w innym miejscu. Sprawd\u017A swoje zmiany przed zapisem.",
+    saveFailed: "Nie uda\u0142o si\u0119 zapisa\u0107. Zmiany s\u0105 zachowane. Od\u015Bwie\u017C i spr\xF3buj ponownie.",
+    connecting: "\u0141\u0105czenie z AGY\u2026",
+    sessions: "Ostatnie sesje",
+    refreshList: "Od\u015Bwie\u017C list\u0119",
+    empty: "Brak ostatnich sesji.",
+    currentId: "ID bie\u017C\u0105cej sesji",
+    freeze: "Wstrzymaj kompresj\u0119",
+    resume: "Wzn\xF3w kompresj\u0119",
+    refreshStatus: "Od\u015Bwie\u017C stan",
+    preset: "Profil kompresji",
+    policyLatest: "Automatyczna",
+    policyPaper: "Wg publikacji",
+    policyExperimental: "Eksperymentalna",
+    policyMetrics: "Odst\u0119p ponownego u\u017Cycia (kroki) / Szansa ponownego odczytu",
+    active: "Bie\u017C\u0105ce tokeny",
+    peak: "Szczytowa liczba token\xF3w",
+    savedTokens: "Zaoszcz\u0119dzone tokeny",
+    estimatedSavings: "Szacowane oszcz\u0119dno\u015Bci",
+    localCut: "W\u0142\u0105cz deterministyczne skracanie lokalne",
+    localCutHint: "Skracaj starsze wyniki narz\u0119dzi lokalnie bez \u017C\u0105dania podsumowania.",
+    cache: "Trafienia w pami\u0119ci podr\u0119cznej",
+    window: "Okno kontekstu",
+    offloads: "Zarchiwizowane wyniki",
+    cuts: "Lokalne skracanie",
+    folds: "Zwijanie etap\xF3w",
+    native: "Kompresje wbudowane",
+    selectSession: "Wybierz sesj\u0119 {id}, aktualizacja {date}",
+    controls: "Sterowanie sesj\u0105",
+    choose: "Wybierz sesj\u0119, aby sprawdzi\u0107 zu\u017Cycie lub dostosowa\u0107 kompresj\u0119",
+    collapse: "Zwi\u0144 panel",
+    expand: "Rozwi\u0144 panel",
+    frozen: "Wstrzymano",
+    notFrozen: "Bez wstrzymania",
+    mode: "Tryb",
+    modeFusion: "Po\u0142\u0105czenie trzech warstw",
+    modePenro: "Czysty Penro Loop",
+    modeClassic: "Klasyczny",
+    waiting: "Oczekiwanie na \u017C\u0105dania do modelu\u2026",
+    traffic: "Wszystkie sesje od uruchomienia \xB7 Odebrane: {received} \xB7 Udane: {successful} \xB7 Skr\xF3cone: {shortened}",
+    listFailed: "Nie mo\u017Cna wczyta\u0107 listy. Od\u015Bwie\u017C i spr\xF3buj ponownie.",
+    notRecent: "Sesji nie ma ju\u017C na li\u015Bcie, ale nadal mo\u017Cesz sprawdzi\u0107 jej stan.",
+    statusFailed: "Nie mo\u017Cna pobra\u0107 stanu. Od\u015Bwie\u017C i spr\xF3buj ponownie.",
+    refreshing: "Od\u015Bwie\u017Canie stanu\u2026",
+    actionFailed: "Nie uda\u0142o si\u0119 potwierdzi\u0107 zmiany. Ponowne sprawdzanie stanu.",
+    presetChanged: "Wybrano profil {preset}.",
+    paused: "Wstrzymano kompresj\u0119 tej sesji.",
+    resumed: "Wznowiono kompresj\u0119 tej sesji.",
+    unavailable: "Sterowanie sesjami jest niedost\u0119pne w tym widoku.",
+    reopen: "Otw\xF3rz ponownie Live Compact w AGY.",
+    archive: "Wyniki przychodz\u0105ce i zwijanie etap\xF3w",
+    ingressOffload: "Archiwizuj du\u017Ce wyniki narz\u0119dzi",
+    ingressOffloadHint: "Archiwizuj du\u017Ce wyniki zaraz po odebraniu.",
+    ingressMinTokens: "Pr\xF3g archiwizacji w tokenach",
+    ingressMinTokensHint: "Przy 0 (domy\u015Blnie) Penro dobiera pr\xF3g dynamicznie.",
+    stageFold: "Zwijanie etap\xF3w",
+    stageFoldHint: "Osobno steruje zwijaniem etap\xF3w Penro.",
+    penroPreset: "Profil Penro",
+    penroPresetHint: "Profil sesji ma pierwsze\u0144stwo.",
+    activeWorkHysteresis: "Mno\u017Cnik aktywacji podczas pracy",
+    activeWorkHysteresisHint: "Warto\u015B\u0107 dodatnia. Domy\u015Blnie 2, w paper-v1 zawsze 2.",
+    foldConservatism: "Ostro\u017Cno\u015B\u0107 zwijania",
+    foldConservatismHint: "Wybierz poziom lub wprowad\u017A dodatni mno\u017Cnik.",
+    limits: "Limity skracania historii i przerwa",
+    chunkMin: "Minimum token\xF3w na skr\xF3cenie",
+    chunkMax: "Maksimum token\xF3w na skr\xF3cenie",
+    atLeast: "Minimum: {min}. Domy\u015Blnie: {value}.",
+    turnEndMinGain: "Minimalna oszcz\u0119dno\u015B\u0107 netto na koniec tury",
+    turnEndMinGainHint: "0 (domy\u015Blnie) wy\u0142\u0105cza limit.",
+    keepRoundTokens: "Pr\xF3g zatrzymania na koniec tury",
+    bigGate: "Bezwzgl\u0119dny pr\xF3g zatrzymania ci\u0119\u0107",
+    cooldownMs: "Przerwa po kompresji (ms)",
+    cooldownMsHint: "Przy 0 (domy\u015Blnie) pomija tylko raz.",
+    summary: "Podsumowania i ponowienia",
+    thresholdRatio: "Wsp\xF3\u0142czynnik kompresji przed podsumowaniem",
+    thresholdRatioHint: "Powy\u017Cej 0 i poni\u017Cej 1. Domy\u015Blnie: {value}.",
+    headroomTokens: "Rezerwa token\xF3w kontekstu",
+    headroomTokensHint: "Wp\u0142ywa na ocen\u0119 obci\u0105\u017Cenia kontekstu dla minimalnej oszcz\u0119dno\u015Bci na koniec tury.",
+    retainTokens: "Ostatnie tokeny do zachowania",
+    retainTokensHint: "Zachowaj pe\u0142ne ostatnie tury w limicie token\xF3w.",
+    maxOverflowRetries: "Pon\xF3w po przekroczeniu kontekstu",
+    maxOverflowRetriesHint: "Pon\xF3w \u017C\u0105danie AGY raz, gdy przekroczy okno kontekstu."
+  },
+  "nl": {
+    bridge: "Verzoeken comprimeren met Bridge",
+    bridgeIntro: "Bridge comprimeert modelverzoeken lokaal. Het voegt een aanmeldtaak toe en stelt het modeladres in voor je Windows-account. Bij uitschakelen of verwijderen worden de vorige instellingen hersteld.",
+    bridgeLoading: "Bridge controleren\u2026",
+    bridgeRetry: "Bridge opnieuw controleren\u2026",
+    bridgeReadError: "Kan de status van Bridge niet lezen.",
+    bridgeRestart: "Sluit AGY volledig af en open het opnieuw om de wijziging toe te passen.",
+    bridgeConflict: "Een bestaand modeladres of een opstartinstelling blokkeert het starten van Bridge.",
+    bridgeLegacy: "Herstel eerst de eerdere configuratie van Bridge.",
+    bridgeDenied: "Windows heeft de aanmeldtaak geweigerd.",
+    bridgeFailed: "Bridge kon niet starten. De wijzigingen zijn teruggedraaid.",
+    bridgeChanged: "Deze instelling is in een ander venster gewijzigd.",
+    bridgeDraining: "Huidige sessies blijven werken. De verbinding sluit zodra je AGY afsluit.",
+    bridgeReverted: "De Windows-instellingen zijn gewijzigd. Bridge is uitgeschakeld.",
+    bridgeRestoring: "Bridge herstellen\u2026",
+    on: "Aan",
+    off: "Uit",
+    language: "Taal",
+    languageAuto: "Automatisch (volg AGY)",
+    languageHint: "Je ziet de wijziging meteen. Sla op om de taal te behouden.",
+    advanced: "Geavanceerde instellingen",
+    allSessions: "Alle sessies",
+    settingsHint: "Alleen wijzigingen worden opgeslagen. Wis of herstel een veld voor de standaardwaarde.",
+    save: "Opslaan",
+    discard: "Wijzigingen negeren",
+    refresh: "Vernieuwen",
+    reset: "Herstellen",
+    inherit: "Standaard gebruiken",
+    defaultValue: "Standaard: {value}",
+    custom: "Eigen factor",
+    positive: "Positieve factor",
+    auto: "Automatisch",
+    light: "Licht",
+    standard: "Standaard",
+    retryOnce: "E\xE9n keer opnieuw proberen (standaard)",
+    loading: "Laden\u2026",
+    saving: "Opslaan\u2026",
+    saved: "Wijzigingen opgeslagen.",
+    dirty: "Niet-opgeslagen wijzigingen: {count}",
+    invalid: "Ongeldige waarde",
+    fix: "Controleer de gemarkeerde velden.",
+    loadFailed: "Kan de instellingen niet laden. Vernieuw en probeer het opnieuw.",
+    changed: "De instellingen zijn elders gewijzigd. Controleer je wijzigingen voordat je ze opslaat.",
+    saveFailed: "Opslaan mislukt. Je wijzigingen zijn behouden. Vernieuw en probeer het opnieuw.",
+    connecting: "Verbinden met AGY\u2026",
+    sessions: "Recente sessies",
+    refreshList: "Lijst vernieuwen",
+    empty: "Geen recente sessies.",
+    currentId: "Huidige sessie-ID",
+    freeze: "Compressie pauzeren",
+    resume: "Compressie hervatten",
+    refreshStatus: "Status vernieuwen",
+    preset: "Compressieprofiel",
+    policyLatest: "Automatisch",
+    policyPaper: "Onderzoeksbasis",
+    policyExperimental: "Experimenteel",
+    policyMetrics: "Hergebruikinterval (stappen) / Geschatte herleeskans",
+    active: "Huidige tokens",
+    peak: "Piekverbruik in tokens",
+    savedTokens: "Bespaarde tokens",
+    estimatedSavings: "Geschatte besparing",
+    localCut: "Deterministisch lokaal inkorten inschakelen",
+    localCutHint: "Kort oudere toolresultaten lokaal in zonder een samenvatting aan te vragen.",
+    cache: "Cachetreffers",
+    window: "Contextvenster",
+    offloads: "Gearchiveerde resultaten",
+    cuts: "Lokale inkortingen",
+    folds: "Fasen samenvatten",
+    native: "Ingebouwde compressies",
+    selectSession: "Sessie {id} selecteren, bijgewerkt op {date}",
+    controls: "Sessiebediening",
+    choose: "Selecteer een sessie om het verbruik te zien of de compressie aan te passen",
+    collapse: "Paneel inklappen",
+    expand: "Paneel uitklappen",
+    frozen: "Gepauzeerd",
+    notFrozen: "Niet gepauzeerd",
+    mode: "Modus",
+    modeFusion: "Fusie van drie lagen",
+    modePenro: "Zuivere Penro Loop",
+    modeClassic: "Klassiek",
+    waiting: "Wachten op modelverzoeken\u2026",
+    traffic: "Alle sessies sinds het starten \xB7 Ontvangen: {received} \xB7 Geslaagd: {successful} \xB7 Ingekort: {shortened}",
+    listFailed: "Kan de lijst niet laden. Vernieuw en probeer het opnieuw.",
+    notRecent: "Deze sessie staat niet meer in de lijst. Je kunt de status nog wel bekijken.",
+    statusFailed: "Kan de status niet laden. Vernieuw en probeer het opnieuw.",
+    refreshing: "Status vernieuwen\u2026",
+    actionFailed: "Wijziging niet bevestigd. De status wordt opnieuw gecontroleerd.",
+    presetChanged: "Profiel gewijzigd in {preset}.",
+    paused: "Compressie voor deze sessie gepauzeerd.",
+    resumed: "Compressie voor deze sessie hervat.",
+    unavailable: "Sessiebediening is niet beschikbaar in deze weergave.",
+    reopen: "Open Live Compact opnieuw in AGY.",
+    archive: "Inkomende resultaten en fasen samenvatten",
+    ingressOffload: "Grote toolresultaten archiveren",
+    ingressOffloadHint: "Archiveer grote resultaten zodra ze binnenkomen.",
+    ingressMinTokens: "Minimumaantal tokens voor archivering",
+    ingressMinTokensHint: "Bij 0 (standaard) bepaalt Penro de drempel dynamisch.",
+    stageFold: "Fasen samenvatten",
+    stageFoldHint: "Stelt het samenvatten van fasen door Penro afzonderlijk in.",
+    penroPreset: "Penro-profiel",
+    penroPresetHint: "Het sessieprofiel heeft voorrang.",
+    activeWorkHysteresis: "Triggerfactor tijdens actief werk",
+    activeWorkHysteresisHint: "Moet positief zijn. Standaard 2, bij paper-v1 altijd 2.",
+    foldConservatism: "Voorzichtigheid bij samenvatten",
+    foldConservatismHint: "Kies een niveau of voer een positieve factor in.",
+    limits: "Limieten en wachttijd voor inkorten",
+    chunkMin: "Minimaal aantal tokens per inkorting",
+    chunkMax: "Maximaal aantal tokens per inkorting",
+    atLeast: "Minimum: {min}. Standaard: {value}.",
+    turnEndMinGain: "Minimale nettobesparing aan het einde van de beurt",
+    turnEndMinGainHint: "0 (standaard) schakelt de limiet uit.",
+    keepRoundTokens: "Stopdrempel aan het einde van de beurt",
+    bigGate: "Harde stopgrens voor inkorten",
+    cooldownMs: "Wachttijd na compressie (ms)",
+    cooldownMsHint: "Bij 0 (standaard) wordt \xE9\xE9n keer overgeslagen.",
+    summary: "Samenvattingen en nieuwe pogingen",
+    thresholdRatio: "Voorcompressieverhouding voor samenvattingen",
+    thresholdRatioHint: "Groter dan 0 en kleiner dan 1. Standaard: {value}.",
+    headroomTokens: "Gereserveerde contexttokens",
+    headroomTokensHint: "Be\xEFnvloedt de controle van de contextbelasting voor de minimale besparing aan het einde van de beurt.",
+    retainTokens: "Recente tokens om te behouden",
+    retainTokensHint: "Bewaar volledige recente beurten binnen de tokenlimiet.",
+    maxOverflowRetries: "Opnieuw proberen bij contextoverschrijding",
+    maxOverflowRetriesHint: "Probeer het AGY-verzoek \xE9\xE9n keer opnieuw als het groter is dan het contextvenster."
+  }
+};
+
+// src/i18n/locales/group4.ts
+var LOCALES_GROUP_4 = {
+  "id": {
+    bridge: "Kompresi permintaan dengan Bridge",
+    bridgeIntro: "Bridge mengompresi permintaan model secara lokal. Bridge menambahkan tugas saat masuk dan mengatur alamat model untuk akun Windows Anda. Menonaktifkan atau menghapus instalasi akan memulihkan pengaturan sebelumnya.",
+    bridgeLoading: "Memeriksa Bridge\u2026",
+    bridgeRetry: "Memeriksa ulang Bridge\u2026",
+    bridgeReadError: "Status Bridge tidak dapat dibaca.",
+    bridgeRestart: "Keluar sepenuhnya dari AGY lalu buka kembali untuk menerapkan perubahan.",
+    bridgeConflict: "Alamat model atau konfigurasi awal yang sudah ada menghalangi Bridge.",
+    bridgeLegacy: "Pulihkan konfigurasi Bridge lama terlebih dahulu.",
+    bridgeDenied: "Windows tidak mengizinkan tugas saat masuk.",
+    bridgeFailed: "Bridge gagal dimulai. Perubahan dibatalkan.",
+    bridgeChanged: "Pengaturan ini diubah di jendela lain.",
+    bridgeDraining: "Sesi saat ini tetap tersedia. Koneksi ditutup saat Anda keluar dari AGY.",
+    bridgeReverted: "Pengaturan Windows berubah. Bridge dinonaktifkan.",
+    bridgeRestoring: "Memulihkan Bridge\u2026",
+    on: "Aktif",
+    off: "Nonaktif",
+    language: "Bahasa",
+    languageAuto: "Otomatis (ikuti AGY)",
+    languageHint: "Pratinjau langsung berubah. Simpan untuk mempertahankan bahasa ini.",
+    advanced: "Pengaturan lanjutan",
+    allSessions: "Semua sesi",
+    settingsHint: "Hanya perubahan yang disimpan. Kosongkan atau setel ulang kolom untuk memakai nilai bawaan.",
+    save: "Simpan pengaturan",
+    discard: "Buang perubahan",
+    refresh: "Muat ulang",
+    reset: "Setel ulang",
+    inherit: "Gunakan bawaan",
+    defaultValue: "Bawaan: {value}",
+    custom: "Pengali khusus",
+    positive: "Pengali positif",
+    auto: "Otomatis",
+    light: "Ringan",
+    standard: "Standar",
+    retryOnce: "Coba lagi sekali (bawaan)",
+    loading: "Memuat\u2026",
+    saving: "Menyimpan\u2026",
+    saved: "Perubahan disimpan.",
+    dirty: "Perubahan belum disimpan: {count}",
+    invalid: "Nilai tidak valid",
+    fix: "Periksa kolom yang ditandai.",
+    loadFailed: "Gagal memuat pengaturan. Muat ulang untuk mencoba lagi.",
+    changed: "Pengaturan diubah di tempat lain. Periksa perubahan Anda sebelum menyimpan.",
+    saveFailed: "Gagal menyimpan. Perubahan Anda tetap ada. Muat ulang dan coba lagi.",
+    connecting: "Menghubungkan ke AGY\u2026",
+    sessions: "Sesi terbaru",
+    refreshList: "Muat ulang daftar",
+    empty: "Belum ada sesi terbaru.",
+    currentId: "ID sesi saat ini",
+    freeze: "Jeda kompresi",
+    resume: "Lanjutkan kompresi",
+    refreshStatus: "Muat ulang status",
+    preset: "Preset kompresi",
+    policyLatest: "Otomatis",
+    policyPaper: "Acuan makalah",
+    policyExperimental: "Eksperimental",
+    policyMetrics: "Jarak penggunaan ulang (langkah) / Peluang baca ulang",
+    active: "Token saat ini",
+    peak: "Puncak token",
+    savedTokens: "Token dihemat",
+    estimatedSavings: "Perkiraan penghematan",
+    localCut: "Aktifkan pemangkasan lokal deterministik",
+    localCutHint: "Pangkas hasil alat lama secara lokal tanpa meminta ringkasan.",
+    cache: "Rasio hit cache",
+    window: "Jendela konteks",
+    offloads: "Hasil masuk diarsipkan",
+    cuts: "Pemangkasan lokal",
+    folds: "Pelipatan tahap",
+    native: "Kompresi bawaan",
+    selectSession: "Pilih sesi {id}, diperbarui {date}",
+    controls: "Kontrol sesi",
+    choose: "Pilih sesi untuk melihat penggunaan atau mengatur kompresi",
+    collapse: "Ciutkan panel",
+    expand: "Luaskan panel",
+    frozen: "Dijeda",
+    notFrozen: "Tidak dijeda",
+    mode: "Mode",
+    modeFusion: "Gabungan tiga lapisan",
+    modePenro: "Penro Loop murni",
+    modeClassic: "Klasik",
+    waiting: "Menunggu permintaan model\u2026",
+    traffic: "Semua sesi sejak mulai \xB7 Diterima: {received} \xB7 Berhasil: {successful} \xB7 Dipersingkat: {shortened}",
+    listFailed: "Gagal memuat daftar sesi. Muat ulang untuk mencoba lagi.",
+    notRecent: "Sesi ini tidak lagi tercantum. Statusnya masih dapat dilihat.",
+    statusFailed: "Gagal memuat status sesi. Muat ulang untuk mencoba lagi.",
+    refreshing: "Memperbarui status\u2026",
+    actionFailed: "Perubahan belum terkonfirmasi. Memeriksa ulang status.",
+    presetChanged: "Preset diubah ke {preset}.",
+    paused: "Kompresi dijeda untuk sesi ini.",
+    resumed: "Kompresi dilanjutkan untuk sesi ini.",
+    unavailable: "Kontrol sesi tidak tersedia di tampilan ini.",
+    reopen: "Buka kembali Live Compact di AGY.",
+    archive: "Hasil masuk dan pelipatan tahap",
+    ingressOffload: "Arsipkan hasil alat berukuran besar",
+    ingressOffloadHint: "Arsipkan hasil besar segera setelah diterima.",
+    ingressMinTokens: "Token minimum untuk diarsipkan",
+    ingressMinTokensHint: "Pada 0 (bawaan), Penro menentukan ambang secara dinamis.",
+    stageFold: "Pelipatan tahap",
+    stageFoldHint: "Mengatur pelipatan tahap Penro secara terpisah.",
+    penroPreset: "Preset Penro",
+    penroPresetHint: "Preset sesi diutamakan.",
+    activeWorkHysteresis: "Pengali pemicu saat bekerja",
+    activeWorkHysteresisHint: "Harus positif. Bawaan 2, selalu 2 untuk paper-v1.",
+    foldConservatism: "Tingkat kehati-hatian pelipatan",
+    foldConservatismHint: "Pilih tingkat atau masukkan pengali positif.",
+    limits: "Batas pemangkasan dan waktu tunggu",
+    chunkMin: "Token minimum per pemangkasan",
+    chunkMax: "Token maksimum per pemangkasan",
+    atLeast: "Minimum: {min}. Bawaan: {value}.",
+    turnEndMinGain: "Penghematan bersih minimum di akhir giliran",
+    turnEndMinGainHint: "0 (bawaan) menonaktifkan batas ini.",
+    keepRoundTokens: "Ambang berhenti di akhir giliran",
+    bigGate: "Batas mutlak pemangkasan",
+    cooldownMs: "Waktu tunggu setelah kompresi (ms)",
+    cooldownMsHint: "Pada 0 (bawaan), lewati sekali saja.",
+    summary: "Ringkasan dan percobaan ulang",
+    thresholdRatio: "Rasio kompresi sebelum peringkasan",
+    thresholdRatioHint: "Lebih dari 0 dan kurang dari 1. Bawaan: {value}.",
+    headroomTokens: "Cadangan token konteks",
+    headroomTokensHint: "Memengaruhi pemeriksaan tekanan konteks untuk penghematan minimum di akhir giliran.",
+    retainTokens: "Token terbaru yang dipertahankan",
+    retainTokensHint: "Pertahankan giliran terbaru secara utuh sesuai batas token.",
+    maxOverflowRetries: "Coba lagi saat konteks meluap",
+    maxOverflowRetriesHint: "Ulangi permintaan AGY sekali jika melampaui jendela konteks."
+  },
+  "ms": {
+    bridge: "Pemampatan permintaan Bridge",
+    bridgeIntro: "Bridge memampatkan permintaan model secara setempat. Ia menambah tugas semasa log masuk dan menetapkan alamat model untuk akaun Windows anda. Tetapan lama dipulihkan apabila anda menyahaktifkan atau menyahpasangnya.",
+    bridgeLoading: "Menyemak Bridge\u2026",
+    bridgeRetry: "Menyemak semula Bridge\u2026",
+    bridgeReadError: "Status Bridge tidak dapat dibaca.",
+    bridgeRestart: "Keluar sepenuhnya daripada AGY dan buka semula untuk menggunakan perubahan.",
+    bridgeConflict: "Alamat model atau tetapan permulaan sedia ada menghalang Bridge daripada bermula.",
+    bridgeLegacy: "Pulihkan konfigurasi Bridge yang lama dahulu.",
+    bridgeDenied: "Windows tidak membenarkan tugas log masuk.",
+    bridgeFailed: "Bridge gagal dimulakan. Perubahan telah dibatalkan.",
+    bridgeChanged: "Tetapan ini diubah dalam tetingkap lain.",
+    bridgeDraining: "Sesi semasa masih boleh digunakan. Sambungan ditutup apabila anda keluar daripada AGY.",
+    bridgeReverted: "Tetapan Windows berubah. Bridge dinyahaktifkan.",
+    bridgeRestoring: "Memulihkan Bridge\u2026",
+    on: "Aktif",
+    off: "Tidak aktif",
+    language: "Bahasa",
+    languageAuto: "Automatik (ikut AGY)",
+    languageHint: "Pratonton berubah serta-merta. Simpan untuk mengekalkan bahasa ini.",
+    advanced: "Tetapan lanjutan",
+    allSessions: "Semua sesi",
+    settingsHint: "Hanya perubahan disimpan. Kosongkan atau tetapkan semula medan untuk menggunakan nilai lalai.",
+    save: "Simpan tetapan",
+    discard: "Buang perubahan",
+    refresh: "Muat semula",
+    reset: "Tetap semula",
+    inherit: "Guna lalai",
+    defaultValue: "Lalai: {value}",
+    custom: "Pengganda tersuai",
+    positive: "Pengganda positif",
+    auto: "Automatik",
+    light: "Ringan",
+    standard: "Piawai",
+    retryOnce: "Cuba semula sekali (lalai)",
+    loading: "Memuatkan\u2026",
+    saving: "Menyimpan\u2026",
+    saved: "Perubahan disimpan.",
+    dirty: "Perubahan belum disimpan: {count}",
+    invalid: "Nilai tidak sah",
+    fix: "Semak medan yang diserlahkan.",
+    loadFailed: "Tetapan gagal dimuatkan. Muat semula untuk mencuba lagi.",
+    changed: "Tetapan diubah di tempat lain. Semak suntingan anda sebelum menyimpan.",
+    saveFailed: "Gagal menyimpan. Suntingan anda masih ada. Muat semula dan cuba lagi.",
+    connecting: "Menyambung ke AGY\u2026",
+    sessions: "Sesi terkini",
+    refreshList: "Muat semula senarai",
+    empty: "Tiada sesi terkini.",
+    currentId: "ID sesi semasa",
+    freeze: "Jeda pemampatan",
+    resume: "Sambung pemampatan",
+    refreshStatus: "Muat semula status",
+    preset: "Pratetap pemampatan",
+    policyLatest: "Automatik",
+    policyPaper: "Asas makalah",
+    policyExperimental: "Eksperimen",
+    policyMetrics: "Selang penggunaan semula (langkah) / Kebarangkalian baca semula",
+    active: "Token semasa",
+    peak: "Token puncak",
+    savedTokens: "Token dijimatkan",
+    estimatedSavings: "Anggaran penjimatan",
+    localCut: "Dayakan pemotongan setempat deterministik",
+    localCutHint: "Pendekkan hasil alat terdahulu secara setempat tanpa meminta ringkasan.",
+    cache: "Kadar padanan cache",
+    window: "Tetingkap konteks",
+    offloads: "Hasil masuk diarkibkan",
+    cuts: "Pemotongan setempat",
+    folds: "Pelipatan peringkat",
+    native: "Pemampatan terbina dalam",
+    selectSession: "Pilih sesi {id}, dikemas kini {date}",
+    controls: "Kawalan sesi",
+    choose: "Pilih sesi untuk melihat penggunaan atau melaraskan pemampatan",
+    collapse: "Runtuhkan panel",
+    expand: "Kembangkan panel",
+    frozen: "Dijeda",
+    notFrozen: "Tidak dijeda",
+    mode: "Mod",
+    modeFusion: "Gabungan tiga lapisan",
+    modePenro: "Penro Loop tulen",
+    modeClassic: "Klasik",
+    waiting: "Menunggu permintaan model\u2026",
+    traffic: "Semua sesi sejak mula \xB7 Diterima: {received} \xB7 Berjaya: {successful} \xB7 Dipendekkan: {shortened}",
+    listFailed: "Senarai sesi gagal dimuatkan. Muat semula untuk mencuba lagi.",
+    notRecent: "Sesi ini tiada lagi dalam senarai. Anda masih boleh melihat statusnya.",
+    statusFailed: "Status sesi gagal dimuatkan. Muat semula untuk mencuba lagi.",
+    refreshing: "Mengemas kini status\u2026",
+    actionFailed: "Perubahan tidak dapat disahkan. Menyemak semula status.",
+    presetChanged: "Pratetap ditukar kepada {preset}.",
+    paused: "Pemampatan dijeda untuk sesi ini.",
+    resumed: "Pemampatan disambung untuk sesi ini.",
+    unavailable: "Kawalan sesi tidak tersedia dalam paparan ini.",
+    reopen: "Buka semula Live Compact dalam AGY.",
+    archive: "Hasil masuk dan pelipatan peringkat",
+    ingressOffload: "Arkibkan hasil alat yang besar",
+    ingressOffloadHint: "Arkibkan hasil besar sebaik sahaja diterima.",
+    ingressMinTokens: "Token minimum untuk pengarkiban",
+    ingressMinTokensHint: "Pada 0 (lalai), Penro menentukan ambang secara dinamik.",
+    stageFold: "Pelipatan peringkat",
+    stageFoldHint: "Mengawal pelipatan peringkat Penro secara berasingan.",
+    penroPreset: "Pratetap Penro",
+    penroPresetHint: "Pratetap sesi diutamakan.",
+    activeWorkHysteresis: "Pengganda pencetus semasa kerja aktif",
+    activeWorkHysteresisHint: "Mesti positif. Lalai 2, ditetapkan pada 2 untuk paper-v1.",
+    foldConservatism: "Tahap berhati-hati semasa melipat",
+    foldConservatismHint: "Pilih tahap atau masukkan pengganda positif.",
+    limits: "Had pemotongan sejarah dan masa menunggu",
+    chunkMin: "Token minimum setiap potongan",
+    chunkMax: "Token maksimum setiap potongan",
+    atLeast: "Minimum: {min}. Lalai: {value}.",
+    turnEndMinGain: "Penjimatan bersih minimum pada akhir giliran",
+    turnEndMinGainHint: "0 (lalai) menyahaktifkan had ini.",
+    keepRoundTokens: "Ambang berhenti pada akhir giliran",
+    bigGate: "Had mutlak pemotongan",
+    cooldownMs: "Masa menunggu selepas pemampatan (ms)",
+    cooldownMsHint: "Pada 0 (lalai), langkau sekali sahaja.",
+    summary: "Ringkasan dan percubaan semula",
+    thresholdRatio: "Nisbah prapemampatan ringkasan",
+    thresholdRatioHint: "Lebih daripada 0 dan kurang daripada 1. Lalai: {value}.",
+    headroomTokens: "Token konteks simpanan",
+    headroomTokensHint: "Mempengaruhi semakan tekanan konteks bagi penjimatan minimum pada akhir giliran.",
+    retainTokens: "Token terkini untuk dikekalkan",
+    retainTokensHint: "Kekalkan giliran terkini secara lengkap dalam had token.",
+    maxOverflowRetries: "Cuba semula jika konteks melimpah",
+    maxOverflowRetriesHint: "Ulang permintaan AGY sekali jika melebihi tetingkap konteks."
+  },
+  "th": {
+    bridge: "\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E04\u0E33\u0E02\u0E2D\u0E14\u0E49\u0E27\u0E22 Bridge",
+    bridgeIntro: "Bridge \u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E04\u0E33\u0E02\u0E2D\u0E17\u0E35\u0E48\u0E2A\u0E48\u0E07\u0E44\u0E1B\u0E22\u0E31\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 \u0E42\u0E14\u0E22\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E07\u0E32\u0E19\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A\u0E41\u0E25\u0E30\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48\u0E42\u0E21\u0E40\u0E14\u0E25\u0E43\u0E2B\u0E49\u0E1A\u0E31\u0E0D\u0E0A\u0E35 Windows \u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13 \u0E40\u0E21\u0E37\u0E48\u0E2D\u0E1B\u0E34\u0E14\u0E2B\u0E23\u0E37\u0E2D\u0E16\u0E2D\u0E19\u0E01\u0E32\u0E23\u0E15\u0E34\u0E14\u0E15\u0E31\u0E49\u0E07 \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E04\u0E37\u0E19\u0E04\u0E48\u0E32\u0E40\u0E14\u0E34\u0E21",
+    bridgeLoading: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A Bridge\u2026",
+    bridgeRetry: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A Bridge \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07\u2026",
+    bridgeReadError: "\u0E2D\u0E48\u0E32\u0E19\u0E2A\u0E16\u0E32\u0E19\u0E30 Bridge \u0E44\u0E21\u0E48\u0E44\u0E14\u0E49",
+    bridgeRestart: "\u0E2D\u0E2D\u0E01\u0E08\u0E32\u0E01 AGY \u0E43\u0E2B\u0E49\u0E2B\u0E21\u0E14\u0E41\u0E25\u0E49\u0E27\u0E40\u0E1B\u0E34\u0E14\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07",
+    bridgeConflict: "\u0E17\u0E35\u0E48\u0E2D\u0E22\u0E39\u0E48\u0E42\u0E21\u0E40\u0E14\u0E25\u0E2B\u0E23\u0E37\u0E2D\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19\u0E17\u0E35\u0E48\u0E21\u0E35\u0E2D\u0E22\u0E39\u0E48\u0E17\u0E33\u0E43\u0E2B\u0E49\u0E40\u0E23\u0E34\u0E48\u0E21 Bridge \u0E44\u0E21\u0E48\u0E44\u0E14\u0E49",
+    bridgeLegacy: "\u0E42\u0E1B\u0E23\u0E14\u0E04\u0E37\u0E19\u0E04\u0E48\u0E32\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Bridge \u0E23\u0E38\u0E48\u0E19\u0E40\u0E01\u0E48\u0E32\u0E01\u0E48\u0E2D\u0E19",
+    bridgeDenied: "Windows \u0E44\u0E21\u0E48\u0E2D\u0E19\u0E38\u0E0D\u0E32\u0E15\u0E43\u0E2B\u0E49\u0E40\u0E1E\u0E34\u0E48\u0E21\u0E07\u0E32\u0E19\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E02\u0E49\u0E32\u0E2A\u0E39\u0E48\u0E23\u0E30\u0E1A\u0E1A",
+    bridgeFailed: "\u0E40\u0E23\u0E34\u0E48\u0E21 Bridge \u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u0E22\u0E49\u0E2D\u0E19\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07\u0E41\u0E25\u0E49\u0E27",
+    bridgeChanged: "\u0E21\u0E35\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E04\u0E48\u0E32\u0E19\u0E35\u0E49\u0E43\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E2D\u0E37\u0E48\u0E19",
+    bridgeDraining: "\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19\u0E22\u0E31\u0E07\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49 \u0E01\u0E32\u0E23\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E08\u0E30\u0E2A\u0E34\u0E49\u0E19\u0E2A\u0E38\u0E14\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E2D\u0E2D\u0E01\u0E08\u0E32\u0E01 AGY",
+    bridgeReverted: "\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32 Windows \u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E44\u0E1B \u0E08\u0E36\u0E07\u0E1B\u0E34\u0E14 Bridge \u0E41\u0E25\u0E49\u0E27",
+    bridgeRestoring: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E01\u0E39\u0E49\u0E04\u0E37\u0E19 Bridge\u2026",
+    on: "\u0E40\u0E1B\u0E34\u0E14",
+    off: "\u0E1B\u0E34\u0E14",
+    language: "\u0E20\u0E32\u0E29\u0E32",
+    languageAuto: "\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E15\u0E32\u0E21 AGY)",
+    languageHint: "\u0E14\u0E39\u0E15\u0E31\u0E27\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35 \u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E20\u0E32\u0E29\u0E32\u0E19\u0E35\u0E49\u0E15\u0E48\u0E2D\u0E44\u0E1B",
+    advanced: "\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E02\u0E31\u0E49\u0E19\u0E2A\u0E39\u0E07",
+    allSessions: "\u0E17\u0E38\u0E01\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19",
+    settingsHint: "\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E04\u0E48\u0E32\u0E17\u0E35\u0E48\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19 \u0E40\u0E27\u0E49\u0E19\u0E27\u0E48\u0E32\u0E07\u0E2B\u0E23\u0E37\u0E2D\u0E23\u0E35\u0E40\u0E0B\u0E47\u0E15\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19",
+    save: "\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32",
+    discard: "\u0E25\u0E30\u0E17\u0E34\u0E49\u0E07\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07",
+    refresh: "\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A",
+    reset: "\u0E23\u0E35\u0E40\u0E0B\u0E47\u0E15",
+    inherit: "\u0E43\u0E0A\u0E49\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19",
+    defaultValue: "\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19: {value}",
+    custom: "\u0E15\u0E31\u0E27\u0E04\u0E39\u0E13\u0E17\u0E35\u0E48\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E40\u0E2D\u0E07",
+    positive: "\u0E15\u0E31\u0E27\u0E04\u0E39\u0E13\u0E17\u0E35\u0E48\u0E40\u0E1B\u0E47\u0E19\u0E1A\u0E27\u0E01",
+    auto: "\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34",
+    light: "\u0E40\u0E25\u0E47\u0E01\u0E19\u0E49\u0E2D\u0E22",
+    standard: "\u0E21\u0E32\u0E15\u0E23\u0E10\u0E32\u0E19",
+    retryOnce: "\u0E25\u0E2D\u0E07\u0E2D\u0E35\u0E01\u0E2B\u0E19\u0E36\u0E48\u0E07\u0E04\u0E23\u0E31\u0E49\u0E07 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19)",
+    loading: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E42\u0E2B\u0E25\u0E14\u2026",
+    saving: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u2026",
+    saved: "\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07\u0E41\u0E25\u0E49\u0E27",
+    dirty: "\u0E22\u0E31\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01 {count} \u0E23\u0E32\u0E22\u0E01\u0E32\u0E23",
+    invalid: "\u0E04\u0E48\u0E32\u0E44\u0E21\u0E48\u0E16\u0E39\u0E01\u0E15\u0E49\u0E2D\u0E07",
+    fix: "\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E0A\u0E48\u0E2D\u0E07\u0E17\u0E35\u0E48\u0E44\u0E2E\u0E44\u0E25\u0E15\u0E4C",
+    loadFailed: "\u0E42\u0E2B\u0E25\u0E14\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 \u0E42\u0E1B\u0E23\u0E14\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    changed: "\u0E21\u0E35\u0E01\u0E32\u0E23\u0E41\u0E01\u0E49\u0E44\u0E02\u0E01\u0E32\u0E23\u0E15\u0E31\u0E49\u0E07\u0E04\u0E48\u0E32\u0E08\u0E32\u0E01\u0E17\u0E35\u0E48\u0E2D\u0E37\u0E48\u0E19 \u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E01\u0E32\u0E23\u0E41\u0E01\u0E49\u0E44\u0E02\u0E02\u0E2D\u0E07\u0E04\u0E38\u0E13\u0E01\u0E48\u0E2D\u0E19\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01",
+    saveFailed: "\u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E44\u0E21\u0E48\u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 \u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E17\u0E35\u0E48\u0E41\u0E01\u0E49\u0E44\u0E02\u0E22\u0E31\u0E07\u0E2D\u0E22\u0E39\u0E48 \u0E42\u0E1B\u0E23\u0E14\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    connecting: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E40\u0E0A\u0E37\u0E48\u0E2D\u0E21\u0E15\u0E48\u0E2D\u0E01\u0E31\u0E1A AGY\u2026",
+    sessions: "\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14",
+    refreshList: "\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23",
+    empty: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14",
+    currentId: "ID \u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19",
+    freeze: "\u0E2B\u0E22\u0E38\u0E14\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27",
+    resume: "\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E15\u0E48\u0E2D",
+    refreshStatus: "\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E2A\u0E16\u0E32\u0E19\u0E30",
+    preset: "\u0E0A\u0E38\u0E14\u0E04\u0E48\u0E32\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14",
+    policyLatest: "\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34",
+    policyPaper: "\u0E15\u0E32\u0E21\u0E07\u0E32\u0E19\u0E27\u0E34\u0E08\u0E31\u0E22",
+    policyExperimental: "\u0E17\u0E14\u0E25\u0E2D\u0E07",
+    policyMetrics: "\u0E0A\u0E48\u0E27\u0E07\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49\u0E0B\u0E49\u0E33 (\u0E02\u0E31\u0E49\u0E19) / \u0E42\u0E2D\u0E01\u0E32\u0E2A\u0E2D\u0E48\u0E32\u0E19\u0E0B\u0E49\u0E33\u0E42\u0E14\u0E22\u0E1B\u0E23\u0E30\u0E21\u0E32\u0E13",
+    active: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19",
+    peak: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E2A\u0E39\u0E07\u0E2A\u0E38\u0E14",
+    savedTokens: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E17\u0E35\u0E48\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E44\u0E14\u0E49",
+    estimatedSavings: "\u0E04\u0E48\u0E32\u0E43\u0E0A\u0E49\u0E08\u0E48\u0E32\u0E22\u0E17\u0E35\u0E48\u0E04\u0E32\u0E14\u0E27\u0E48\u0E32\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E44\u0E14\u0E49",
+    localCut: "\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E15\u0E32\u0E21\u0E01\u0E0E\u0E15\u0E32\u0E22\u0E15\u0E31\u0E27",
+    localCutHint: "\u0E15\u0E31\u0E14\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E40\u0E01\u0E48\u0E32\u0E02\u0E2D\u0E07\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E21\u0E37\u0E2D\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E02\u0E2D\u0E43\u0E2B\u0E49\u0E42\u0E21\u0E40\u0E14\u0E25\u0E2A\u0E23\u0E38\u0E1B",
+    cache: "\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E19\u0E41\u0E04\u0E0A",
+    window: "\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E1A\u0E23\u0E34\u0E1A\u0E17",
+    offloads: "\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E17\u0E35\u0E48\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E23\u0E31\u0E1A\u0E40\u0E02\u0E49\u0E32",
+    cuts: "\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07",
+    folds: "\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19",
+    native: "\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E43\u0E19\u0E15\u0E31\u0E27",
+    selectSession: "\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19 {id} \u0E2D\u0E31\u0E1B\u0E40\u0E14\u0E15\u0E40\u0E21\u0E37\u0E48\u0E2D {date}",
+    controls: "\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19",
+    choose: "\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E14\u0E39\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49\u0E07\u0E32\u0E19\u0E2B\u0E23\u0E37\u0E2D\u0E1B\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14",
+    collapse: "\u0E22\u0E38\u0E1A\u0E41\u0E1C\u0E07",
+    expand: "\u0E02\u0E22\u0E32\u0E22\u0E41\u0E1C\u0E07",
+    frozen: "\u0E2B\u0E22\u0E38\u0E14\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27",
+    notFrozen: "\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49\u0E2B\u0E22\u0E38\u0E14\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27",
+    mode: "\u0E42\u0E2B\u0E21\u0E14",
+    modeFusion: "\u0E23\u0E27\u0E21\u0E2A\u0E32\u0E21\u0E0A\u0E31\u0E49\u0E19",
+    modePenro: "Penro Loop \u0E25\u0E49\u0E27\u0E19",
+    modeClassic: "\u0E04\u0E25\u0E32\u0E2A\u0E2A\u0E34\u0E01",
+    waiting: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E23\u0E2D\u0E04\u0E33\u0E02\u0E2D\u0E44\u0E1B\u0E22\u0E31\u0E07\u0E42\u0E21\u0E40\u0E14\u0E25\u2026",
+    traffic: "\u0E17\u0E38\u0E01\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48\u0E40\u0E23\u0E34\u0E48\u0E21\u0E17\u0E33\u0E07\u0E32\u0E19 \xB7 \u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A {received} \xB7 \u0E2A\u0E33\u0E40\u0E23\u0E47\u0E08 {successful} \xB7 \u0E22\u0E48\u0E2D\u0E41\u0E25\u0E49\u0E27 {shortened}",
+    listFailed: "\u0E42\u0E2B\u0E25\u0E14\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 \u0E42\u0E1B\u0E23\u0E14\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    notRecent: "\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49\u0E44\u0E21\u0E48\u0E2D\u0E22\u0E39\u0E48\u0E43\u0E19\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23\u0E41\u0E25\u0E49\u0E27 \u0E41\u0E15\u0E48\u0E22\u0E31\u0E07\u0E14\u0E39\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E44\u0E14\u0E49",
+    statusFailed: "\u0E42\u0E2B\u0E25\u0E14\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 \u0E42\u0E1B\u0E23\u0E14\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E41\u0E25\u0E49\u0E27\u0E25\u0E2D\u0E07\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    refreshing: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E2A\u0E16\u0E32\u0E19\u0E30\u2026",
+    actionFailed: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E01\u0E32\u0E23\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E41\u0E1B\u0E25\u0E07\u0E44\u0E21\u0E48\u0E44\u0E14\u0E49 \u0E01\u0E33\u0E25\u0E31\u0E07\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    presetChanged: "\u0E40\u0E1B\u0E25\u0E35\u0E48\u0E22\u0E19\u0E40\u0E1B\u0E47\u0E19\u0E0A\u0E38\u0E14\u0E04\u0E48\u0E32 {preset} \u0E41\u0E25\u0E49\u0E27",
+    paused: "\u0E2B\u0E22\u0E38\u0E14\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27\u0E41\u0E25\u0E49\u0E27",
+    resumed: "\u0E40\u0E23\u0E34\u0E48\u0E21\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49\u0E15\u0E48\u0E2D\u0E41\u0E25\u0E49\u0E27",
+    unavailable: "\u0E21\u0E38\u0E21\u0E21\u0E2D\u0E07\u0E19\u0E35\u0E49\u0E44\u0E21\u0E48\u0E23\u0E2D\u0E07\u0E23\u0E31\u0E1A\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19",
+    reopen: "\u0E42\u0E1B\u0E23\u0E14\u0E40\u0E1B\u0E34\u0E14 Live Compact \u0E43\u0E19 AGY \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07",
+    archive: "\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E02\u0E32\u0E40\u0E02\u0E49\u0E32\u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19",
+    ingressOffload: "\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E02\u0E19\u0E32\u0E14\u0E43\u0E2B\u0E0D\u0E48\u0E08\u0E32\u0E01\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E21\u0E37\u0E2D",
+    ingressOffloadHint: "\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E02\u0E19\u0E32\u0E14\u0E43\u0E2B\u0E0D\u0E48\u0E17\u0E31\u0E19\u0E17\u0E35\u0E17\u0E35\u0E48\u0E44\u0E14\u0E49\u0E23\u0E31\u0E1A",
+    ingressMinTokens: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E42\u0E17\u0E40\u0E04\u0E19\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33\u0E17\u0E35\u0E48\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A",
+    ingressMinTokensHint: "\u0E2B\u0E32\u0E01\u0E40\u0E1B\u0E47\u0E19 0 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19) Penro \u0E08\u0E30\u0E04\u0E33\u0E19\u0E27\u0E13\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E42\u0E14\u0E22\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34",
+    stageFold: "\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19",
+    stageFoldHint: "\u0E04\u0E27\u0E1A\u0E04\u0E38\u0E21\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19\u0E02\u0E2D\u0E07 Penro \u0E41\u0E22\u0E01\u0E15\u0E48\u0E32\u0E07\u0E2B\u0E32\u0E01",
+    penroPreset: "\u0E0A\u0E38\u0E14\u0E04\u0E48\u0E32 Penro",
+    penroPresetHint: "\u0E43\u0E2B\u0E49\u0E04\u0E27\u0E32\u0E21\u0E2A\u0E33\u0E04\u0E31\u0E0D\u0E01\u0E31\u0E1A\u0E0A\u0E38\u0E14\u0E04\u0E48\u0E32\u0E02\u0E2D\u0E07\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E01\u0E48\u0E2D\u0E19",
+    activeWorkHysteresis: "\u0E15\u0E31\u0E27\u0E04\u0E39\u0E13\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E40\u0E23\u0E34\u0E48\u0E21\u0E02\u0E13\u0E30\u0E17\u0E33\u0E07\u0E32\u0E19",
+    activeWorkHysteresisHint: "\u0E15\u0E49\u0E2D\u0E07\u0E21\u0E32\u0E01\u0E01\u0E27\u0E48\u0E32 0 \u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19\u0E04\u0E37\u0E2D 2 \u0E41\u0E25\u0E30 paper-v1 \u0E43\u0E0A\u0E49 2 \u0E40\u0E2A\u0E21\u0E2D",
+    foldConservatism: "\u0E04\u0E27\u0E32\u0E21\u0E23\u0E30\u0E21\u0E31\u0E14\u0E23\u0E30\u0E27\u0E31\u0E07\u0E43\u0E19\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A",
+    foldConservatismHint: "\u0E40\u0E25\u0E37\u0E2D\u0E01\u0E23\u0E30\u0E14\u0E31\u0E1A\u0E2B\u0E23\u0E37\u0E2D\u0E1B\u0E49\u0E2D\u0E19\u0E15\u0E31\u0E27\u0E04\u0E39\u0E13\u0E17\u0E35\u0E48\u0E40\u0E1B\u0E47\u0E19\u0E1A\u0E27\u0E01",
+    limits: "\u0E02\u0E35\u0E14\u0E08\u0E33\u0E01\u0E31\u0E14\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E41\u0E25\u0E30\u0E40\u0E27\u0E25\u0E32\u0E23\u0E2D",
+    chunkMin: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E42\u0E17\u0E40\u0E04\u0E19\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33\u0E15\u0E48\u0E2D\u0E04\u0E23\u0E31\u0E49\u0E07",
+    chunkMax: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E42\u0E17\u0E40\u0E04\u0E19\u0E2A\u0E39\u0E07\u0E2A\u0E38\u0E14\u0E15\u0E48\u0E2D\u0E04\u0E23\u0E31\u0E49\u0E07",
+    atLeast: "\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33: {min} \u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19: {value}",
+    turnEndMinGain: "\u0E22\u0E2D\u0E14\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E2A\u0E38\u0E17\u0E18\u0E34\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E08\u0E1A\u0E23\u0E2D\u0E1A",
+    turnEndMinGainHint: "0 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19) \u0E1B\u0E34\u0E14\u0E02\u0E35\u0E14\u0E08\u0E33\u0E01\u0E31\u0E14\u0E19\u0E35\u0E49",
+    keepRoundTokens: "\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E2B\u0E22\u0E38\u0E14\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E08\u0E1A\u0E23\u0E2D\u0E1A",
+    bigGate: "\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E1A\u0E31\u0E07\u0E04\u0E31\u0E1A\u0E2B\u0E22\u0E38\u0E14\u0E15\u0E31\u0E14",
+    cooldownMs: "\u0E40\u0E27\u0E25\u0E32\u0E23\u0E2D\u0E2B\u0E25\u0E31\u0E07\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14 (\u0E21\u0E34\u0E25\u0E25\u0E34\u0E27\u0E34\u0E19\u0E32\u0E17\u0E35)",
+    cooldownMsHint: "\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E40\u0E1B\u0E47\u0E19 0 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19) \u0E08\u0E30\u0E02\u0E49\u0E32\u0E21\u0E40\u0E1E\u0E35\u0E22\u0E07\u0E04\u0E23\u0E31\u0E49\u0E07\u0E40\u0E14\u0E35\u0E22\u0E27",
+    summary: "\u0E01\u0E32\u0E23\u0E2A\u0E23\u0E38\u0E1B\u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48",
+    thresholdRatio: "\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E01\u0E48\u0E2D\u0E19\u0E2A\u0E23\u0E38\u0E1B",
+    thresholdRatioHint: "\u0E21\u0E32\u0E01\u0E01\u0E27\u0E48\u0E32 0 \u0E41\u0E15\u0E48\u0E19\u0E49\u0E2D\u0E22\u0E01\u0E27\u0E48\u0E32 1 \u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19: {value}",
+    headroomTokens: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E1A\u0E23\u0E34\u0E1A\u0E17\u0E17\u0E35\u0E48\u0E2A\u0E33\u0E23\u0E2D\u0E07\u0E44\u0E27\u0E49",
+    headroomTokensHint: "\u0E21\u0E35\u0E1C\u0E25\u0E15\u0E48\u0E2D\u0E01\u0E32\u0E23\u0E1B\u0E23\u0E30\u0E40\u0E21\u0E34\u0E19\u0E20\u0E32\u0E23\u0E30\u0E1A\u0E23\u0E34\u0E1A\u0E17\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E2B\u0E32\u0E22\u0E2D\u0E14\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E08\u0E1A\u0E23\u0E2D\u0E1A",
+    retainTokens: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E17\u0E35\u0E48\u0E08\u0E30\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49",
+    retainTokensHint: "\u0E40\u0E01\u0E47\u0E1A\u0E23\u0E2D\u0E1A\u0E2A\u0E19\u0E17\u0E19\u0E32\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14\u0E44\u0E27\u0E49\u0E17\u0E31\u0E49\u0E07\u0E23\u0E2D\u0E1A\u0E20\u0E32\u0E22\u0E43\u0E19\u0E02\u0E35\u0E14\u0E08\u0E33\u0E01\u0E31\u0E14\u0E42\u0E17\u0E40\u0E04\u0E19",
+    maxOverflowRetries: "\u0E25\u0E2D\u0E07\u0E43\u0E2B\u0E21\u0E48\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E1A\u0E23\u0E34\u0E1A\u0E17\u0E25\u0E49\u0E19",
+    maxOverflowRetriesHint: "\u0E25\u0E2D\u0E07\u0E2A\u0E48\u0E07\u0E04\u0E33\u0E02\u0E2D AGY \u0E2D\u0E35\u0E01\u0E04\u0E23\u0E31\u0E49\u0E07\u0E2B\u0E32\u0E01\u0E40\u0E01\u0E34\u0E19\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E1A\u0E23\u0E34\u0E1A\u0E17"
+  },
+  "fil": {
+    bridge: "Pag-compress ng mga request gamit ang Bridge",
+    bridgeIntro: "Lokal na kino-compress ng Bridge ang mga request sa modelo. Nagdaragdag ito ng gawain sa pag-sign in at itinatakda ang address ng modelo para sa iyong Windows account. Ibabalik ang mga dating setting kapag pinatay o in-uninstall ito.",
+    bridgeLoading: "Sinusuri ang Bridge\u2026",
+    bridgeRetry: "Sinusuring muli ang Bridge\u2026",
+    bridgeReadError: "Hindi mabasa ang status ng Bridge.",
+    bridgeRestart: "Isara nang tuluyan ang AGY at buksan ulit para mailapat ang pagbabago.",
+    bridgeConflict: "Hindi masimulan ang Bridge dahil may nakatakda nang address ng modelo o configuration sa pagsisimula.",
+    bridgeLegacy: "Ibalik muna ang dating configuration ng Bridge.",
+    bridgeDenied: "Hindi pinayagan ng Windows ang gawain sa pag-sign in.",
+    bridgeFailed: "Hindi nagsimula ang Bridge. Ibinalik ang dating mga setting.",
+    bridgeChanged: "Binago ang setting na ito sa ibang window.",
+    bridgeDraining: "Magagamit pa ang mga kasalukuyang session. Mapuputol ang koneksyon paglabas sa AGY.",
+    bridgeReverted: "Nagbago ang mga setting ng Windows. Pinatay ang Bridge.",
+    bridgeRestoring: "Ibinabalik ang Bridge\u2026",
+    on: "Naka-on",
+    off: "Naka-off",
+    language: "Wika",
+    languageAuto: "Awtomatiko (sundin ang AGY)",
+    languageHint: "Makikita agad ang pagbabago. I-save para panatilihin ang wikang ito.",
+    advanced: "Mga advanced na setting",
+    allSessions: "Lahat ng session",
+    settingsHint: "Mga pagbabago lang ang ise-save. Iwanang blangko o i-reset ang field para gamitin ang default.",
+    save: "I-save ang mga setting",
+    discard: "Itapon ang mga pagbabago",
+    refresh: "I-refresh",
+    reset: "I-reset",
+    inherit: "Gamitin ang default",
+    defaultValue: "Default: {value}",
+    custom: "Sariling multiplier",
+    positive: "Positibong multiplier",
+    auto: "Awtomatiko",
+    light: "Magaan",
+    standard: "Karaniwan",
+    retryOnce: "Subukang muli nang isang beses (default)",
+    loading: "Nilo-load\u2026",
+    saving: "Sine-save\u2026",
+    saved: "Na-save ang mga pagbabago.",
+    dirty: "Mga pagbabagong hindi pa na-save: {count}",
+    invalid: "Di-wastong halaga",
+    fix: "Suriin ang mga naka-highlight na field.",
+    loadFailed: "Hindi ma-load ang mga setting. I-refresh para subukang muli.",
+    changed: "Binago ang mga setting sa ibang lugar. Suriin ang mga pagbabago mo bago i-save.",
+    saveFailed: "Hindi na-save. Nananatili ang iyong mga pagbabago. I-refresh at subukang muli.",
+    connecting: "Kumokonekta sa AGY\u2026",
+    sessions: "Mga kamakailang session",
+    refreshList: "I-refresh ang listahan",
+    empty: "Walang kamakailang session.",
+    currentId: "ID ng kasalukuyang session",
+    freeze: "I-pause ang compression",
+    resume: "Ipagpatuloy ang compression",
+    refreshStatus: "I-refresh ang status",
+    preset: "Preset ng compression",
+    policyLatest: "Awtomatiko",
+    policyPaper: "Batay sa papel",
+    policyExperimental: "Eksperimento",
+    policyMetrics: "Agwat ng muling paggamit (hakbang) / Tsansa ng muling pagbasa",
+    active: "Kasalukuyang token",
+    peak: "Pinakamaraming token",
+    savedTokens: "Mga natipid na token",
+    estimatedSavings: "Tinatayang natipid",
+    localCut: "I-on ang lokal na pagbabawas ayon sa nakatakdang tuntunin",
+    localCutHint: "Paikliin sa device ang mga lumang resulta ng tool nang hindi humihiling ng buod.",
+    cache: "Rate ng cache hit",
+    window: "Saklaw ng konteksto",
+    offloads: "Mga na-archive na resulta",
+    cuts: "Lokal na pagbabawas",
+    folds: "Pagbubuod ng mga yugto",
+    native: "Mga compression ng AGY",
+    selectSession: "Piliin ang session {id}, na-update noong {date}",
+    controls: "Mga kontrol ng session",
+    choose: "Pumili ng session para makita ang paggamit o isaayos ang compression",
+    collapse: "I-collapse ang panel",
+    expand: "Palawakin ang panel",
+    frozen: "Naka-pause",
+    notFrozen: "Hindi naka-pause",
+    mode: "Mode",
+    modeFusion: "Pagsasanib ng tatlong layer",
+    modePenro: "Purong Penro Loop",
+    modeClassic: "Klasiko",
+    waiting: "Naghihintay ng mga request sa modelo\u2026",
+    traffic: "Lahat ng session mula nang magsimula \xB7 Natanggap: {received} \xB7 Matagumpay: {successful} \xB7 Pinaikli: {shortened}",
+    listFailed: "Hindi ma-load ang listahan. I-refresh at subukang muli.",
+    notRecent: "Wala na sa listahan ang session na ito pero makikita pa rin ang status nito.",
+    statusFailed: "Hindi ma-load ang status. I-refresh at subukang muli.",
+    refreshing: "Nire-refresh ang status\u2026",
+    actionFailed: "Hindi makumpirma ang pagbabago. Sinusuri ulit ang status.",
+    presetChanged: "Pinalitan ang preset ng {preset}.",
+    paused: "Naka-pause ang compression para sa session na ito.",
+    resumed: "Ipinagpatuloy ang compression para sa session na ito.",
+    unavailable: "Hindi magagamit dito ang mga kontrol ng session.",
+    reopen: "Buksan ulit ang Live Compact sa AGY.",
+    archive: "Mga natanggap na resulta at pagbubuod ng yugto",
+    ingressOffload: "I-archive ang malalaking resulta ng tool",
+    ingressOffloadHint: "I-archive ang malalaking resulta pagkatanggap.",
+    ingressMinTokens: "Minimum na token para sa pag-archive",
+    ingressMinTokensHint: "Sa 0 (default), awtomatikong itinatakda ng Penro ang hangganan.",
+    stageFold: "Pagbubuod ng mga yugto",
+    stageFoldHint: "Hiwalay na kontrol para sa pagbubuod ng mga yugto ng Penro.",
+    penroPreset: "Preset ng Penro",
+    penroPresetHint: "Masusunod muna ang preset ng session.",
+    activeWorkHysteresis: "Multiplier ng pag-activate habang may gawain",
+    activeWorkHysteresisHint: "Dapat positibo. Default ang 2 at laging 2 sa paper-v1.",
+    foldConservatism: "Pag-iingat sa pagbubuod",
+    foldConservatismHint: "Pumili ng antas o maglagay ng positibong multiplier.",
+    limits: "Mga limitasyon at pagitan ng pagbawas sa history",
+    chunkMin: "Minimum na token bawat bawas",
+    chunkMax: "Maximum na token bawat bawas",
+    atLeast: "Minimum: {min}. Default: {value}.",
+    turnEndMinGain: "Minimum na netong matitipid sa dulo ng ikot",
+    turnEndMinGainHint: "Sa 0 (default), walang ganitong limitasyon.",
+    keepRoundTokens: "Hangganan ng paghinto sa dulo ng ikot",
+    bigGate: "Sapilitang paghinto ng pagbawas",
+    cooldownMs: "Paghihintay pagkatapos ng compression (ms)",
+    cooldownMsHint: "Sa 0 (default), isang beses lang lalaktaw.",
+    summary: "Mga buod at muling pagsubok",
+    thresholdRatio: "Proporsyon ng compression bago ibuod",
+    thresholdRatioHint: "Higit sa 0 at mas mababa sa 1. Default: {value}.",
+    headroomTokens: "Mga token na nakalaan sa konteksto",
+    headroomTokensHint: "Nakaaapekto sa pagsusuri ng bigat ng konteksto para sa minimum na matitipid sa dulo ng ikot.",
+    retainTokens: "Mga pinakabagong token na itatago",
+    retainTokensHint: "Panatilihing buo ang mga huling ikot na pasok sa limitasyon ng token.",
+    maxOverflowRetries: "Ulitin kapag lumampas sa konteksto",
+    maxOverflowRetriesHint: "Ulitin ang request sa AGY nang isang beses kung lumampas sa saklaw ng konteksto."
+  },
+  "tr": {
+    bridge: "Bridge ile istek s\u0131k\u0131\u015Ft\u0131rma",
+    bridgeIntro: "Bridge, model isteklerini yerel olarak s\u0131k\u0131\u015Ft\u0131r\u0131r. Windows hesab\u0131n\u0131za bir oturum a\xE7ma g\xF6revi ekler ve model adresini ayarlar. Kapat\u0131ld\u0131\u011F\u0131nda veya kald\u0131r\u0131ld\u0131\u011F\u0131nda \xF6nceki ayarlar geri y\xFCklenir.",
+    bridgeLoading: "Bridge denetleniyor\u2026",
+    bridgeRetry: "Bridge yeniden denetleniyor\u2026",
+    bridgeReadError: "Bridge durumu okunamad\u0131.",
+    bridgeRestart: "De\u011Fi\u015Fikli\u011Fi uygulamak i\xE7in AGY\u2019den tamamen \xE7\u0131k\u0131p yeniden a\xE7\u0131n.",
+    bridgeConflict: "Mevcut model adresi veya ba\u015Flang\u0131\xE7 ayar\u0131 Bridge\u2019in ba\u015Flamas\u0131n\u0131 engelliyor.",
+    bridgeLegacy: "\xD6nce eski Bridge yap\u0131land\u0131rmas\u0131n\u0131 geri y\xFCkleyin.",
+    bridgeDenied: "Windows, oturum a\xE7ma g\xF6revine izin vermedi.",
+    bridgeFailed: "Bridge ba\u015Flat\u0131lamad\u0131. De\u011Fi\u015Fiklikler geri al\u0131nd\u0131.",
+    bridgeChanged: "Bu ayar ba\u015Fka bir pencerede de\u011Fi\u015Ftirildi.",
+    bridgeDraining: "Mevcut oturumlar devam edebilir. AGY\u2019den \xE7\u0131kt\u0131\u011F\u0131n\u0131zda ba\u011Flant\u0131 kapan\u0131r.",
+    bridgeReverted: "Windows ayarlar\u0131 de\u011Fi\u015Fti. Bridge kapat\u0131ld\u0131.",
+    bridgeRestoring: "Bridge geri y\xFCkleniyor\u2026",
+    on: "A\xE7\u0131k",
+    off: "Kapal\u0131",
+    language: "Dil",
+    languageAuto: "Otomatik (AGY dilini kullan)",
+    languageHint: "\xD6nizleme hemen de\u011Fi\u015Fir. Dili korumak i\xE7in kaydedin.",
+    advanced: "Geli\u015Fmi\u015F ayarlar",
+    allSessions: "T\xFCm oturumlar",
+    settingsHint: "Yaln\u0131zca de\u011Fi\u015Fiklikler kaydedilir. Varsay\u0131lan de\u011Fer i\xE7in alan\u0131 bo\u015F b\u0131rak\u0131n veya s\u0131f\u0131rlay\u0131n.",
+    save: "Ayarlar\u0131 kaydet",
+    discard: "De\u011Fi\u015Fiklikleri at",
+    refresh: "Yenile",
+    reset: "S\u0131f\u0131rla",
+    inherit: "Varsay\u0131lan\u0131 kullan",
+    defaultValue: "Varsay\u0131lan: {value}",
+    custom: "\xD6zel \xE7arpan",
+    positive: "Pozitif \xE7arpan",
+    auto: "Otomatik",
+    light: "Hafif",
+    standard: "Standart",
+    retryOnce: "Bir kez daha dene (varsay\u0131lan)",
+    loading: "Y\xFCkleniyor\u2026",
+    saving: "Kaydediliyor\u2026",
+    saved: "De\u011Fi\u015Fiklikler kaydedildi.",
+    dirty: "Kaydedilmemi\u015F de\u011Fi\u015Fiklik: {count}",
+    invalid: "Ge\xE7ersiz de\u011Fer",
+    fix: "\u0130\u015Faretli alanlar\u0131 kontrol edin.",
+    loadFailed: "Ayarlar y\xFCklenemedi. Yenileyip tekrar deneyin.",
+    changed: "Ayarlar ba\u015Fka bir yerde de\u011Fi\u015Ftirildi. Kaydetmeden \xF6nce d\xFCzenlemelerinizi g\xF6zden ge\xE7irin.",
+    saveFailed: "Kaydedilemedi. D\xFCzenlemeleriniz korundu. Yenileyip tekrar deneyin.",
+    connecting: "AGY\u2019ye ba\u011Flan\u0131l\u0131yor\u2026",
+    sessions: "Son oturumlar",
+    refreshList: "Listeyi yenile",
+    empty: "Son oturum yok.",
+    currentId: "Ge\xE7erli oturum kimli\u011Fi",
+    freeze: "S\u0131k\u0131\u015Ft\u0131rmay\u0131 duraklat",
+    resume: "S\u0131k\u0131\u015Ft\u0131rmaya devam et",
+    refreshStatus: "Durumu yenile",
+    preset: "S\u0131k\u0131\u015Ft\u0131rma \xF6n ayar\u0131",
+    policyLatest: "Otomatik",
+    policyPaper: "Makale temeli",
+    policyExperimental: "Deneysel",
+    policyMetrics: "Yeniden kullan\u0131m aral\u0131\u011F\u0131 (ad\u0131m) / Tahmini tekrar okuma olas\u0131l\u0131\u011F\u0131",
+    active: "Ge\xE7erli token say\u0131s\u0131",
+    peak: "En y\xFCksek token say\u0131s\u0131",
+    savedTokens: "Tasarruf edilen token",
+    estimatedSavings: "Tahmini tasarruf",
+    localCut: "Belirlenimci yerel k\u0131rpmay\u0131 etkinle\u015Ftir",
+    localCutHint: "Eski ara\xE7 sonu\xE7lar\u0131n\u0131 \xF6zet istemeden yerel olarak k\u0131salt\u0131r.",
+    cache: "\xD6nbellek isabet oran\u0131",
+    window: "Ba\u011Flam penceresi",
+    offloads: "Ar\u015Fivlenen sonu\xE7lar",
+    cuts: "Yerel k\u0131rpmalar",
+    folds: "A\u015Fama katlama",
+    native: "Yerle\u015Fik s\u0131k\u0131\u015Ft\u0131rmalar",
+    selectSession: "{id} oturumunu se\xE7, son g\xFCncelleme {date}",
+    controls: "Oturum denetimleri",
+    choose: "Kullan\u0131m\u0131 g\xF6rmek veya s\u0131k\u0131\u015Ft\u0131rmay\u0131 ayarlamak i\xE7in bir oturum se\xE7in",
+    collapse: "Paneli daralt",
+    expand: "Paneli geni\u015Flet",
+    frozen: "Duraklat\u0131ld\u0131",
+    notFrozen: "Duraklat\u0131lmad\u0131",
+    mode: "Mod",
+    modeFusion: "\xDC\xE7 katmanl\u0131 birle\u015Fim",
+    modePenro: "Saf Penro Loop",
+    modeClassic: "Klasik",
+    waiting: "Model istekleri bekleniyor\u2026",
+    traffic: "Ba\u015Flang\u0131\xE7tan bu yana t\xFCm oturumlar \xB7 Al\u0131nan: {received} \xB7 Ba\u015Far\u0131l\u0131: {successful} \xB7 K\u0131salt\u0131lan: {shortened}",
+    listFailed: "Oturum listesi y\xFCklenemedi. Yenileyip tekrar deneyin.",
+    notRecent: "Oturum art\u0131k listede de\u011Fil. Durumunu yine de g\xF6rebilirsiniz.",
+    statusFailed: "Oturum durumu y\xFCklenemedi. Yenileyip tekrar deneyin.",
+    refreshing: "Durum yenileniyor\u2026",
+    actionFailed: "De\u011Fi\u015Fiklik do\u011Frulanamad\u0131. Durum tekrar kontrol ediliyor.",
+    presetChanged: "\xD6n ayar {preset} olarak de\u011Fi\u015Ftirildi.",
+    paused: "Bu oturumda s\u0131k\u0131\u015Ft\u0131rma duraklat\u0131ld\u0131.",
+    resumed: "Bu oturumda s\u0131k\u0131\u015Ft\u0131rma s\xFCrd\xFCr\xFCld\xFC.",
+    unavailable: "Oturum denetimleri bu g\xF6r\xFCn\xFCmde kullan\u0131lam\u0131yor.",
+    reopen: "AGY\u2019de Live Compact\u2019\u0131 yeniden a\xE7\u0131n.",
+    archive: "Gelen sonu\xE7lar ve a\u015Fama katlama",
+    ingressOffload: "B\xFCy\xFCk ara\xE7 sonu\xE7lar\u0131n\u0131 ar\u015Fivle",
+    ingressOffloadHint: "B\xFCy\xFCk sonu\xE7lar\u0131 al\u0131nd\u0131klar\u0131 anda ar\u015Fivler.",
+    ingressMinTokens: "Ar\u015Fivleme i\xE7in en az token say\u0131s\u0131",
+    ingressMinTokensHint: "0 oldu\u011Funda (varsay\u0131lan) e\u015Fi\u011Fi Penro dinamik olarak belirler.",
+    stageFold: "A\u015Fama katlama",
+    stageFoldHint: "Penro a\u015Fama katlamas\u0131n\u0131 ayr\u0131 olarak denetler.",
+    penroPreset: "Penro \xF6n ayar\u0131",
+    penroPresetHint: "Oturum \xF6n ayar\u0131 \xF6nceliklidir.",
+    activeWorkHysteresis: "Etkin \xE7al\u0131\u015Fma tetikleme \xE7arpan\u0131",
+    activeWorkHysteresisHint: "Pozitif olmal\u0131d\u0131r. Varsay\u0131lan 2, paper-v1 i\xE7in daima 2.",
+    foldConservatism: "Katlamada ihtiyat d\xFCzeyi",
+    foldConservatismHint: "Bir d\xFCzey se\xE7in veya pozitif \xE7arpan girin.",
+    limits: "Ge\xE7mi\u015F k\u0131rpma s\u0131n\u0131rlar\u0131 ve bekleme",
+    chunkMin: "K\u0131rpma ba\u015F\u0131na en az token",
+    chunkMax: "K\u0131rpma ba\u015F\u0131na en \xE7ok token",
+    atLeast: "En az: {min}. Varsay\u0131lan: {value}.",
+    turnEndMinGain: "Tur sonu en d\xFC\u015F\xFCk net kazan\xE7",
+    turnEndMinGainHint: "0 (varsay\u0131lan) bu s\u0131n\u0131r\u0131 kapat\u0131r.",
+    keepRoundTokens: "Tur sonu durma e\u015Fi\u011Fi",
+    bigGate: "K\u0131rpma i\xE7in kesin durma e\u015Fi\u011Fi",
+    cooldownMs: "S\u0131k\u0131\u015Ft\u0131rma sonras\u0131 bekleme (ms)",
+    cooldownMsHint: "0 oldu\u011Funda (varsay\u0131lan) yaln\u0131zca bir kez atlan\u0131r.",
+    summary: "\xD6zetler ve yeniden deneme",
+    thresholdRatio: "\xD6zet \xF6ncesi s\u0131k\u0131\u015Ft\u0131rma oran\u0131",
+    thresholdRatioHint: "0\u2019dan b\xFCy\xFCk, 1\u2019den k\xFC\xE7\xFCk olmal\u0131d\u0131r. Varsay\u0131lan: {value}.",
+    headroomTokens: "Ayr\u0131lan ba\u011Flam token say\u0131s\u0131",
+    headroomTokensHint: "Tur sonu asgari kazanc\u0131 i\xE7in ba\u011Flam y\xFCk\xFC de\u011Ferlendirmesini etkiler.",
+    retainTokens: "Korunacak son token say\u0131s\u0131",
+    retainTokensHint: "Token s\u0131n\u0131r\u0131 i\xE7inde son turlar\u0131 b\xFCt\xFCn olarak tutar.",
+    maxOverflowRetries: "Ba\u011Flam a\u015F\u0131l\u0131rsa yeniden dene",
+    maxOverflowRetriesHint: "Ba\u011Flam penceresi a\u015F\u0131l\u0131rsa AGY iste\u011Fini bir kez daha dener."
+  }
+};
+
+// src/i18n/locales/group5.ts
+var LOCALES_GROUP_5 = {
+  "hi": {
+    bridge: "Bridge \u0938\u0947 \u0905\u0928\u0941\u0930\u094B\u0927 \u0938\u0902\u092A\u0940\u0921\u093C\u0928",
+    bridgeIntro: "Bridge \u092E\u0949\u0921\u0932 \u0915\u0947 \u0905\u0928\u0941\u0930\u094B\u0927\u094B\u0902 \u0915\u094B \u0907\u0938\u0940 \u0921\u093F\u0935\u093E\u0907\u0938 \u092A\u0930 \u0938\u0902\u092A\u0940\u0921\u093C\u093F\u0924 \u0915\u0930\u0924\u093E \u0939\u0948\u0964 \u092F\u0939 \u0906\u092A\u0915\u0947 Windows \u0916\u093E\u0924\u0947 \u092E\u0947\u0902 \u0938\u093E\u0907\u0928 \u0907\u0928 \u092A\u0930 \u091A\u0932\u0928\u0947 \u0935\u093E\u0932\u093E \u0915\u093E\u0930\u094D\u092F \u091C\u094B\u0921\u093C\u0924\u093E \u0939\u0948 \u0914\u0930 \u092E\u0949\u0921\u0932 \u0915\u093E \u092A\u0924\u093E \u0924\u092F \u0915\u0930\u0924\u093E \u0939\u0948\u0964 \u0907\u0938\u0947 \u092C\u0902\u0926 \u0915\u0930\u0928\u0947 \u092F\u093E \u0939\u091F\u093E\u0928\u0947 \u092A\u0930 \u092A\u093F\u091B\u0932\u0940 \u0938\u0947\u091F\u093F\u0902\u0917 \u092C\u0939\u093E\u0932 \u0939\u094B \u091C\u093E\u0924\u0940 \u0939\u0948\u0902\u0964",
+    bridgeLoading: "Bridge \u0915\u0940 \u091C\u093E\u0901\u091A \u0939\u094B \u0930\u0939\u0940 \u0939\u0948\u2026",
+    bridgeRetry: "Bridge \u0915\u0940 \u092B\u093F\u0930 \u0938\u0947 \u091C\u093E\u0901\u091A \u0939\u094B \u0930\u0939\u0940 \u0939\u0948\u2026",
+    bridgeReadError: "Bridge \u0915\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0928\u0939\u0940\u0902 \u092E\u093F\u0932 \u0938\u0915\u0940\u0964",
+    bridgeRestart: "\u092C\u0926\u0932\u093E\u0935 \u0932\u093E\u0917\u0942 \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F AGY \u092A\u0942\u0930\u0940 \u0924\u0930\u0939 \u092C\u0902\u0926 \u0915\u0930\u0915\u0947 \u092B\u093F\u0930 \u0916\u094B\u0932\u0947\u0902\u0964",
+    bridgeConflict: "\u092E\u0949\u0921\u0932 \u0915\u093E \u092A\u0924\u093E \u092F\u093E \u0938\u094D\u091F\u093E\u0930\u094D\u091F\u0905\u092A \u0938\u0947\u091F\u093F\u0902\u0917 \u092A\u0939\u0932\u0947 \u0938\u0947 \u0924\u092F \u0939\u094B\u0928\u0947 \u0915\u0947 \u0915\u093E\u0930\u0923 Bridge \u0936\u0941\u0930\u0942 \u0928\u0939\u0940\u0902 \u0939\u094B \u0938\u0915\u0924\u093E\u0964",
+    bridgeLegacy: "\u092A\u0939\u0932\u0947 Bridge \u0915\u0940 \u092A\u0941\u0930\u093E\u0928\u0940 \u0938\u0947\u091F\u093F\u0902\u0917 \u092C\u0939\u093E\u0932 \u0915\u0930\u0947\u0902\u0964",
+    bridgeDenied: "Windows \u0928\u0947 \u0938\u093E\u0907\u0928 \u0907\u0928 \u0915\u093E \u0915\u093E\u0930\u094D\u092F \u091C\u094B\u0921\u093C\u0928\u0947 \u0915\u0940 \u0905\u0928\u0941\u092E\u0924\u093F \u0928\u0939\u0940\u0902 \u0926\u0940\u0964",
+    bridgeFailed: "Bridge \u0936\u0941\u0930\u0942 \u0928\u0939\u0940\u0902 \u0939\u0941\u0906\u0964 \u092C\u0926\u0932\u093E\u0935 \u0935\u093E\u092A\u0938 \u0932\u0947 \u0932\u093F\u090F \u0917\u090F \u0939\u0948\u0902\u0964",
+    bridgeChanged: "\u092F\u0939 \u0938\u0947\u091F\u093F\u0902\u0917 \u0926\u0942\u0938\u0930\u0940 \u0935\u093F\u0902\u0921\u094B \u092E\u0947\u0902 \u092C\u0926\u0932\u0940 \u0917\u0908 \u0939\u0948\u0964",
+    bridgeDraining: "\u092E\u094C\u091C\u0942\u0926\u093E \u0938\u0924\u094D\u0930 \u091A\u0932\u0924\u0947 \u0930\u0939\u0947\u0902\u0917\u0947\u0964 AGY \u0938\u0947 \u092C\u093E\u0939\u0930 \u0928\u093F\u0915\u0932\u0928\u0947 \u092A\u0930 \u0915\u0928\u0947\u0915\u094D\u0936\u0928 \u092C\u0902\u0926 \u0939\u094B \u091C\u093E\u090F\u0917\u093E\u0964",
+    bridgeReverted: "Windows \u0915\u0940 \u0938\u0947\u091F\u093F\u0902\u0917 \u092C\u0926\u0932 \u0917\u0908 \u0939\u0948\u0902\u0964 Bridge \u092C\u0902\u0926 \u0915\u0930 \u0926\u093F\u092F\u093E \u0917\u092F\u093E \u0939\u0948\u0964",
+    bridgeRestoring: "Bridge \u092C\u0939\u093E\u0932 \u0939\u094B \u0930\u0939\u093E \u0939\u0948\u2026",
+    on: "\u091A\u093E\u0932\u0942",
+    off: "\u092C\u0902\u0926",
+    language: "\u092D\u093E\u0937\u093E",
+    languageAuto: "\u0905\u092A\u0928\u0947 \u0906\u092A (AGY \u0915\u0947 \u0905\u0928\u0941\u0938\u093E\u0930)",
+    languageHint: "\u092C\u0926\u0932\u093E\u0935 \u0924\u0941\u0930\u0902\u0924 \u0926\u093F\u0916\u0947\u0917\u093E\u0964 \u092D\u093E\u0937\u093E \u092C\u0928\u093E\u090F \u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0938\u0939\u0947\u091C\u0947\u0902\u0964",
+    advanced: "\u0909\u0928\u094D\u0928\u0924 \u0938\u0947\u091F\u093F\u0902\u0917",
+    allSessions: "\u0938\u092D\u0940 \u0938\u0924\u094D\u0930",
+    settingsHint: "\u0915\u0947\u0935\u0932 \u092C\u0926\u0932\u093E\u0935 \u0938\u0939\u0947\u091C\u0947 \u091C\u093E\u0924\u0947 \u0939\u0948\u0902\u0964 \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F \u0915\u0947 \u0932\u093F\u090F \u092B\u093C\u0940\u0932\u094D\u0921 \u0916\u093E\u0932\u0940 \u091B\u094B\u0921\u093C\u0947\u0902 \u092F\u093E \u0930\u0940\u0938\u0947\u091F \u0915\u0930\u0947\u0902\u0964",
+    save: "\u0938\u0947\u091F\u093F\u0902\u0917 \u0938\u0939\u0947\u091C\u0947\u0902",
+    discard: "\u092C\u0926\u0932\u093E\u0935 \u091B\u094B\u0921\u093C\u0947\u0902",
+    refresh: "\u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0947\u0902",
+    reset: "\u0930\u0940\u0938\u0947\u091F \u0915\u0930\u0947\u0902",
+    inherit: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F \u0907\u0938\u094D\u0924\u0947\u092E\u093E\u0932 \u0915\u0930\u0947\u0902",
+    defaultValue: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F: {value}",
+    custom: "\u0915\u0938\u094D\u091F\u092E \u0917\u0941\u0923\u0915",
+    positive: "\u0927\u0928\u093E\u0924\u094D\u092E\u0915 \u0917\u0941\u0923\u0915",
+    auto: "\u0905\u092A\u0928\u0947 \u0906\u092A",
+    light: "\u0939\u0932\u094D\u0915\u093E",
+    standard: "\u092E\u093E\u0928\u0915",
+    retryOnce: "\u090F\u0915 \u092C\u093E\u0930 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902 (\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F)",
+    loading: "\u0932\u094B\u0921 \u0939\u094B \u0930\u0939\u093E \u0939\u0948\u2026",
+    saving: "\u0938\u0939\u0947\u091C\u093E \u091C\u093E \u0930\u0939\u093E \u0939\u0948\u2026",
+    saved: "\u092C\u0926\u0932\u093E\u0935 \u0938\u0939\u0947\u091C\u0947 \u0917\u090F\u0964",
+    dirty: "\u092C\u093F\u0928\u093E \u0938\u0939\u0947\u091C\u0947 \u092C\u0926\u0932\u093E\u0935: {count}",
+    invalid: "\u0905\u092E\u093E\u0928\u094D\u092F \u092E\u093E\u0928",
+    fix: "\u0939\u093E\u0907\u0932\u093E\u0907\u091F \u0915\u093F\u090F \u0917\u090F \u092B\u093C\u0940\u0932\u094D\u0921 \u091C\u093E\u0901\u091A\u0947\u0902\u0964",
+    loadFailed: "\u0938\u0947\u091F\u093F\u0902\u0917 \u0932\u094B\u0921 \u0928\u0939\u0940\u0902 \u0939\u0941\u0908\u0902\u0964 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0915\u0947 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902\u0964",
+    changed: "\u0938\u0947\u091F\u093F\u0902\u0917 \u0915\u0939\u0940\u0902 \u0914\u0930 \u092C\u0926\u0932\u0940 \u0917\u0908 \u0939\u0948\u0902\u0964 \u0938\u0939\u0947\u091C\u0928\u0947 \u0938\u0947 \u092A\u0939\u0932\u0947 \u0905\u092A\u0928\u0947 \u092C\u0926\u0932\u093E\u0935 \u091C\u093E\u0901\u091A\u0947\u0902\u0964",
+    saveFailed: "\u0938\u0939\u0947\u091C\u093E \u0928\u0939\u0940\u0902 \u091C\u093E \u0938\u0915\u093E\u0964 \u0906\u092A\u0915\u0947 \u092C\u0926\u0932\u093E\u0935 \u0938\u0941\u0930\u0915\u094D\u0937\u093F\u0924 \u0939\u0948\u0902\u0964 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0915\u0947 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902\u0964",
+    connecting: "AGY \u0938\u0947 \u0915\u0928\u0947\u0915\u094D\u091F \u0939\u094B \u0930\u0939\u093E \u0939\u0948\u2026",
+    sessions: "\u0939\u093E\u0932 \u0915\u0947 \u0938\u0924\u094D\u0930",
+    refreshList: "\u0938\u0942\u091A\u0940 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0947\u0902",
+    empty: "\u0939\u093E\u0932 \u092E\u0947\u0902 \u0915\u094B\u0908 \u0938\u0924\u094D\u0930 \u0928\u0939\u0940\u0902 \u0939\u0948\u0964",
+    currentId: "\u092E\u094C\u091C\u0942\u0926\u093E \u0938\u0924\u094D\u0930 \u0915\u093E \u0906\u0908\u0921\u0940",
+    freeze: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0930\u094B\u0915\u0947\u0902",
+    resume: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092B\u093F\u0930 \u0936\u0941\u0930\u0942 \u0915\u0930\u0947\u0902",
+    refreshStatus: "\u0938\u094D\u0925\u093F\u0924\u093F \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0947\u0902",
+    preset: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092A\u094D\u0930\u0940\u0938\u0947\u091F",
+    policyLatest: "\u0938\u094D\u0935\u091A\u093E\u0932\u093F\u0924",
+    policyPaper: "\u0936\u094B\u0927\u092A\u0924\u094D\u0930 \u0915\u093E \u0906\u0927\u093E\u0930",
+    policyExperimental: "\u092A\u094D\u0930\u093E\u092F\u094B\u0917\u093F\u0915",
+    policyMetrics: "\u0926\u094B\u092C\u093E\u0930\u093E \u0909\u092A\u092F\u094B\u0917 \u0915\u093E \u0905\u0902\u0924\u0930\u093E\u0932 (\u091A\u0930\u0923) / \u0926\u094B\u092C\u093E\u0930\u093E \u092A\u0922\u093C\u0928\u0947 \u0915\u0940 \u0905\u0928\u0941\u092E\u093E\u0928\u093F\u0924 \u0938\u0902\u092D\u093E\u0935\u0928\u093E",
+    active: "\u092E\u094C\u091C\u0942\u0926\u093E \u091F\u094B\u0915\u0928",
+    peak: "\u0905\u0927\u093F\u0915\u0924\u092E \u091F\u094B\u0915\u0928",
+    savedTokens: "\u092C\u091A\u093E\u090F \u0917\u090F \u091F\u094B\u0915\u0928",
+    estimatedSavings: "\u0905\u0928\u0941\u092E\u093E\u0928\u093F\u0924 \u092C\u091A\u0924",
+    localCut: "\u0928\u093F\u0936\u094D\u091A\u093F\u0924 \u0928\u093F\u092F\u092E\u094B\u0902 \u0938\u0947 \u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0915\u091F\u094C\u0924\u0940 \u091A\u093E\u0932\u0942 \u0915\u0930\u0947\u0902",
+    localCutHint: "\u0938\u093E\u0930\u093E\u0902\u0936 \u092E\u093E\u0901\u0917\u0947 \u092C\u093F\u0928\u093E \u091F\u0942\u0932 \u0915\u0947 \u092A\u0941\u0930\u093E\u0928\u0947 \u0928\u0924\u0940\u091C\u0947 \u0907\u0938\u0940 \u0921\u093F\u0935\u093E\u0907\u0938 \u092A\u0930 \u091B\u094B\u091F\u0947 \u0915\u0930\u0947\u0902\u0964",
+    cache: "\u0915\u0948\u0936 \u0939\u093F\u091F \u0926\u0930",
+    window: "\u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0935\u093F\u0902\u0921\u094B",
+    offloads: "\u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0928\u0924\u0940\u091C\u0947",
+    cuts: "\u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0915\u091F\u094C\u0924\u0940",
+    folds: "\u091A\u0930\u0923\u094B\u0902 \u0915\u093E \u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923",
+    native: "\u0905\u0902\u0924\u0930\u094D\u0928\u093F\u0939\u093F\u0924 \u0938\u0902\u092A\u0940\u0921\u093C\u0928",
+    selectSession: "\u0938\u0924\u094D\u0930 {id} \u091A\u0941\u0928\u0947\u0902, \u0905\u092A\u0921\u0947\u091F \u0939\u0941\u0906 {date}",
+    controls: "\u0938\u0924\u094D\u0930 \u0928\u093F\u092F\u0902\u0924\u094D\u0930\u0923",
+    choose: "\u0907\u0938\u094D\u0924\u0947\u092E\u093E\u0932 \u0926\u0947\u0916\u0928\u0947 \u092F\u093E \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092C\u0926\u0932\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0938\u0924\u094D\u0930 \u091A\u0941\u0928\u0947\u0902",
+    collapse: "\u092A\u0948\u0928\u0932 \u0938\u092E\u0947\u091F\u0947\u0902",
+    expand: "\u092A\u0948\u0928\u0932 \u092B\u0948\u0932\u093E\u090F\u0901",
+    frozen: "\u0930\u0941\u0915\u093E \u0939\u0941\u0906",
+    notFrozen: "\u0930\u0941\u0915\u093E \u0928\u0939\u0940\u0902 \u0939\u0948",
+    mode: "\u092E\u094B\u0921",
+    modeFusion: "\u0924\u0940\u0928 \u092A\u0930\u0924\u094B\u0902 \u0915\u093E \u0938\u0902\u092F\u094B\u091C\u0928",
+    modePenro: "\u0936\u0941\u0926\u094D\u0927 Penro Loop",
+    modeClassic: "\u0915\u094D\u0932\u093E\u0938\u093F\u0915",
+    waiting: "\u092E\u0949\u0921\u0932 \u0905\u0928\u0941\u0930\u094B\u0927\u094B\u0902 \u0915\u0940 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E \u0939\u0948\u2026",
+    traffic: "\u0936\u0941\u0930\u0941\u0906\u0924 \u0938\u0947 \u0938\u092D\u0940 \u0938\u0924\u094D\u0930 \xB7 \u092A\u094D\u0930\u093E\u092A\u094D\u0924 {received} \xB7 \u0938\u092B\u0932 {successful} \xB7 \u091B\u094B\u091F\u0947 \u0915\u093F\u090F \u0917\u090F {shortened}",
+    listFailed: "\u0938\u0924\u094D\u0930 \u0938\u0942\u091A\u0940 \u0932\u094B\u0921 \u0928\u0939\u0940\u0902 \u0939\u0941\u0908\u0964 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0915\u0947 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902\u0964",
+    notRecent: "\u0938\u0924\u094D\u0930 \u0905\u092C \u0938\u0942\u091A\u0940 \u092E\u0947\u0902 \u0928\u0939\u0940\u0902 \u0939\u0948\u0964 \u0906\u092A \u0905\u092D\u0940 \u092D\u0940 \u0909\u0938\u0915\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0926\u0947\u0916 \u0938\u0915\u0924\u0947 \u0939\u0948\u0902\u0964",
+    statusFailed: "\u0938\u0924\u094D\u0930 \u0915\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0928\u0939\u0940\u0902 \u092E\u093F\u0932\u0940\u0964 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0915\u0947 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902\u0964",
+    refreshing: "\u0938\u094D\u0925\u093F\u0924\u093F \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0939\u094B \u0930\u0939\u0940 \u0939\u0948\u2026",
+    actionFailed: "\u092C\u0926\u0932\u093E\u0935 \u0915\u0940 \u092A\u0941\u0937\u094D\u091F\u093F \u0928\u0939\u0940\u0902 \u0939\u0941\u0908\u0964 \u0938\u094D\u0925\u093F\u0924\u093F \u092B\u093F\u0930 \u0938\u0947 \u091C\u093E\u0901\u091A\u0940 \u091C\u093E \u0930\u0939\u0940 \u0939\u0948\u0964",
+    presetChanged: "\u092A\u094D\u0930\u0940\u0938\u0947\u091F \u092C\u0926\u0932\u0915\u0930 {preset} \u0915\u093F\u092F\u093E \u0917\u092F\u093E\u0964",
+    paused: "\u0907\u0938 \u0938\u0924\u094D\u0930 \u0915\u0947 \u0932\u093F\u090F \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0930\u094B\u0915 \u0926\u093F\u092F\u093E \u0917\u092F\u093E \u0939\u0948\u0964",
+    resumed: "\u0907\u0938 \u0938\u0924\u094D\u0930 \u0915\u0947 \u0932\u093F\u090F \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092B\u093F\u0930 \u0936\u0941\u0930\u0942 \u0939\u0941\u0906\u0964",
+    unavailable: "\u0907\u0938 \u0926\u0943\u0936\u094D\u092F \u092E\u0947\u0902 \u0938\u0924\u094D\u0930 \u0928\u093F\u092F\u0902\u0924\u094D\u0930\u0923 \u0909\u092A\u0932\u092C\u094D\u0927 \u0928\u0939\u0940\u0902 \u0939\u0948\u0902\u0964",
+    reopen: "AGY \u092E\u0947\u0902 Live Compact \u092B\u093F\u0930 \u0916\u094B\u0932\u0947\u0902\u0964",
+    archive: "\u0906\u0928\u0947 \u0935\u093E\u0932\u0947 \u0928\u0924\u0940\u091C\u0947 \u0914\u0930 \u091A\u0930\u0923\u094B\u0902 \u0915\u093E \u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923",
+    ingressOffload: "\u091F\u0942\u0932 \u0915\u0947 \u092C\u0921\u093C\u0947 \u0928\u0924\u0940\u091C\u0947 \u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0915\u0930\u0947\u0902",
+    ingressOffloadHint: "\u092C\u0921\u093C\u0947 \u0928\u0924\u0940\u091C\u0947 \u092E\u093F\u0932\u0924\u0947 \u0939\u0940 \u0909\u0928\u094D\u0939\u0947\u0902 \u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0915\u0930\u0947\u0902\u0964",
+    ingressMinTokens: "\u0938\u0902\u0917\u094D\u0930\u0939 \u0915\u0947 \u0932\u093F\u090F \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u091F\u094B\u0915\u0928",
+    ingressMinTokensHint: "0 (\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F) \u092A\u0930 Penro \u091C\u093C\u0930\u0942\u0930\u0924 \u0915\u0947 \u0905\u0928\u0941\u0938\u093E\u0930 \u0938\u0940\u092E\u093E \u0924\u092F \u0915\u0930\u0924\u093E \u0939\u0948\u0964",
+    stageFold: "\u091A\u0930\u0923\u094B\u0902 \u0915\u093E \u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923",
+    stageFoldHint: "Penro \u0915\u0947 \u091A\u0930\u0923\u094B\u0902 \u0915\u0947 \u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923 \u0915\u094B \u0905\u0932\u0917 \u0938\u0947 \u0928\u093F\u092F\u0902\u0924\u094D\u0930\u093F\u0924 \u0915\u0930\u0924\u093E \u0939\u0948\u0964",
+    penroPreset: "Penro \u092A\u094D\u0930\u0940\u0938\u0947\u091F",
+    penroPresetHint: "\u0938\u0924\u094D\u0930 \u0915\u0947 \u092A\u094D\u0930\u0940\u0938\u0947\u091F \u0915\u094B \u092A\u094D\u0930\u093E\u0925\u092E\u093F\u0915\u0924\u093E \u092E\u093F\u0932\u0924\u0940 \u0939\u0948\u0964",
+    activeWorkHysteresis: "\u0915\u093E\u092E \u0915\u0947 \u0926\u094C\u0930\u093E\u0928 \u091F\u094D\u0930\u093F\u0917\u0930 \u0915\u093E \u0917\u0941\u0923\u0915",
+    activeWorkHysteresisHint: "\u0927\u0928\u093E\u0924\u094D\u092E\u0915 \u0939\u094B\u0928\u093E \u091A\u093E\u0939\u093F\u090F\u0964 \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F 2 \u0939\u0948, paper-v1 \u092E\u0947\u0902 \u0939\u092E\u0947\u0936\u093E 2\u0964",
+    foldConservatism: "\u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923 \u092E\u0947\u0902 \u0938\u093E\u0935\u0927\u093E\u0928\u0940",
+    foldConservatismHint: "\u0938\u094D\u0924\u0930 \u091A\u0941\u0928\u0947\u0902 \u092F\u093E \u0927\u0928\u093E\u0924\u094D\u092E\u0915 \u0917\u0941\u0923\u0915 \u0921\u093E\u0932\u0947\u0902\u0964",
+    limits: "\u0907\u0924\u093F\u0939\u093E\u0938 \u0915\u0940 \u0915\u091F\u094C\u0924\u0940 \u0915\u0940 \u0938\u0940\u092E\u093E\u090F\u0901 \u0914\u0930 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E",
+    chunkMin: "\u092A\u094D\u0930\u0924\u093F \u0915\u091F\u094C\u0924\u0940 \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u091F\u094B\u0915\u0928",
+    chunkMax: "\u092A\u094D\u0930\u0924\u093F \u0915\u091F\u094C\u0924\u0940 \u0905\u0927\u093F\u0915\u0924\u092E \u091F\u094B\u0915\u0928",
+    atLeast: "\u0928\u094D\u092F\u0942\u0928\u0924\u092E: {min}\u0964 \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F: {value}\u0964",
+    turnEndMinGain: "\u092C\u093E\u0930\u0940 \u0915\u0947 \u0905\u0902\u0924 \u092E\u0947\u0902 \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u0936\u0941\u0926\u094D\u0927 \u092C\u091A\u0924",
+    turnEndMinGainHint: "0 (\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F) \u092F\u0939 \u0938\u0940\u092E\u093E \u092C\u0902\u0926 \u0915\u0930\u0924\u093E \u0939\u0948\u0964",
+    keepRoundTokens: "\u092C\u093E\u0930\u0940 \u0915\u0947 \u0905\u0902\u0924 \u092E\u0947\u0902 \u0930\u0941\u0915\u0928\u0947 \u0915\u0940 \u0938\u0940\u092E\u093E",
+    bigGate: "\u0915\u091F\u094C\u0924\u0940 \u0930\u094B\u0915\u0928\u0947 \u0915\u0940 \u0905\u0902\u0924\u093F\u092E \u0938\u0940\u092E\u093E",
+    cooldownMs: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u0947 \u092C\u093E\u0926 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E (\u092E\u093F\u0932\u0940\u0938\u0947\u0915\u0902\u0921)",
+    cooldownMsHint: "0 (\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F) \u092A\u0930 \u0915\u0947\u0935\u0932 \u090F\u0915 \u092C\u093E\u0930 \u091B\u094B\u0921\u093C\u0947\u0902\u0964",
+    summary: "\u0938\u093E\u0930\u093E\u0902\u0936 \u0914\u0930 \u0926\u094B\u092C\u093E\u0930\u093E \u0915\u094B\u0936\u093F\u0936",
+    thresholdRatio: "\u0938\u093E\u0930\u093E\u0902\u0936 \u0938\u0947 \u092A\u0939\u0932\u0947 \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u093E \u0905\u0928\u0941\u092A\u093E\u0924",
+    thresholdRatioHint: "0 \u0938\u0947 \u092C\u0921\u093C\u093E \u0914\u0930 1 \u0938\u0947 \u091B\u094B\u091F\u093E\u0964 \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F: {value}\u0964",
+    headroomTokens: "\u0906\u0930\u0915\u094D\u0937\u093F\u0924 \u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u091F\u094B\u0915\u0928",
+    headroomTokensHint: "\u092C\u093E\u0930\u0940 \u0915\u0947 \u0905\u0902\u0924 \u092E\u0947\u0902 \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u092C\u091A\u0924 \u0915\u0947 \u0932\u093F\u090F \u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0915\u0947 \u0926\u092C\u093E\u0935 \u0915\u0940 \u091C\u093E\u0901\u091A \u092A\u0930 \u0905\u0938\u0930 \u092A\u0921\u093C\u0924\u093E \u0939\u0948\u0964",
+    retainTokens: "\u0939\u093E\u0932 \u0915\u0947 \u0915\u093F\u0924\u0928\u0947 \u091F\u094B\u0915\u0928 \u0930\u0916\u0928\u0947 \u0939\u0948\u0902",
+    retainTokensHint: "\u091F\u094B\u0915\u0928 \u0938\u0940\u092E\u093E \u092E\u0947\u0902 \u0939\u093E\u0932 \u0915\u0940 \u092C\u093E\u0924\u091A\u0940\u0924 \u0915\u0947 \u092A\u0942\u0930\u0947 \u0926\u094C\u0930 \u0930\u0916\u0947\u0902\u0964",
+    maxOverflowRetries: "\u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0938\u0940\u092E\u093E \u092A\u093E\u0930 \u0939\u094B\u0928\u0947 \u092A\u0930 \u092B\u093F\u0930 \u0915\u094B\u0936\u093F\u0936 \u0915\u0930\u0947\u0902",
+    maxOverflowRetriesHint: "\u0905\u0917\u0930 AGY \u0905\u0928\u0941\u0930\u094B\u0927 \u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0935\u093F\u0902\u0921\u094B \u0938\u0947 \u092C\u0921\u093C\u093E \u0939\u094B \u0924\u094B \u090F\u0915 \u092C\u093E\u0930 \u092B\u093F\u0930 \u092D\u0947\u091C\u0947\u0902\u0964"
+  },
+  "bn": {
+    bridge: "Bridge \u09A6\u09BF\u09AF\u09BC\u09C7 \u0985\u09A8\u09C1\u09B0\u09CB\u09A7 \u09B8\u0982\u0995\u09CB\u099A\u09A8",
+    bridgeIntro: "Bridge \u098F\u0987 \u09A1\u09BF\u09AD\u09BE\u0987\u09B8\u09C7\u0987 \u09AE\u09A1\u09C7\u09B2\u09C7\u09B0 \u0985\u09A8\u09C1\u09B0\u09CB\u09A7 \u09B8\u0982\u0995\u09C1\u099A\u09BF\u09A4 \u0995\u09B0\u09C7\u0964 \u098F\u099F\u09BF \u0986\u09AA\u09A8\u09BE\u09B0 Windows \u0985\u09CD\u09AF\u09BE\u0995\u09BE\u0989\u09A8\u09CD\u099F\u09C7 \u09B8\u09BE\u0987\u09A8-\u0987\u09A8\u09C7\u09B0 \u09B8\u09AE\u09AF\u09BC \u099A\u09BE\u09B2\u09BE\u09A8\u09CB\u09B0 \u099C\u09A8\u09CD\u09AF \u098F\u0995\u099F\u09BF \u0995\u09BE\u099C \u09AF\u09CB\u0997 \u0995\u09B0\u09C7 \u098F\u09AC\u0982 \u09AE\u09A1\u09C7\u09B2\u09C7\u09B0 \u09A0\u09BF\u0995\u09BE\u09A8\u09BE \u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09A3 \u0995\u09B0\u09C7\u0964 \u09AC\u09A8\u09CD\u09A7 \u09AC\u09BE \u0986\u09A8\u0987\u09A8\u09B8\u09CD\u099F\u09B2 \u0995\u09B0\u09B2\u09C7 \u0986\u0997\u09C7\u09B0 \u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09AB\u09BF\u09B0\u09C7 \u0986\u09B8\u09C7\u0964",
+    bridgeLoading: "Bridge \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    bridgeRetry: "Bridge \u0986\u09AC\u09BE\u09B0 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    bridgeReadError: "Bridge-\u098F\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u099C\u09BE\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964",
+    bridgeRestart: "\u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u0995\u09BE\u09B0\u09CD\u09AF\u0995\u09B0 \u0995\u09B0\u09A4\u09C7 AGY \u09AA\u09C1\u09B0\u09CB\u09AA\u09C1\u09B0\u09BF \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u0996\u09C1\u09B2\u09C1\u09A8\u0964",
+    bridgeConflict: "\u09AE\u09A1\u09C7\u09B2\u09C7\u09B0 \u09A0\u09BF\u0995\u09BE\u09A8\u09BE \u09AC\u09BE \u099A\u09BE\u09B2\u09C1\u09B0 \u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u0986\u0997\u09C7 \u09A5\u09C7\u0995\u09C7\u0987 \u09A5\u09BE\u0995\u09BE\u09AF\u09BC Bridge \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09BE \u09AF\u09BE\u099A\u09CD\u099B\u09C7 \u09A8\u09BE\u0964",
+    bridgeLegacy: "\u0986\u0997\u09C7 Bridge-\u098F\u09B0 \u09AA\u09C1\u09B0\u09CB\u09A8\u09CB \u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09AB\u09BF\u09B0\u09BF\u09AF\u09BC\u09C7 \u0986\u09A8\u09C1\u09A8\u0964",
+    bridgeDenied: "Windows \u09B8\u09BE\u0987\u09A8-\u0987\u09A8\u09C7\u09B0 \u0995\u09BE\u099C \u09AF\u09CB\u0997 \u0995\u09B0\u09BE\u09B0 \u0985\u09A8\u09C1\u09AE\u09A4\u09BF \u09A6\u09C7\u09AF\u09BC\u09A8\u09BF\u0964",
+    bridgeFailed: "Bridge \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AC\u09BE\u09A4\u09BF\u09B2 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    bridgeChanged: "\u0985\u09A8\u09CD\u09AF \u0989\u0987\u09A8\u09CD\u09A1\u09CB\u09A4\u09C7 \u098F\u0987 \u09B8\u09C7\u099F\u09BF\u0982 \u09AC\u09A6\u09B2\u09C7\u099B\u09C7\u0964",
+    bridgeDraining: "\u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8 \u099A\u09BE\u09B2\u09BF\u09AF\u09BC\u09C7 \u09AF\u09C7\u09A4\u09C7 \u09AA\u09BE\u09B0\u09AC\u09C7\u09A8\u0964 AGY \u09A5\u09C7\u0995\u09C7 \u09AC\u09C7\u09B0 \u09B9\u09B2\u09C7 \u09B8\u0982\u09AF\u09CB\u0997 \u09AC\u09A8\u09CD\u09A7 \u09B9\u09AC\u09C7\u0964",
+    bridgeReverted: "Windows-\u098F\u09B0 \u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09AC\u09A6\u09B2\u09C7\u099B\u09C7\u0964 Bridge \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    bridgeRestoring: "Bridge \u09AA\u09C1\u09A8\u09B0\u09C1\u09A6\u09CD\u09A7\u09BE\u09B0 \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    on: "\u099A\u09BE\u09B2\u09C1",
+    off: "\u09AC\u09A8\u09CD\u09A7",
+    language: "\u09AD\u09BE\u09B7\u09BE",
+    languageAuto: "\u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC (AGY \u0985\u09A8\u09C1\u09AF\u09BE\u09AF\u09BC\u09C0)",
+    languageHint: "\u09B8\u0999\u09CD\u0997\u09C7 \u09B8\u0999\u09CD\u0997\u09C7\u0987 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09A6\u09C7\u0996\u09A4\u09C7 \u09AA\u09BE\u09AC\u09C7\u09A8\u0964 \u09AD\u09BE\u09B7\u09BE \u09A7\u09B0\u09C7 \u09B0\u09BE\u0996\u09A4\u09C7 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09C1\u09A8\u0964",
+    advanced: "\u0989\u09A8\u09CD\u09A8\u09A4 \u09B8\u09C7\u099F\u09BF\u0982\u09B8",
+    allSessions: "\u09B8\u09AC \u09B8\u09C7\u09B6\u09A8",
+    settingsHint: "\u09B6\u09C1\u09A7\u09C1 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09B9\u09AF\u09BC\u0964 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F \u09AE\u09BE\u09A8 \u09AA\u09C7\u09A4\u09C7 \u0998\u09B0 \u0996\u09BE\u09B2\u09BF \u09B0\u09BE\u0996\u09C1\u09A8 \u09AC\u09BE \u09B0\u09BF\u09B8\u09C7\u099F \u0995\u09B0\u09C1\u09A8\u0964",
+    save: "\u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3",
+    discard: "\u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09AC\u09BE\u09A4\u09BF\u09B2",
+    refresh: "\u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6",
+    reset: "\u09B0\u09BF\u09B8\u09C7\u099F",
+    inherit: "\u09A1\u09BF\u09AB\u09B2\u09CD\u099F \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8",
+    defaultValue: "\u09A1\u09BF\u09AB\u09B2\u09CD\u099F: {value}",
+    custom: "\u09A8\u09BF\u099C\u09B8\u09CD\u09AC \u0997\u09C1\u09A3\u0995",
+    positive: "\u09A7\u09A8\u09BE\u09A4\u09CD\u09AE\u0995 \u0997\u09C1\u09A3\u0995",
+    auto: "\u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC",
+    light: "\u09B9\u09BE\u09B2\u0995\u09BE",
+    standard: "\u09B8\u09BE\u09A7\u09BE\u09B0\u09A3",
+    retryOnce: "\u098F\u0995\u09AC\u09BE\u09B0 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE (\u09A1\u09BF\u09AB\u09B2\u09CD\u099F)",
+    loading: "\u09B2\u09CB\u09A1 \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    saving: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    saved: "\u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    dirty: "\u0985\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8: {count}",
+    invalid: "\u09AE\u09BE\u09A8\u099F\u09BF \u09B8\u09A0\u09BF\u0995 \u09A8\u09AF\u09BC",
+    fix: "\u099A\u09BF\u09B9\u09CD\u09A8\u09BF\u09A4 \u0998\u09B0\u0997\u09C1\u09B2\u09CB \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    loadFailed: "\u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09B2\u09CB\u09A1 \u09B9\u09AF\u09BC\u09A8\u09BF\u0964 \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6 \u0995\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    changed: "\u0985\u09A8\u09CD\u09AF \u099C\u09BE\u09AF\u09BC\u0997\u09BE\u09AF\u09BC \u09B8\u09C7\u099F\u09BF\u0982\u09B8 \u09AC\u09A6\u09B2\u09C7\u099B\u09C7\u0964 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3\u09C7\u09B0 \u0986\u0997\u09C7 \u0986\u09AA\u09A8\u09BE\u09B0 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8\u0997\u09C1\u09B2\u09CB \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    saveFailed: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u0986\u09AA\u09A8\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AA\u09BE\u09A6\u09A8\u09BE \u09B0\u09BE\u0996\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964 \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6 \u0995\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    connecting: "AGY-\u098F\u09B0 \u09B8\u0999\u09CD\u0997\u09C7 \u09B8\u0982\u09AF\u09CB\u0997 \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    sessions: "\u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09B8\u09C7\u09B6\u09A8",
+    refreshList: "\u09A4\u09BE\u09B2\u09BF\u0995\u09BE \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6",
+    empty: "\u0995\u09CB\u09A8\u09CB \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09B8\u09C7\u09B6\u09A8 \u09A8\u09C7\u0987\u0964",
+    currentId: "\u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u0986\u0987\u09A1\u09BF",
+    freeze: "\u09B8\u0982\u0995\u09CB\u099A\u09A8 \u09A5\u09BE\u09AE\u09BE\u09A8",
+    resume: "\u09B8\u0982\u0995\u09CB\u099A\u09A8 \u0986\u09AC\u09BE\u09B0 \u099A\u09BE\u09B2\u09BE\u09A8",
+    refreshStatus: "\u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6",
+    preset: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BF\u09B8\u09C7\u099F",
+    policyLatest: "\u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC",
+    policyPaper: "\u0997\u09AC\u09C7\u09B7\u09A3\u09BE\u09AA\u09A4\u09CD\u09B0\u09C7\u09B0 \u09AE\u09BE\u09A8",
+    policyExperimental: "\u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995",
+    policyMetrics: "\u09AA\u09C1\u09A8\u0983\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0\u09C7\u09B0 \u09AC\u09CD\u09AF\u09AC\u09A7\u09BE\u09A8 (\u09A7\u09BE\u09AA) / \u09AA\u09C1\u09A8\u09B0\u09BE\u09AF\u09BC \u09AA\u09A1\u09BC\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AD\u09BE\u09AC\u09A8\u09BE",
+    active: "\u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u099F\u09CB\u0995\u09C7\u09A8",
+    peak: "\u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u099F\u09CB\u0995\u09C7\u09A8",
+    savedTokens: "\u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC\u09C0 \u099F\u09CB\u0995\u09C7\u09A8\u09C7\u09B0 \u09B8\u0982\u0996\u09CD\u09AF\u09BE",
+    estimatedSavings: "\u0986\u09A8\u09C1\u09AE\u09BE\u09A8\u09BF\u0995 \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC",
+    localCut: "\u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09A8\u09BF\u09AF\u09BC\u09AE\u09C7 \u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC \u099B\u09BE\u0981\u099F\u09BE\u0987 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09C1\u09A8",
+    localCutHint: "\u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09A8\u09BE \u099A\u09C7\u09AF\u09BC\u09C7 \u099F\u09C1\u09B2\u09C7\u09B0 \u09AA\u09C1\u09B0\u09CB\u09A8\u09CB \u09AB\u09B2\u09BE\u09AB\u09B2 \u098F\u0987 \u09A1\u09BF\u09AD\u09BE\u0987\u09B8\u09C7\u0987 \u099B\u09CB\u099F \u0995\u09B0\u09C1\u09A8\u0964",
+    cache: "\u0995\u09CD\u09AF\u09BE\u09B6 \u09B9\u09BF\u099F\u09C7\u09B0 \u09B9\u09BE\u09B0",
+    window: "\u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F \u0989\u0987\u09A8\u09CD\u09A1\u09CB",
+    offloads: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2",
+    cuts: "\u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC \u099B\u09BE\u0981\u099F\u09BE\u0987",
+    folds: "\u09A7\u09BE\u09AA\u09C7\u09B0 \u09B8\u09BE\u09B0\u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA",
+    native: "\u0985\u09A8\u09CD\u09A4\u09B0\u09CD\u09A8\u09BF\u09B0\u09CD\u09AE\u09BF\u09A4 \u09B8\u0982\u0995\u09CB\u099A\u09A8",
+    selectSession: "\u09B8\u09C7\u09B6\u09A8 {id} \u09AC\u09BE\u099B\u09C1\u09A8, \u0986\u09AA\u09A1\u09C7\u099F\u09C7\u09B0 \u09B8\u09AE\u09AF\u09BC {date}",
+    controls: "\u09B8\u09C7\u09B6\u09A8 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3",
+    choose: "\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u09A6\u09C7\u0996\u09A4\u09C7 \u09AC\u09BE \u09B8\u0982\u0995\u09CB\u099A\u09A8 \u09AC\u09A6\u09B2\u09BE\u09A4\u09C7 \u09B8\u09C7\u09B6\u09A8 \u09AC\u09BE\u099B\u09C1\u09A8",
+    collapse: "\u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u0997\u09C1\u099F\u09BE\u09A8",
+    expand: "\u09AA\u09CD\u09AF\u09BE\u09A8\u09C7\u09B2 \u0996\u09C1\u09B2\u09C1\u09A8",
+    frozen: "\u09B8\u09CD\u09A5\u0997\u09BF\u09A4",
+    notFrozen: "\u09B8\u09CD\u09A5\u0997\u09BF\u09A4 \u09A8\u09AF\u09BC",
+    mode: "\u09AE\u09CB\u09A1",
+    modeFusion: "\u09A4\u09BF\u09A8 \u09B8\u09CD\u09A4\u09B0\u09C7\u09B0 \u09B8\u09AE\u09A8\u09CD\u09AC\u09AF\u09BC",
+    modePenro: "\u09AC\u09BF\u09B6\u09C1\u09A6\u09CD\u09A7 Penro Loop",
+    modeClassic: "\u0995\u09CD\u09B2\u09BE\u09B8\u09BF\u0995",
+    waiting: "\u09AE\u09A1\u09C7\u09B2\u09C7\u09B0 \u0985\u09A8\u09C1\u09B0\u09CB\u09A7\u09C7\u09B0 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE\u09AF\u09BC\u2026",
+    traffic: "\u099A\u09BE\u09B2\u09C1\u09B0 \u09AA\u09B0 \u09A5\u09C7\u0995\u09C7 \u09B8\u09AC \u09B8\u09C7\u09B6\u09A8 \xB7 \u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09A4 {received} \xB7 \u09B8\u09AB\u09B2 {successful} \xB7 \u09B8\u0982\u0995\u09CD\u09B7\u09BF\u09AA\u09CD\u09A4 \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7 {shortened}",
+    listFailed: "\u09B8\u09C7\u09B6\u09A8 \u09A4\u09BE\u09B2\u09BF\u0995\u09BE \u09B2\u09CB\u09A1 \u09B9\u09AF\u09BC\u09A8\u09BF\u0964 \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6 \u0995\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    notRecent: "\u09B8\u09C7\u09B6\u09A8\u099F\u09BF \u0986\u09B0 \u09A4\u09BE\u09B2\u09BF\u0995\u09BE\u09AF\u09BC \u09A8\u09C7\u0987\u0964 \u098F\u0996\u09A8\u0993 \u098F\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09A6\u09C7\u0996\u09A4\u09C7 \u09AA\u09BE\u09B0\u09AC\u09C7\u09A8\u0964",
+    statusFailed: "\u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u099C\u09BE\u09A8\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6 \u0995\u09B0\u09C7 \u0986\u09AC\u09BE\u09B0 \u099A\u09C7\u09B7\u09CD\u099F\u09BE \u0995\u09B0\u09C1\u09A8\u0964",
+    refreshing: "\u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6 \u09B9\u099A\u09CD\u099B\u09C7\u2026",
+    actionFailed: "\u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF\u0964 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u0986\u09AC\u09BE\u09B0 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u0964",
+    presetChanged: "\u09AA\u09CD\u09B0\u09BF\u09B8\u09C7\u099F \u09AC\u09A6\u09B2\u09C7 {preset} \u0995\u09B0\u09BE \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    paused: "\u098F\u0987 \u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u09B8\u0982\u0995\u09CB\u099A\u09A8 \u09A5\u09BE\u09AE\u09BE\u09A8\u09CB \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    resumed: "\u098F\u0987 \u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u09B8\u0982\u0995\u09CB\u099A\u09A8 \u0986\u09AC\u09BE\u09B0 \u099A\u09BE\u09B2\u09C1 \u09B9\u09AF\u09BC\u09C7\u099B\u09C7\u0964",
+    unavailable: "\u098F\u0987 \u09AD\u09BF\u0989\u09A4\u09C7 \u09B8\u09C7\u09B6\u09A8 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3 \u0995\u09B0\u09BE \u09AF\u09BE\u09AF\u09BC \u09A8\u09BE\u0964",
+    reopen: "AGY-\u09A4\u09C7 Live Compact \u0986\u09AC\u09BE\u09B0 \u0996\u09C1\u09B2\u09C1\u09A8\u0964",
+    archive: "\u0986\u0997\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 \u0993 \u09A7\u09BE\u09AA\u09C7\u09B0 \u09B8\u09BE\u09B0\u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA",
+    ingressOffload: "\u099F\u09C1\u09B2\u09C7\u09B0 \u09AC\u09A1\u09BC \u09AB\u09B2\u09BE\u09AB\u09B2 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3",
+    ingressOffloadHint: "\u09AC\u09A1\u09BC \u09AB\u09B2\u09BE\u09AB\u09B2 \u09AA\u09BE\u0993\u09AF\u09BC\u09BE\u09AE\u09BE\u09A4\u09CD\u09B0 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09C1\u09A8\u0964",
+    ingressMinTokens: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u099F\u09CB\u0995\u09C7\u09A8",
+    ingressMinTokensHint: "0 (\u09A1\u09BF\u09AB\u09B2\u09CD\u099F) \u09B9\u09B2\u09C7 Penro \u09AA\u09CD\u09B0\u09AF\u09BC\u09CB\u099C\u09A8\u09AE\u09A4\u09CB \u09B8\u09C0\u09AE\u09BE \u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09A3 \u0995\u09B0\u09C7\u0964",
+    stageFold: "\u09A7\u09BE\u09AA\u09C7\u09B0 \u09B8\u09BE\u09B0\u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA",
+    stageFoldHint: "Penro-\u09B0 \u09A7\u09BE\u09AA\u09C7\u09B0 \u09B8\u09BE\u09B0\u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA \u0986\u09B2\u09BE\u09A6\u09BE\u09AD\u09BE\u09AC\u09C7 \u09A8\u09BF\u09AF\u09BC\u09A8\u09CD\u09A4\u09CD\u09B0\u09A3 \u0995\u09B0\u09C7\u0964",
+    penroPreset: "Penro \u09AA\u09CD\u09B0\u09BF\u09B8\u09C7\u099F",
+    penroPresetHint: "\u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BF\u09B8\u09C7\u099F \u0985\u0997\u09CD\u09B0\u09BE\u09A7\u09BF\u0995\u09BE\u09B0 \u09AA\u09BE\u09AF\u09BC\u0964",
+    activeWorkHysteresis: "\u0995\u09BE\u099C \u099A\u09B2\u09BE\u0995\u09BE\u09B2\u09C0\u09A8 \u099F\u09CD\u09B0\u09BF\u0997\u09BE\u09B0\u09C7\u09B0 \u0997\u09C1\u09A3\u0995",
+    activeWorkHysteresisHint: "\u09A7\u09A8\u09BE\u09A4\u09CD\u09AE\u0995 \u09B9\u09A4\u09C7 \u09B9\u09AC\u09C7\u0964 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F 2, paper-v1-\u098F\u09B0 \u099C\u09A8\u09CD\u09AF \u09B8\u09B0\u09CD\u09AC\u09A6\u09BE 2\u0964",
+    foldConservatism: "\u09A7\u09BE\u09AA \u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA\u09C7\u09B0 \u09B8\u09A4\u09B0\u09CD\u0995\u09A4\u09BE",
+    foldConservatismHint: "\u098F\u0995\u099F\u09BF \u09B8\u09CD\u09A4\u09B0 \u09AC\u09BE\u099B\u09C1\u09A8 \u09AC\u09BE \u09A7\u09A8\u09BE\u09A4\u09CD\u09AE\u0995 \u0997\u09C1\u09A3\u0995 \u09B2\u09BF\u0996\u09C1\u09A8\u0964",
+    limits: "\u0987\u09A4\u09BF\u09B9\u09BE\u09B8 \u099B\u09BE\u0981\u099F\u09BE\u0987\u09AF\u09BC\u09C7\u09B0 \u09B8\u09C0\u09AE\u09BE \u0993 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE",
+    chunkMin: "\u09AA\u09CD\u09B0\u09A4\u09BF \u099B\u09BE\u0981\u099F\u09BE\u0987\u09AF\u09BC\u09C7 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u099F\u09CB\u0995\u09C7\u09A8",
+    chunkMax: "\u09AA\u09CD\u09B0\u09A4\u09BF \u099B\u09BE\u0981\u099F\u09BE\u0987\u09AF\u09BC\u09C7 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u099F\u09CB\u0995\u09C7\u09A8",
+    atLeast: "\u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE: {min}\u0964 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F: {value}\u0964",
+    turnEndMinGain: "\u09AA\u09BE\u09B2\u09BE \u09B6\u09C7\u09B7\u09C7 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09A8\u09BF\u099F \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC",
+    turnEndMinGainHint: "0 (\u09A1\u09BF\u09AB\u09B2\u09CD\u099F) \u098F\u0987 \u09B8\u09C0\u09AE\u09BE \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7\u0964",
+    keepRoundTokens: "\u09AA\u09BE\u09B2\u09BE \u09B6\u09C7\u09B7\u09C7 \u09A5\u09BE\u09AE\u09BE\u09B0 \u09B8\u09C0\u09AE\u09BE",
+    bigGate: "\u099B\u09BE\u0981\u099F\u09BE\u0987 \u09AC\u09A8\u09CD\u09A7\u09C7\u09B0 \u099A\u09C2\u09A1\u09BC\u09BE\u09A8\u09CD\u09A4 \u09B8\u09C0\u09AE\u09BE",
+    cooldownMs: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u09AA\u09B0 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE (\u09AE\u09BF\u09B2\u09BF\u09B8\u09C7\u0995\u09C7\u09A8\u09CD\u09A1)",
+    cooldownMsHint: "0 (\u09A1\u09BF\u09AB\u09B2\u09CD\u099F) \u09B9\u09B2\u09C7 \u09B6\u09C1\u09A7\u09C1 \u098F\u0995\u09AC\u09BE\u09B0 \u09AC\u09BE\u09A6 \u09AF\u09BE\u09AF\u09BC\u0964",
+    summary: "\u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u0993 \u09AA\u09C1\u09A8\u09B0\u09BE\u09AF\u09BC \u099A\u09C7\u09B7\u09CD\u099F\u09BE",
+    thresholdRatio: "\u09B8\u09BE\u09B0\u09BE\u0982\u09B6\u09C7\u09B0 \u0986\u0997\u09C7 \u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u0985\u09A8\u09C1\u09AA\u09BE\u09A4",
+    thresholdRatioHint: "0-\u098F\u09B0 \u09AC\u09C7\u09B6\u09BF \u098F\u09AC\u0982 1-\u098F\u09B0 \u0995\u09AE\u0964 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F: {value}\u0964",
+    headroomTokens: "\u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u099F\u09CB\u0995\u09C7\u09A8",
+    headroomTokensHint: "\u09AA\u09BE\u09B2\u09BE \u09B6\u09C7\u09B7\u09C7 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC\u09C7\u09B0 \u099C\u09A8\u09CD\u09AF \u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F\u09C7\u09B0 \u099A\u09BE\u09AA \u09AF\u09BE\u099A\u09BE\u0987\u09AF\u09BC\u09C7 \u09AA\u09CD\u09B0\u09AD\u09BE\u09AC \u09AB\u09C7\u09B2\u09C7\u0964",
+    retainTokens: "\u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09AF\u09C7 \u099F\u09CB\u0995\u09C7\u09A8\u0997\u09C1\u09B2\u09CB \u09B0\u09BE\u0996\u09BE \u09B9\u09AC\u09C7",
+    retainTokensHint: "\u099F\u09CB\u0995\u09C7\u09A8 \u09B8\u09C0\u09AE\u09BE\u09B0 \u09AE\u09A7\u09CD\u09AF\u09C7 \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u0995\u09A5\u09CB\u09AA\u0995\u09A5\u09A8\u09C7\u09B0 \u09B8\u09AE\u09CD\u09AA\u09C2\u09B0\u09CD\u09A3 \u09AA\u09BE\u09B2\u09BE \u09B0\u09BE\u0996\u09C1\u09A8\u0964",
+    maxOverflowRetries: "\u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F\u09C7\u09B0 \u09B8\u09C0\u09AE\u09BE \u099B\u09BE\u09A1\u09BC\u09BE\u09B2\u09C7 \u09AA\u09C1\u09A8\u09B0\u09BE\u09AF\u09BC \u099A\u09C7\u09B7\u09CD\u099F\u09BE",
+    maxOverflowRetriesHint: "AGY-\u098F\u09B0 \u0985\u09A8\u09C1\u09B0\u09CB\u09A7 \u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F \u0989\u0987\u09A8\u09CD\u09A1\u09CB \u099B\u09BE\u09A1\u09BC\u09BE\u09B2\u09C7 \u0986\u09B0 \u098F\u0995\u09AC\u09BE\u09B0 \u09AA\u09BE\u09A0\u09BE\u09A8\u0964"
+  },
+  "si": {
+    bridge: "Bridge \u0DB8\u0D9F\u0DD2\u0DB1\u0DCA \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DCA \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA",
+    bridgeIntro: "Bridge \u0DB8\u0DD9\u0DB8 \u0D8B\u0DB4\u0DCF\u0D82\u0D9C\u0DBA\u0DDA\u0DAF\u0DD3\u0DB8 \u0D86\u0D9A\u0DD8\u0DAD\u0DD2\u0DBA\u0DA7 \u0DBA\u0DC0\u0DB1 \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DCA \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0D9A\u0DBB\u0DBA\u0DD2. \u0D91\u0DBA \u0D94\u0DB6\u0DDA Windows \u0D9C\u0DD2\u0DAB\u0DD4\u0DB8\u0DA7 \u0DB4\u0DD2\u0DC0\u0DD2\u0DC3\u0DD3\u0DB8\u0DDA \u0D9A\u0DCF\u0DBB\u0DCA\u0DBA\u0DBA\u0D9A\u0DCA \u0D91\u0D9A\u0DCA \u0D9A\u0DBB \u0D86\u0D9A\u0DD8\u0DAD\u0DD2\u0DBA\u0DDA \u0DBD\u0DD2\u0DB4\u0DD2\u0DB1\u0DBA \u0DC3\u0D9A\u0DC3\u0DBA\u0DD2. \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DC5 \u0DC0\u0DD2\u0DA7 \u0DC4\u0DDD \u0D89\u0DC0\u0DAD\u0DCA \u0D9A\u0DC5 \u0DC0\u0DD2\u0DA7 \u0DB4\u0DD9\u0DBB \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DBA\u0DC5\u0DD2 \u0DB4\u0DD2\u0DC4\u0DD2\u0DA7\u0DD4\u0DC0\u0DBA\u0DD2.",
+    bridgeLoading: "Bridge \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DBB\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    bridgeRetry: "Bridge \u0DB1\u0DD0\u0DC0\u0DAD \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DBB\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    bridgeReadError: "Bridge \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0D9A\u0DD2\u0DBA\u0DC0\u0DD2\u0DBA \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A.",
+    bridgeRestart: "\u0DC0\u0DD9\u0DB1\u0DC3 \u0DBA\u0DD9\u0DAF\u0DD3\u0DB8\u0DA7 AGY \u0DC3\u0DB8\u0DCA\u0DB4\u0DD6\u0DBB\u0DCA\u0DAB\u0DBA\u0DD9\u0DB1\u0DCA \u0DC0\u0DC3\u0DCF \u0DB1\u0DD0\u0DC0\u0DAD \u0DC0\u0DD2\u0DC0\u0DD8\u0DAD \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    bridgeConflict: "\u0DAF\u0DD0\u0DB1\u0DA7 \u0D87\u0DAD\u0DD2 \u0D86\u0D9A\u0DD8\u0DAD\u0DD2 \u0DBD\u0DD2\u0DB4\u0DD2\u0DB1\u0DBA \u0DC4\u0DDD \u0D86\u0DBB\u0DB8\u0DCA\u0DB7\u0D9A \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8 \u0DB1\u0DD2\u0DC3\u0DCF Bridge \u0D87\u0DBB\u0DB9\u0DD2\u0DBA \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A.",
+    bridgeLegacy: "\u0DB4\u0DC5\u0DB8\u0DD4\u0DC0 \u0DB4\u0DD0\u0DBB\u0DAB\u0DD2 Bridge \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DBA\u0DC5\u0DD2 \u0DB4\u0DD2\u0DC4\u0DD2\u0DA7\u0DD4\u0DC0\u0DB1\u0DCA\u0DB1.",
+    bridgeDenied: "Windows \u0DB4\u0DD2\u0DC0\u0DD2\u0DC3\u0DD3\u0DB8\u0DDA \u0D9A\u0DCF\u0DBB\u0DCA\u0DBA\u0DBA\u0DA7 \u0D85\u0DC0\u0DC3\u0DBB \u0DAF\u0DD4\u0DB1\u0DCA\u0DB1\u0DDA \u0DB1\u0DD0\u0DAD.",
+    bridgeFailed: "Bridge \u0D86\u0DBB\u0DB8\u0DCA\u0DB7 \u0D9A\u0DC5 \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A\u0DD2 \u0DC0\u0DD2\u0DBA. \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0D86\u0DB4\u0DC3\u0DD4 \u0DC4\u0DD0\u0DBB\u0DC0\u0DD2\u0DAB\u0DD2.",
+    bridgeChanged: "\u0DC0\u0DD9\u0DB1\u0DAD\u0DCA \u0D9A\u0DC0\u0DD4\u0DC5\u0DD4\u0DC0\u0D9A \u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8 \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA \u0D9A\u0DBB \u0D87\u0DAD.",
+    bridgeDraining: "\u0DAF\u0DD0\u0DB1\u0DA7 \u0D87\u0DAD\u0DD2 \u0DC3\u0DD0\u0DC3\u0DD2 \u0DAF\u0DD2\u0D9C\u0DA7\u0DB8 \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0D9A\u0DC5 \u0DC4\u0DD0\u0D9A. AGY \u0DC0\u0DD9\u0DAD\u0DD2\u0DB1\u0DCA \u0D89\u0DC0\u0DAD\u0DCA \u0DC0\u0DD6 \u0DC0\u0DD2\u0DA7 \u0DC3\u0DB8\u0DCA\u0DB6\u0DB1\u0DCA\u0DB0\u0DAD\u0DCF\u0DC0 \u0DC0\u0DD0\u0DC3\u0DDA.",
+    bridgeReverted: "Windows \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA \u0DC0\u0DD2\u0DBA. Bridge \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB \u0D87\u0DAD.",
+    bridgeRestoring: "Bridge \u0DBA\u0DC5\u0DD2 \u0DB4\u0DD2\u0DC4\u0DD2\u0DA7\u0DD4\u0DC0\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    on: "\u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA\u0DBA\u0DD2",
+    off: "\u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA\u0DBA\u0DD2",
+    language: "\u0DB7\u0DCF\u0DC2\u0DCF\u0DC0",
+    languageAuto: "\u0DC3\u0DCA\u0DC0\u0DBA\u0D82\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA (AGY \u0D85\u0DB1\u0DD4\u0DC0)",
+    languageHint: "\u0DC0\u0DD9\u0DB1\u0DC3 \u0DC0\u0DC4\u0DCF\u0DB8 \u0DAF\u0DD2\u0DC3\u0DCA\u0DC0\u0DDA. \u0DB7\u0DCF\u0DC2\u0DCF\u0DC0 \u0DAD\u0DB6\u0DCF \u0D9C\u0DD0\u0DB1\u0DD3\u0DB8\u0DA7 \u0DC3\u0DD4\u0DBB\u0D9A\u0DD2\u0DB1\u0DCA\u0DB1.",
+    advanced: "\u0D8B\u0DC3\u0DC3\u0DCA \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA",
+    allSessions: "\u0DC3\u0DD2\u0DBA\u0DBD\u0DD4 \u0DC3\u0DD0\u0DC3\u0DD2",
+    settingsHint: "\u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0DB4\u0DB8\u0DAB\u0D9A\u0DCA \u0DC3\u0DD4\u0DBB\u0DD0\u0D9A\u0DDA. \u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA \u0DC3\u0DB3\u0DC4\u0DCF \u0D9A\u0DCA\u0DC2\u0DDA\u0DAD\u0DCA\u200D\u0DBB\u0DBA \u0DC4\u0DD2\u0DC3\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1 \u0DC4\u0DDD \u0DBA\u0DC5\u0DD2 \u0DC3\u0D9A\u0DC3\u0DB1\u0DCA\u0DB1.",
+    save: "\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DC3\u0DD4\u0DBB\u0D9A\u0DD2\u0DB1\u0DCA\u0DB1",
+    discard: "\u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0D89\u0DC0\u0DAD\u0DBD\u0DB1\u0DCA\u0DB1",
+    refresh: "\u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    reset: "\u0DBA\u0DC5\u0DD2 \u0DC3\u0D9A\u0DC3\u0DB1\u0DCA\u0DB1",
+    inherit: "\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    defaultValue: "\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA: {value}",
+    custom: "\u0D85\u0DB7\u0DD2\u0DBB\u0DD4\u0DA0\u0DD2 \u0D9C\u0DD4\u0DAB\u0D9A\u0DBA",
+    positive: "\u0DB0\u0DB1 \u0D9C\u0DD4\u0DAB\u0D9A\u0DBA",
+    auto: "\u0DC3\u0DCA\u0DC0\u0DBA\u0D82\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA",
+    light: "\u0DC3\u0DD0\u0DC4\u0DD0\u0DBD\u0DCA\u0DBD\u0DD4",
+    standard: "\u0DC3\u0DB8\u0DCA\u0DB8\u0DAD",
+    retryOnce: "\u0DAD\u0DC0\u0DAD\u0DCA \u0DC0\u0DBB\u0D9A\u0DCA \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1 (\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA)",
+    loading: "\u0DB4\u0DD6\u0DBB\u0DAB\u0DBA \u0DC0\u0DD9\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    saving: "\u0DC3\u0DD4\u0DBB\u0D9A\u0DD2\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    saved: "\u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0DC3\u0DD4\u0DBB\u0D9A\u0DD2\u0DB1 \u0DBD\u0DAF\u0DD3.",
+    dirty: "\u0DB1\u0DDC\u0DC3\u0DD4\u0DBB\u0DD0\u0D9A\u0DD2 \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA: {count}",
+    invalid: "\u0DC0\u0DBD\u0D82\u0D9C\u0DD4 \u0DB1\u0DDC\u0DC0\u0DB1 \u0D85\u0D9C\u0DBA\u0D9A\u0DD2",
+    fix: "\u0D8B\u0DAF\u0DCA\u0DAF\u0DD3\u0DB4\u0DB1\u0DBA \u0D9A\u0DC5 \u0D9A\u0DCA\u0DC2\u0DDA\u0DAD\u0DCA\u200D\u0DBB \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    loadFailed: "\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DB4\u0DD6\u0DBB\u0DAB\u0DBA \u0D9A\u0DC5 \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A. \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB \u0DB1\u0DD0\u0DC0\u0DAD \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    changed: "\u0DC0\u0DD9\u0DB1\u0DAD\u0DCA \u0DAD\u0DD0\u0DB1\u0D9A \u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DCA \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA \u0D9A\u0DBB \u0D87\u0DAD. \u0DC3\u0DD4\u0DBB\u0DD0\u0D9A\u0DD3\u0DB8\u0DA7 \u0DB4\u0DD9\u0DBB \u0D94\u0DB6\u0DDA \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    saveFailed: "\u0DC3\u0DD4\u0DBB\u0DD0\u0D9A\u0DD2\u0DBA \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A. \u0D94\u0DB6\u0DDA \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA\u0D9A\u0DB8\u0DCA \u0DAD\u0DC0\u0DB8\u0DAD\u0DCA \u0D87\u0DAD. \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB \u0DB1\u0DD0\u0DC0\u0DAD \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    connecting: "AGY \u0DC0\u0DD9\u0DAD \u0DC3\u0DB8\u0DCA\u0DB6\u0DB1\u0DCA\u0DB0 \u0DC0\u0DD9\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    sessions: "\u0DB8\u0DD1\u0DAD \u0DC3\u0DD0\u0DC3\u0DD2",
+    refreshList: "\u0DBD\u0DD0\u0DBA\u0DD2\u0DC3\u0DCA\u0DAD\u0DD4\u0DC0 \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    empty: "\u0DB8\u0DD1\u0DAD \u0DC3\u0DD0\u0DC3\u0DD2 \u0DB1\u0DD0\u0DAD.",
+    currentId: "\u0DC0\u0DAD\u0DCA\u0DB8\u0DB1\u0DCA \u0DC3\u0DD0\u0DC3\u0DD2 \u0DC4\u0DD0\u0DB3\u0DD4\u0DB1\u0DD4\u0DB8",
+    freeze: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DB1\u0DC0\u0DAD\u0DCA\u0DC0\u0DB1\u0DCA\u0DB1",
+    resume: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DBA\u0DC5\u0DD2 \u0D85\u0DBB\u0DB9\u0DB1\u0DCA\u0DB1",
+    refreshStatus: "\u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    preset: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1 \u0DB4\u0DD9\u0DBB\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8",
+    policyLatest: "\u0DC3\u0DCA\u0DC0\u0DBA\u0D82\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA",
+    policyPaper: "\u0DB4\u0DAD\u0DCA\u200D\u0DBB\u0DD2\u0D9A\u0DCF\u0DC0\u0DDA \u0DB4\u0DAF\u0DB1\u0DB8",
+    policyExperimental: "\u0DB4\u0DBB\u0DCA\u0DBA\u0DDA\u0DC2\u0DAB\u0DCF\u0DAD\u0DCA\u0DB8\u0D9A",
+    policyMetrics: "\u0DB1\u0DD0\u0DC0\u0DAD \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0DB4\u0DBB\u0DAD\u0DBB\u0DBA (\u0DB4\u0DD2\u0DBA\u0DC0\u0DBB) / \u0DB1\u0DD0\u0DC0\u0DAD \u0D9A\u0DD2\u0DBA\u0DC0\u0DD3\u0DB8\u0DDA \u0DC4\u0DD0\u0D9A\u0DD2\u0DBA\u0DCF\u0DC0",
+    active: "\u0DC0\u0DAD\u0DCA\u0DB8\u0DB1\u0DCA \u0DA7\u0DDD\u0D9A\u0DB1",
+    peak: "\u0D8B\u0DB4\u0DBB\u0DD2\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
+    savedTokens: "\u0D89\u0DAD\u0DD2\u0DBB\u0DD2 \u0D9A\u0DC5 \u0DA7\u0DDD\u0D9A\u0DB1",
+    estimatedSavings: "\u0D87\u0DC3\u0DCA\u0DAD\u0DB8\u0DDA\u0DB1\u0DCA\u0DAD\u0DD4\u0D9C\u0DAD \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA",
+    localCut: "\u0DC3\u0DCA\u0DAE\u0DCF\u0DC0\u0DBB \u0DB1\u0DD3\u0DAD\u0DD2 \u0D85\u0DB1\u0DD4\u0DC0 \u0DAF\u0DDA\u0DC1\u0DD3\u0DBA \u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0 \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    localCutHint: "\u0DC3\u0DCF\u0DBB\u0DCF\u0D82\u0DC1\u0DBA\u0D9A\u0DCA \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DD9\u0DB1\u0DCA \u0DAD\u0DDC\u0DBB\u0DC0 \u0DB4\u0DD0\u0DBB\u0DAB\u0DD2 \u0DB8\u0DD9\u0DC0\u0DBD\u0DB8\u0DCA \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0D8B\u0DB4\u0DCF\u0D82\u0D9C\u0DBA\u0DDA\u0DAF\u0DD3\u0DB8 \u0D9A\u0DD9\u0DA7\u0DD2 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    cache: "\u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2 \u0DC4\u0DB8\u0DD4\u0DC0\u0DD3\u0DB8\u0DCA \u0D85\u0DB1\u0DD4\u0DB4\u0DCF\u0DAD\u0DBA",
+    window: "\u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0D9A\u0DC0\u0DD4\u0DC5\u0DD4\u0DC0",
+    offloads: "\u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DD2\u0DAD \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD",
+    cuts: "\u0DAF\u0DDA\u0DC1\u0DD3\u0DBA \u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4",
+    folds: "\u0D85\u0DAF\u0DD2\u0DBA\u0DBB \u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8",
+    native: "\u0DB4\u0DAF\u0DCA\u0DB0\u0DAD\u0DD2 \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1",
+    selectSession: "{id} \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA \u0DAD\u0DDD\u0DBB\u0DB1\u0DCA\u0DB1, \u0DBA\u0DCF\u0DC0\u0DAD\u0DCA\u0D9A\u0DCF\u0DBD\u0DD3\u0DB1 \u0D9A\u0DC5\u0DDA {date}",
+    controls: "\u0DC3\u0DD0\u0DC3\u0DD2 \u0DB4\u0DCF\u0DBD\u0DB1",
+    choose: "\u0DB7\u0DCF\u0DC0\u0DD2\u0DAD\u0DBA \u0DB6\u0DD0\u0DBD\u0DD3\u0DB8\u0DA7 \u0DC4\u0DDD \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DC3\u0DD0\u0D9A\u0DC3\u0DD3\u0DB8\u0DA7 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0D9A\u0DCA \u0DAD\u0DDD\u0DBB\u0DB1\u0DCA\u0DB1",
+    collapse: "\u0DB4\u0DD0\u0DB1\u0DBD\u0DBA \u0DC4\u0D9A\u0DD4\u0DC5\u0DB1\u0DCA\u0DB1",
+    expand: "\u0DB4\u0DD0\u0DB1\u0DBD\u0DBA \u0DAF\u0DD2\u0D9C \u0DC4\u0DBB\u0DD2\u0DB1\u0DCA\u0DB1",
+    frozen: "\u0DB1\u0DC0\u0DAD\u0DCA\u0DC0\u0DCF \u0D87\u0DAD",
+    notFrozen: "\u0DB1\u0DC0\u0DAD\u0DCA\u0DC0\u0DCF \u0DB1\u0DD0\u0DAD",
+    mode: "\u0DB4\u0DCA\u200D\u0DBB\u0D9A\u0DCF\u0DBB\u0DBA",
+    modeFusion: "\u0DC3\u0DCA\u0DAD\u0DBB \u0DAD\u0DD4\u0DB1 \u0D92\u0D9A\u0DCF\u0DB6\u0DAF\u0DCA\u0DB0 \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8",
+    modePenro: "\u0DB4\u0DD2\u0DBB\u0DD2\u0DC3\u0DD2\u0DAF\u0DD4 Penro Loop",
+    modeClassic: "\u0DC3\u0DB8\u0DCA\u0DB7\u0DCF\u0DC0\u0DCA\u200D\u0DBA",
+    waiting: "\u0D86\u0D9A\u0DD8\u0DAD\u0DD2 \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DCA \u0DBD\u0DD0\u0DB6\u0DD9\u0DB1 \u0DAD\u0DD9\u0D9A\u0DCA \u0DBB\u0DD0\u0DB3\u0DD3 \u0DC3\u0DD2\u0DA7\u0DD3\u2026",
+    traffic: "\u0D86\u0DBB\u0DB8\u0DCA\u0DB7\u0DBA\u0DDA \u0DC3\u0DD2\u0DA7 \u0DC3\u0DD2\u0DBA\u0DBD\u0DD4 \u0DC3\u0DD0\u0DC3\u0DD2 \xB7 \u0DBD\u0DD0\u0DB6\u0DD4\u0DAB\u0DD4 {received} \xB7 \u0DC3\u0DCF\u0DBB\u0DCA\u0DAE\u0D9A {successful} \xB7 \u0D9A\u0DD9\u0DA7\u0DD2 \u0D9A\u0DC5 {shortened}",
+    listFailed: "\u0DC3\u0DD0\u0DC3\u0DD2 \u0DBD\u0DD0\u0DBA\u0DD2\u0DC3\u0DCA\u0DAD\u0DD4\u0DC0 \u0DB4\u0DD6\u0DBB\u0DAB\u0DBA \u0D9A\u0DC5 \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A. \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB \u0DB1\u0DD0\u0DC0\u0DAD \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    notRecent: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA \u0DAF\u0DD0\u0DB1\u0DCA \u0DBD\u0DD0\u0DBA\u0DD2\u0DC3\u0DCA\u0DAD\u0DD4\u0DC0\u0DDA \u0DB1\u0DD0\u0DAD. \u0D91\u0DC4\u0DD2 \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DAD\u0DC0\u0DB8\u0DAD\u0DCA \u0DB6\u0DD0\u0DBD\u0DD2\u0DBA \u0DC4\u0DD0\u0D9A.",
+    statusFailed: "\u0DC3\u0DD0\u0DC3\u0DD2 \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DBD\u0DB6\u0DCF \u0D9C\u0DAD \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A. \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB \u0DB1\u0DD0\u0DC0\u0DAD \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    refreshing: "\u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
+    actionFailed: "\u0DC0\u0DD9\u0DB1\u0DC3 \u0DAD\u0DC4\u0DC0\u0DD4\u0DBB\u0DD4 \u0D9A\u0DC5 \u0DB1\u0DDC\u0DC4\u0DD0\u0D9A. \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB1\u0DD0\u0DC0\u0DAD \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DBB\u0DB8\u0DD2\u0DB1\u0DCA.",
+    presetChanged: "\u0DB4\u0DD9\u0DBB\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8 {preset} \u0DBD\u0DD9\u0DC3 \u0DC0\u0DD9\u0DB1\u0DC3\u0DCA \u0DC0\u0DD2\u0DBA.",
+    paused: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DDA \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DB1\u0DAD\u0DBB \u0D9A\u0DBB \u0D87\u0DAD.",
+    resumed: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DDA \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DBA\u0DC5\u0DD2 \u0D86\u0DBB\u0DB8\u0DCA\u0DB7 \u0DC0\u0DD2\u0DBA.",
+    unavailable: "\u0DB8\u0DD9\u0DB8 \u0DAF\u0DC3\u0DD4\u0DB1\u0DDA \u0DC3\u0DD0\u0DC3\u0DD2 \u0DB4\u0DCF\u0DBD\u0DB1 \u0DB1\u0DDC\u0DB8\u0DD0\u0DAD.",
+    reopen: "AGY \u0DAD\u0DD4\u0DC5 Live Compact \u0DB1\u0DD0\u0DC0\u0DAD \u0DC0\u0DD2\u0DC0\u0DD8\u0DAD \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    archive: "\u0DBD\u0DD0\u0DB6\u0DD9\u0DB1 \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0DC3\u0DC4 \u0D85\u0DAF\u0DD2\u0DBA\u0DBB \u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8",
+    ingressOffload: "\u0DC0\u0DD2\u0DC1\u0DCF\u0DBD \u0DB8\u0DD9\u0DC0\u0DBD\u0DB8\u0DCA \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DAB\u0DBA",
+    ingressOffloadHint: "\u0DC0\u0DD2\u0DC1\u0DCF\u0DBD \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0DBD\u0DD0\u0DB6\u0DD4\u0DAB\u0DD4 \u0DC0\u0DD2\u0D9C\u0DC3 \u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DAB\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    ingressMinTokens: "\u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DAB\u0DBA\u0DA7 \u0D85\u0DC0\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
+    ingressMinTokensHint: "0 (\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA) \u0DAD\u0DDA\u0DBB\u0DD6 \u0DC0\u0DD2\u0DA7 Penro \u0D85\u0DC0\u0DC1\u0DCA\u200D\u0DBA \u0DB4\u0DBB\u0DD2\u0DAF\u0DD2 \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0 \u0DAD\u0DD3\u0DBB\u0DAB\u0DBA \u0D9A\u0DBB\u0DBA\u0DD2.",
+    stageFold: "\u0D85\u0DAF\u0DD2\u0DBA\u0DBB \u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8",
+    stageFoldHint: "Penro \u0D85\u0DAF\u0DD2\u0DBA\u0DBB \u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8 \u0DC0\u0DD9\u0DB1\u0DB8 \u0DB4\u0DCF\u0DBD\u0DB1\u0DBA \u0D9A\u0DBB\u0DBA\u0DD2.",
+    penroPreset: "Penro \u0DB4\u0DD9\u0DBB\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8",
+    penroPresetHint: "\u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DDA \u0DB4\u0DD9\u0DBB\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8\u0DA7 \u0DB4\u0DCA\u200D\u0DBB\u0DB8\u0DD4\u0D9B\u0DAD\u0DCA\u0DC0\u0DBA \u0DC4\u0DD2\u0DB8\u0DD2\u0DC0\u0DDA.",
+    activeWorkHysteresis: "\u0DC0\u0DD0\u0DA9 \u0D85\u0DAD\u0DBB\u0DAD\u0DD4\u0DBB \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8\u0DDA \u0D9C\u0DD4\u0DAB\u0D9A\u0DBA",
+    activeWorkHysteresisHint: "\u0DB0\u0DB1 \u0D85\u0D9C\u0DBA\u0D9A\u0DCA \u0DC0\u0DD2\u0DBA \u0DBA\u0DD4\u0DAD\u0DD4\u0DBA. \u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA 2 \u0DBA\u0DD2. paper-v1 \u0DC3\u0DB3\u0DC4\u0DCF \u0DC3\u0DD1\u0DB8\u0DC0\u0DD2\u0DA7\u0DB8 2 \u0DBA\u0DD2.",
+    foldConservatism: "\u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8\u0DDA\u0DAF\u0DD3 \u0DC3\u0DD0\u0DBD\u0D9A\u0DD2\u0DBD\u0DCA\u0DBD",
+    foldConservatismHint: "\u0DB8\u0DA7\u0DCA\u0DA7\u0DB8\u0D9A\u0DCA \u0DAD\u0DDD\u0DBB\u0DB1\u0DCA\u0DB1 \u0DC4\u0DDD \u0DB0\u0DB1 \u0D9C\u0DD4\u0DAB\u0D9A\u0DBA\u0D9A\u0DCA \u0D87\u0DAD\u0DD4\u0DC5\u0DAD\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    limits: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4 \u0DC3\u0DD3\u0DB8\u0DCF \u0DC3\u0DC4 \u0DBB\u0DD0\u0DB3\u0DD3 \u0DC3\u0DD2\u0DA7\u0DD3\u0DB8",
+    chunkMin: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0\u0D9A\u0DA7 \u0D85\u0DC0\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
+    chunkMax: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0\u0D9A\u0DA7 \u0D8B\u0DB4\u0DBB\u0DD2\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
+    atLeast: "\u0D85\u0DC0\u0DB8\u0DBA: {min}. \u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA: {value}.",
+    turnEndMinGain: "\u0DC0\u0DCF\u0DBB\u0DBA \u0D85\u0DC0\u0DC3\u0DCF\u0DB1\u0DBA\u0DDA \u0D85\u0DC0\u0DB8 \u0DC1\u0DD4\u0DAF\u0DCA\u0DB0 \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA",
+    turnEndMinGainHint: "0 (\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA) \u0DB8\u0DD9\u0DB8 \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0 \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DBA\u0DD2.",
+    keepRoundTokens: "\u0DC0\u0DCF\u0DBB\u0DBA \u0D85\u0DC0\u0DC3\u0DCF\u0DB1\u0DBA\u0DDA \u0DB1\u0DD0\u0DC0\u0DAD\u0DD4\u0DB8\u0DCA \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0",
+    bigGate: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4 \u0DB1\u0DAD\u0DBB \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8\u0DDA \u0D85\u0DC0\u0DC3\u0DB1\u0DCA \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0",
+    cooldownMs: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA\u0DD9\u0DB1\u0DCA \u0DB4\u0DC3\u0DD4 \u0DBB\u0DD0\u0DB3\u0DD3\u0DB8 (\u0DB8\u0DD2\u0DBD\u0DD2 \u0DAD\u0DAD\u0DCA\u0DB4\u0DBB)",
+    cooldownMsHint: "0 (\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA) \u0DC0\u0DD2\u0DA7 \u0D91\u0D9A\u0DCA \u0DC0\u0DBB\u0D9A\u0DCA \u0DB4\u0DB8\u0DAB\u0D9A\u0DCA \u0DB8\u0D9F \u0DC4\u0DBB\u0DD2\u0DBA\u0DD2.",
+    summary: "\u0DC3\u0DCF\u0DBB\u0DCF\u0D82\u0DC1 \u0DC3\u0DC4 \u0DB1\u0DD0\u0DC0\u0DAD \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4",
+    thresholdRatio: "\u0DC3\u0DCF\u0DBB\u0DCF\u0D82\u0DC1\u0DBA\u0DA7 \u0DB4\u0DD9\u0DBB \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1 \u0D85\u0DB1\u0DD4\u0DB4\u0DCF\u0DAD\u0DBA",
+    thresholdRatioHint: "0 \u0DA7 \u0DC0\u0DD0\u0DA9\u0DD2 \u0DC3\u0DC4 1 \u0DA7 \u0D85\u0DA9\u0DD4 \u0DC0\u0DD2\u0DBA \u0DBA\u0DD4\u0DAD\u0DD4\u0DBA. \u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA: {value}.",
+    headroomTokens: "\u0DC0\u0DD9\u0DB1\u0DCA \u0D9A\u0DC5 \u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0DA7\u0DDD\u0D9A\u0DB1",
+    headroomTokensHint: "\u0DC0\u0DCF\u0DBB\u0DBA \u0D85\u0DC0\u0DC3\u0DCF\u0DB1\u0DBA\u0DDA \u0D85\u0DC0\u0DB8 \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA \u0DC3\u0DB3\u0DC4\u0DCF \u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8\u0DA7 \u0DB6\u0DBD\u0DB4\u0DCF\u0DBA\u0DD2.",
+    retainTokens: "\u0DBB\u0DB3\u0DC0\u0DCF\u0D9C\u0DB1\u0DCA\u0DB1\u0DCF \u0DB8\u0DD1\u0DAD \u0DA7\u0DDD\u0D9A\u0DB1",
+    retainTokensHint: "\u0DA7\u0DDD\u0D9A\u0DB1 \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0 \u0DAD\u0DD4\u0DC5 \u0DB8\u0DD1\u0DAD \u0DC0\u0DCF\u0DBB \u0DC3\u0DB8\u0DCA\u0DB4\u0DD6\u0DBB\u0DCA\u0DAB\u0DBA\u0DD9\u0DB1\u0DCA \u0DAD\u0DB6\u0DCF \u0D9C\u0DB1\u0DCA\u0DB1.",
+    maxOverflowRetries: "\u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7\u0DBA \u0D89\u0D9A\u0DCA\u0DB8\u0DC0\u0DD6 \u0DC0\u0DD2\u0DA7 \u0DBA\u0DC5\u0DD2 \u0D8B\u0DAD\u0DCA\u0DC3\u0DCF\u0DC4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    maxOverflowRetriesHint: "AGY \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8 \u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0D9A\u0DC0\u0DD4\u0DC5\u0DD4\u0DC0 \u0D89\u0D9A\u0DCA\u0DB8\u0DC0\u0DD6 \u0DC0\u0DD2\u0DA7 \u0DAD\u0DC0\u0DAD\u0DCA \u0DC0\u0DBB\u0D9A\u0DCA \u0DBA\u0DC0\u0DB1\u0DCA\u0DB1."
+  },
+  "uz": {
+    bridge: "Bridge orqali so\u02BBrovlarni siqish",
+    bridgeIntro: "Bridge model so\u02BBrovlarini qurilmada siqadi. Windows hisobingiz uchun tizimga kirish vazifasini qo\u02BBshadi va model manzilini belgilaydi. O\u02BBchirish yoki olib tashlash avvalgi sozlamalarni tiklaydi.",
+    bridgeLoading: "Bridge tekshirilmoqda\u2026",
+    bridgeRetry: "Bridge qayta tekshirilmoqda\u2026",
+    bridgeReadError: "Bridge holatini o\u02BBqib bo\u02BBlmadi.",
+    bridgeRestart: "O\u02BBzgarishni qo\u02BBllash uchun AGY\u2019ni to\u02BBliq yopib, qayta oching.",
+    bridgeConflict: "Mavjud model manzili yoki ishga tushirish sozlamasi Bridge ishga tushishiga to\u02BBsqinlik qilmoqda.",
+    bridgeLegacy: "Avval eski Bridge sozlamalarini tiklang.",
+    bridgeDenied: "Windows tizimga kirish vazifasiga ruxsat bermadi.",
+    bridgeFailed: "Bridge ishga tushmadi. O\u02BBzgarishlar bekor qilindi.",
+    bridgeChanged: "Bu sozlama boshqa oynada o\u02BBzgartirildi.",
+    bridgeDraining: "Joriy seanslarni davom ettirish mumkin. AGY yopilganda ulanish uziladi.",
+    bridgeReverted: "Windows sozlamalari o\u02BBzgardi. Bridge o\u02BBchirildi.",
+    bridgeRestoring: "Bridge tiklanmoqda\u2026",
+    on: "Yoqilgan",
+    off: "O\u02BBchirilgan",
+    language: "Til",
+    languageAuto: "Avtomatik (AGY tili)",
+    languageHint: "Natija darhol ko\u02BBrinadi. Tilni saqlab qolish uchun sozlamalarni saqlang.",
+    advanced: "Kengaytirilgan sozlamalar",
+    allSessions: "Barcha seanslar",
+    settingsHint: "Faqat o\u02BBzgarishlar saqlanadi. Standart qiymat uchun maydonni tozalang yoki tiklang.",
+    save: "Sozlamalarni saqlash",
+    discard: "O\u02BBzgarishlarni bekor qilish",
+    refresh: "Yangilash",
+    reset: "Tiklash",
+    inherit: "Standart qiymat",
+    defaultValue: "Standart: {value}",
+    custom: "Maxsus ko\u02BBpaytirgich",
+    positive: "Musbat ko\u02BBpaytirgich",
+    auto: "Avtomatik",
+    light: "Yengil",
+    standard: "Standart",
+    retryOnce: "Bir marta qayta urinish (standart)",
+    loading: "Yuklanmoqda\u2026",
+    saving: "Saqlanmoqda\u2026",
+    saved: "O\u02BBzgarishlar saqlandi.",
+    dirty: "Saqlanmagan o\u02BBzgarishlar: {count}",
+    invalid: "Qiymat noto\u02BBg\u02BBri",
+    fix: "Belgilangan maydonlarni tekshiring.",
+    loadFailed: "Sozlamalar yuklanmadi. Yangilab, qayta urining.",
+    changed: "Sozlamalar boshqa joyda o\u02BBzgardi. Saqlashdan oldin tahrirlaringizni tekshiring.",
+    saveFailed: "Saqlanmadi. Tahrirlaringiz saqlab qolindi. Yangilab, qayta urining.",
+    connecting: "AGY\u2019ga ulanmoqda\u2026",
+    sessions: "So\u02BBnggi seanslar",
+    refreshList: "Ro\u02BByxatni yangilash",
+    empty: "So\u02BBnggi seanslar yo\u02BBq.",
+    currentId: "Joriy seans ID raqami",
+    freeze: "Siqishni pauza qilish",
+    resume: "Siqishni davom ettirish",
+    refreshStatus: "Holatni yangilash",
+    preset: "Siqish profili",
+    policyLatest: "Avtomatik",
+    policyPaper: "Maqola mezoni",
+    policyExperimental: "Tajribaviy",
+    policyMetrics: "Qayta ishlatish oralig\u02BBi (qadam) / Taxminiy qayta o\u02BBqish ehtimoli",
+    active: "Joriy tokenlar",
+    peak: "Eng ko\u02BBp tokenlar",
+    savedTokens: "Tejalgan tokenlar",
+    estimatedSavings: "Taxminiy tejam",
+    localCut: "Qat\u02BCiy qoidalar asosida mahalliy qisqartirishni yoqish",
+    localCutHint: "Xulosa so\u02BBramasdan eski vosita natijalarini qurilmada qisqartirish.",
+    cache: "Keshdan topish ulushi",
+    window: "Kontekst oynasi",
+    offloads: "Arxivlangan natijalar",
+    cuts: "Mahalliy qisqartirish",
+    folds: "Bosqichlarni jamlash",
+    native: "Ichki siqishlar",
+    selectSession: "{id} seansini tanlash, yangilangan vaqt: {date}",
+    controls: "Seans boshqaruvi",
+    choose: "Sarfni ko\u02BBrish yoki siqishni sozlash uchun seansni tanlang",
+    collapse: "Panelni yig\u02BBish",
+    expand: "Panelni yoyish",
+    frozen: "Pauzada",
+    notFrozen: "Pauza qilinmagan",
+    mode: "Rejim",
+    modeFusion: "Uch qatlamli birlashma",
+    modePenro: "Sof Penro Loop",
+    modeClassic: "Klassik",
+    waiting: "Model so\u02BBrovlari kutilmoqda\u2026",
+    traffic: "Ishga tushgandan beri barcha seanslar \xB7 Qabul qilindi: {received} \xB7 Muvaffaqiyatli: {successful} \xB7 Qisqartirildi: {shortened}",
+    listFailed: "Seanslar ro\u02BByxati yuklanmadi. Yangilab, qayta urining.",
+    notRecent: "Bu seans endi ro\u02BByxatda yo\u02BBq, ammo holatini ko\u02BBrish mumkin.",
+    statusFailed: "Seans holati yuklanmadi. Yangilab, qayta urining.",
+    refreshing: "Holat yangilanmoqda\u2026",
+    actionFailed: "O\u02BBzgarish tasdiqlanmadi. Holat qayta tekshirilmoqda.",
+    presetChanged: "Profil {preset} ga o\u02BBzgardi.",
+    paused: "Bu seansda siqish to\u02BBxtatildi.",
+    resumed: "Bu seansda siqish davom ettirildi.",
+    unavailable: "Bu ko\u02BBrinishda seansni boshqarib bo\u02BBlmaydi.",
+    reopen: "AGY\u2019da Live Compact\u2019ni qayta oching.",
+    archive: "Kiruvchi natijalar va bosqichlarni jamlash",
+    ingressOffload: "Vositaning katta natijalarini arxivlash",
+    ingressOffloadHint: "Katta natijalarni kelishi bilan arxivlash.",
+    ingressMinTokens: "Arxivlash uchun eng kam tokenlar",
+    ingressMinTokensHint: "0 (standart) bo\u02BBlsa, Penro chegarani dinamik belgilaydi.",
+    stageFold: "Bosqichlarni jamlash",
+    stageFoldHint: "Penro bosqichlarini jamlashni alohida boshqaradi.",
+    penroPreset: "Penro profili",
+    penroPresetHint: "Seans profili ustun turadi.",
+    activeWorkHysteresis: "Faol ish paytidagi ishga tushirish koeffitsiyenti",
+    activeWorkHysteresisHint: "Musbat qiymat. Standart 2, paper-v1 uchun doim 2.",
+    foldConservatism: "Jamlashdagi ehtiyotkorlik",
+    foldConservatismHint: "Darajani tanlang yoki musbat ko\u02BBpaytirgich kiriting.",
+    limits: "Tarixni qisqartirish chegaralari va kutish",
+    chunkMin: "Har qisqartirishda eng kam tokenlar",
+    chunkMax: "Har qisqartirishda eng ko\u02BBp tokenlar",
+    atLeast: "Eng kam: {min}. Standart: {value}.",
+    turnEndMinGain: "Navbat oxiridagi eng kam sof tejam",
+    turnEndMinGainHint: "0 (standart) bu chegarani o\u02BBchiradi.",
+    keepRoundTokens: "Navbat oxirida to\u02BBxtash chegarasi",
+    bigGate: "Qisqartirishni majburiy to\u02BBxtatish chegarasi",
+    cooldownMs: "Siqishdan keyingi kutish (ms)",
+    cooldownMsHint: "0 (standart) bo\u02BBlsa, bir marta o\u02BBtkazib yuboriladi.",
+    summary: "Xulosalar va qayta urinishlar",
+    thresholdRatio: "Xulosa oldidan siqish nisbati",
+    thresholdRatioHint: "0 dan katta va 1 dan kichik. Standart: {value}.",
+    headroomTokens: "Zaxira kontekst tokenlari",
+    headroomTokensHint: "Navbat oxiridagi eng kam tejam uchun kontekst yukini baholashga ta\u02BCsir qiladi.",
+    retainTokens: "Saqlanadigan so\u02BBnggi tokenlar",
+    retainTokensHint: "Token chegarasida so\u02BBnggi navbatlarni to\u02BBliq saqlash.",
+    maxOverflowRetries: "Kontekst to\u02BBlsa, qayta urinish",
+    maxOverflowRetriesHint: "AGY so\u02BBrovi kontekst oynasidan oshsa, yana bir marta yuborish."
+  },
+  "kk": {
+    bridge: "Bridge \u0430\u0440\u049B\u044B\u043B\u044B \u0441\u04B1\u0440\u0430\u0443\u043B\u0430\u0440\u0434\u044B \u0441\u044B\u0493\u0443",
+    bridgeIntro: "Bridge \u043C\u043E\u0434\u0435\u043B\u044C\u0433\u0435 \u0436\u0456\u0431\u0435\u0440\u0456\u043B\u0435\u0442\u0456\u043D \u0441\u04B1\u0440\u0430\u0443\u043B\u0430\u0440\u0434\u044B \u043E\u0441\u044B \u049B\u04B1\u0440\u044B\u043B\u0493\u044B\u0434\u0430 \u0441\u044B\u0493\u0430\u0434\u044B. Windows \u0442\u0456\u0440\u043A\u0435\u043B\u0433\u0456\u0441\u0456\u043D\u0435 \u0436\u04AF\u0439\u0435\u0433\u0435 \u043A\u0456\u0440\u0433\u0435\u043D\u0434\u0435 \u043E\u0440\u044B\u043D\u0434\u0430\u043B\u0430\u0442\u044B\u043D \u0442\u0430\u043F\u0441\u044B\u0440\u043C\u0430 \u049B\u043E\u0441\u044B\u043F, \u043C\u043E\u0434\u0435\u043B\u044C \u043C\u0435\u043A\u0435\u043D\u0436\u0430\u0439\u044B\u043D \u043E\u0440\u043D\u0430\u0442\u0430\u0434\u044B. \u04E8\u0448\u0456\u0440\u0433\u0435\u043D\u0434\u0435 \u043D\u0435\u043C\u0435\u0441\u0435 \u0436\u043E\u0439\u0493\u0430\u043D\u0434\u0430 \u0431\u04B1\u0440\u044B\u043D\u0493\u044B \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440 \u049B\u0430\u043B\u043F\u044B\u043D\u0430 \u043A\u0435\u043B\u0435\u0434\u0456.",
+    bridgeLoading: "Bridge \u0442\u0435\u043A\u0441\u0435\u0440\u0456\u043B\u0443\u0434\u0435\u2026",
+    bridgeRetry: "Bridge \u049B\u0430\u0439\u0442\u0430 \u0442\u0435\u043A\u0441\u0435\u0440\u0456\u043B\u0443\u0434\u0435\u2026",
+    bridgeReadError: "Bridge \u043A\u04AF\u0439\u0456\u043D \u043E\u049B\u0443 \u043C\u04AF\u043C\u043A\u0456\u043D \u0431\u043E\u043B\u043C\u0430\u0434\u044B.",
+    bridgeRestart: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0456 \u049B\u043E\u043B\u0434\u0430\u043D\u0443 \u04AF\u0448\u0456\u043D AGY \u049B\u043E\u043B\u0434\u0430\u043D\u0431\u0430\u0441\u044B\u043D \u0442\u043E\u043B\u044B\u049B \u0436\u0430\u0443\u044B\u043F, \u049B\u0430\u0439\u0442\u0430 \u0430\u0448\u044B\u04A3\u044B\u0437.",
+    bridgeConflict: "\u0411\u04B1\u0440\u044B\u043D \u043E\u0440\u043D\u0430\u0442\u044B\u043B\u0493\u0430\u043D \u043C\u043E\u0434\u0435\u043B\u044C \u043C\u0435\u043A\u0435\u043D\u0436\u0430\u0439\u044B \u043D\u0435\u043C\u0435\u0441\u0435 \u0456\u0441\u043A\u0435 \u049B\u043E\u0441\u0443 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u0456 Bridge \u0436\u04B1\u043C\u044B\u0441\u044B\u043D\u0430 \u043A\u0435\u0434\u0435\u0440\u0433\u0456 \u043A\u0435\u043B\u0442\u0456\u0440\u0443\u0434\u0435.",
+    bridgeLegacy: "\u0410\u043B\u0434\u044B\u043C\u0435\u043D Bridge \u0436\u04AF\u0439\u0435\u0441\u0456\u043D\u0456\u04A3 \u0431\u04B1\u0440\u044B\u043D\u0493\u044B \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440\u0456\u043D \u049B\u0430\u043B\u043F\u044B\u043D\u0430 \u043A\u0435\u043B\u0442\u0456\u0440\u0456\u04A3\u0456\u0437.",
+    bridgeDenied: "Windows \u0436\u04AF\u0439\u0435\u0433\u0435 \u043A\u0456\u0440\u0443 \u0442\u0430\u043F\u0441\u044B\u0440\u043C\u0430\u0441\u044B\u043D \u049B\u043E\u0441\u0443\u0493\u0430 \u0440\u04B1\u049B\u0441\u0430\u0442 \u0431\u0435\u0440\u043C\u0435\u0434\u0456.",
+    bridgeFailed: "Bridge \u0456\u0441\u043A\u0435 \u049B\u043E\u0441\u044B\u043B\u043C\u0430\u0434\u044B. \u04E8\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0435\u0440 \u049B\u0430\u0439\u0442\u0430\u0440\u044B\u043B\u0434\u044B.",
+    bridgeChanged: "\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440 \u0431\u0430\u0441\u049B\u0430 \u0442\u0435\u0440\u0435\u0437\u0435\u0434\u0435 \u04E9\u0437\u0433\u0435\u0440\u0434\u0456.",
+    bridgeDraining: "\u0410\u0493\u044B\u043C\u0434\u0430\u0493\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440 \u0436\u0430\u043B\u0493\u0430\u0441\u0430 \u0431\u0435\u0440\u0435\u0434\u0456. AGY \u0436\u0430\u0431\u044B\u043B\u0493\u0430\u043D\u0434\u0430 \u0431\u0430\u0439\u043B\u0430\u043D\u044B\u0441 \u04AF\u0437\u0456\u043B\u0435\u0434\u0456.",
+    bridgeReverted: "Windows \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440\u0456 \u04E9\u0437\u0433\u0435\u0440\u0434\u0456. Bridge \u04E9\u0448\u0456\u0440\u0456\u043B\u0434\u0456.",
+    bridgeRestoring: "Bridge \u049B\u0430\u043B\u043F\u044B\u043D\u0430 \u043A\u0435\u043B\u0442\u0456\u0440\u0456\u043B\u0443\u0434\u0435\u2026",
+    on: "\u049A\u043E\u0441\u0443\u043B\u044B",
+    off: "\u04E8\u0448\u0456\u0440\u0443\u043B\u0456",
+    language: "\u0422\u0456\u043B",
+    languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0442\u044B (AGY \u0442\u0456\u043B\u0456)",
+    languageHint: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441 \u0431\u0456\u0440\u0434\u0435\u043D \u043A\u04E9\u0440\u0456\u043D\u0435\u0434\u0456. \u041E\u0441\u044B \u0442\u0456\u043B\u0434\u0456 \u049B\u0430\u043B\u0434\u044B\u0440\u0443 \u04AF\u0448\u0456\u043D \u0441\u0430\u049B\u0442\u0430\u04A3\u044B\u0437.",
+    advanced: "\u049A\u043E\u0441\u044B\u043C\u0448\u0430 \u043F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440",
+    allSessions: "\u0411\u0430\u0440\u043B\u044B\u049B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440",
+    settingsHint: "\u0422\u0435\u043A \u04E9\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0435\u0440 \u0441\u0430\u049B\u0442\u0430\u043B\u0430\u0434\u044B. \u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D \u04AF\u0448\u0456\u043D \u04E9\u0440\u0456\u0441\u0442\u0456 \u0431\u043E\u0441\u0430\u0442\u044B\u04A3\u044B\u0437 \u043D\u0435\u043C\u0435\u0441\u0435 \u0431\u0430\u0441\u0442\u0430\u043F\u049B\u044B \u043A\u04AF\u0439\u0433\u0435 \u049B\u0430\u0439\u0442\u0430\u0440\u044B\u04A3\u044B\u0437.",
+    save: "\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440\u0434\u0456 \u0441\u0430\u049B\u0442\u0430\u0443",
+    discard: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0435\u0440\u0434\u0435\u043D \u0431\u0430\u0441 \u0442\u0430\u0440\u0442\u0443",
+    refresh: "\u0416\u0430\u04A3\u0430\u0440\u0442\u0443",
+    reset: "\u049A\u0430\u043B\u043F\u044B\u043D\u0430 \u043A\u0435\u043B\u0442\u0456\u0440\u0443",
+    inherit: "\u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D\u0434\u0456 \u049B\u043E\u043B\u0434\u0430\u043D\u0443",
+    defaultValue: "\u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D: {value}",
+    custom: "\u04E8\u0437 \u043A\u04E9\u0431\u0435\u0439\u0442\u043A\u0456\u0448\u0456\u04A3\u0456\u0437",
+    positive: "\u041E\u04A3 \u043A\u04E9\u0431\u0435\u0439\u0442\u043A\u0456\u0448",
+    auto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0442\u044B",
+    light: "\u0416\u0435\u04A3\u0456\u043B",
+    standard: "\u0421\u0442\u0430\u043D\u0434\u0430\u0440\u0442\u0442\u044B",
+    retryOnce: "\u0411\u0456\u0440 \u0440\u0435\u0442 \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u0443 (\u04D9\u0434\u0435\u043F\u043A\u0456)",
+    loading: "\u0416\u04AF\u043A\u0442\u0435\u043B\u0443\u0434\u0435\u2026",
+    saving: "\u0421\u0430\u049B\u0442\u0430\u043B\u0443\u0434\u0430\u2026",
+    saved: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0435\u0440 \u0441\u0430\u049B\u0442\u0430\u043B\u0434\u044B.",
+    dirty: "\u0421\u0430\u049B\u0442\u0430\u043B\u043C\u0430\u0493\u0430\u043D \u04E9\u0437\u0433\u0435\u0440\u0456\u0441\u0442\u0435\u0440: {count}",
+    invalid: "\u041C\u04D9\u043D \u0434\u04B1\u0440\u044B\u0441 \u0435\u043C\u0435\u0441",
+    fix: "\u0411\u0435\u043B\u0433\u0456\u043B\u0435\u043D\u0433\u0435\u043D \u04E9\u0440\u0456\u0441\u0442\u0435\u0440\u0434\u0456 \u0442\u0435\u043A\u0441\u0435\u0440\u0456\u04A3\u0456\u0437.",
+    loadFailed: "\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440 \u0436\u04AF\u043A\u0442\u0435\u043B\u043C\u0435\u0434\u0456. \u0416\u0430\u04A3\u0430\u0440\u0442\u044B\u043F, \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u04A3\u044B\u0437.",
+    changed: "\u041F\u0430\u0440\u0430\u043C\u0435\u0442\u0440\u043B\u0435\u0440 \u0431\u0430\u0441\u049B\u0430 \u0436\u0435\u0440\u0434\u0435 \u04E9\u0437\u0433\u0435\u0440\u0434\u0456. \u0421\u0430\u049B\u0442\u0430\u043C\u0430\u0441 \u0431\u04B1\u0440\u044B\u043D \u0442\u04AF\u0437\u0435\u0442\u0443\u043B\u0435\u0440\u0456\u04A3\u0456\u0437\u0434\u0456 \u0442\u0435\u043A\u0441\u0435\u0440\u0456\u04A3\u0456\u0437.",
+    saveFailed: "\u0421\u0430\u049B\u0442\u0430\u043B\u043C\u0430\u0434\u044B. \u0422\u04AF\u0437\u0435\u0442\u0443\u043B\u0435\u0440\u0456\u04A3\u0456\u0437 \u0436\u043E\u0493\u0430\u043B\u0493\u0430\u043D \u0436\u043E\u049B. \u0416\u0430\u04A3\u0430\u0440\u0442\u044B\u043F, \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u04A3\u044B\u0437.",
+    connecting: "AGY \u0436\u04AF\u0439\u0435\u0441\u0456\u043D\u0435 \u049B\u043E\u0441\u044B\u043B\u0443\u0434\u0430\u2026",
+    sessions: "\u0421\u043E\u04A3\u0493\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440",
+    refreshList: "\u0422\u0456\u0437\u0456\u043C\u0434\u0456 \u0436\u0430\u04A3\u0430\u0440\u0442\u0443",
+    empty: "\u0421\u043E\u04A3\u0493\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440 \u0436\u043E\u049B.",
+    currentId: "\u0410\u0493\u044B\u043C\u0434\u0430\u0493\u044B \u0441\u0435\u0430\u043D\u0441 ID",
+    freeze: "\u0421\u044B\u0493\u0443\u0434\u044B \u043A\u0456\u0434\u0456\u0440\u0442\u0443",
+    resume: "\u0421\u044B\u0493\u0443\u0434\u044B \u0436\u0430\u043B\u0493\u0430\u0441\u0442\u044B\u0440\u0443",
+    refreshStatus: "\u041A\u04AF\u0439\u0434\u0456 \u0436\u0430\u04A3\u0430\u0440\u0442\u0443",
+    preset: "\u0421\u044B\u0493\u0443 \u043F\u0440\u043E\u0444\u0438\u043B\u0456",
+    policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0442\u044B",
+    policyPaper: "\u041C\u0430\u049B\u0430\u043B\u0430 \u04AF\u043B\u0433\u0456\u0441\u0456",
+    policyExperimental: "\u0422\u04D9\u0436\u0456\u0440\u0438\u0431\u0435\u043B\u0456\u043A",
+    policyMetrics: "\u049A\u0430\u0439\u0442\u0430 \u043F\u0430\u0439\u0434\u0430\u043B\u0430\u043D\u0443 \u0430\u0440\u0430\u043B\u044B\u0493\u044B (\u049B\u0430\u0434\u0430\u043C) / \u049A\u0430\u0439\u0442\u0430 \u043E\u049B\u0443 \u044B\u049B\u0442\u0438\u043C\u0430\u043B\u0434\u044B\u0493\u044B",
+    active: "\u0410\u0493\u044B\u043C\u0434\u0430\u0493\u044B \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
+    peak: "\u0415\u04A3 \u043A\u04E9\u043F \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
+    savedTokens: "\u04AE\u043D\u0435\u043C\u0434\u0435\u043B\u0433\u0435\u043D \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
+    estimatedSavings: "\u0411\u043E\u043B\u0436\u0430\u043C\u0434\u044B \u04AF\u043D\u0435\u043C",
+    localCut: "\u0411\u0435\u043B\u0433\u0456\u043B\u0435\u043D\u0433\u0435\u043D \u0435\u0440\u0435\u0436\u0435\u043C\u0435\u043D \u0436\u0435\u0440\u0433\u0456\u043B\u0456\u043A\u0442\u0456 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u049B\u043E\u0441\u0443",
+    localCutHint: "\u049A\u043E\u0440\u044B\u0442\u044B\u043D\u0434\u044B \u0441\u04B1\u0440\u0430\u043C\u0430\u0439, \u049B\u04B1\u0440\u0430\u043B\u0434\u044B\u04A3 \u0431\u04B1\u0440\u044B\u043D\u0493\u044B \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0456\u043D \u049B\u04B1\u0440\u044B\u043B\u0493\u044B\u0434\u0430 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443.",
+    cache: "\u041A\u044D\u0448\u0442\u0435\u043D \u0442\u0430\u0431\u0443 \u04AF\u043B\u0435\u0441\u0456",
+    window: "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0442\u0435\u0440\u0435\u0437\u0435\u0441\u0456",
+    offloads: "\u041C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u043B\u0493\u0430\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440",
+    cuts: "\u0416\u0435\u0440\u0433\u0456\u043B\u0456\u043A\u0442\u0456 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443",
+    folds: "\u041A\u0435\u0437\u0435\u04A3\u0434\u0435\u0440\u0434\u0456 \u044B\u049B\u0448\u0430\u043C\u0434\u0430\u0443",
+    native: "\u041A\u0456\u0440\u0456\u0441\u0442\u0456\u0440\u0456\u043B\u0433\u0435\u043D \u0441\u044B\u0493\u0443\u043B\u0430\u0440",
+    selectSession: "{id} \u0441\u0435\u0430\u043D\u0441\u044B\u043D \u0442\u0430\u04A3\u0434\u0430\u0443, \u0436\u0430\u04A3\u0430\u0440\u0442\u0443 \u0443\u0430\u049B\u044B\u0442\u044B: {date}",
+    controls: "\u0421\u0435\u0430\u043D\u0441\u0442\u044B \u0431\u0430\u0441\u049B\u0430\u0440\u0443",
+    choose: "\u0428\u044B\u0493\u044B\u043D\u0434\u044B \u043A\u04E9\u0440\u0443 \u043D\u0435\u043C\u0435\u0441\u0435 \u0441\u044B\u0493\u0443\u0434\u044B \u0440\u0435\u0442\u0442\u0435\u0443 \u04AF\u0448\u0456\u043D \u0441\u0435\u0430\u043D\u0441\u0442\u044B \u0442\u0430\u04A3\u0434\u0430\u04A3\u044B\u0437",
+    collapse: "\u041F\u0430\u043D\u0435\u043B\u044C\u0434\u0456 \u0436\u0438\u044E",
+    expand: "\u041F\u0430\u043D\u0435\u043B\u044C\u0434\u0456 \u0436\u0430\u044E",
+    frozen: "\u041A\u0456\u0434\u0456\u0440\u0442\u0456\u043B\u0434\u0456",
+    notFrozen: "\u041A\u0456\u0434\u0456\u0440\u0442\u0456\u043B\u043C\u0435\u0433\u0435\u043D",
+    mode: "\u0420\u0435\u0436\u0438\u043C",
+    modeFusion: "\u04AE\u0448 \u049B\u0430\u0431\u0430\u0442\u0442\u044B \u0431\u0456\u0440\u0456\u043A\u0442\u0456\u0440\u0443",
+    modePenro: "\u0422\u0430\u0437\u0430 Penro Loop",
+    modeClassic: "\u041A\u043B\u0430\u0441\u0441\u0438\u043A\u0430\u043B\u044B\u049B",
+    waiting: "\u041C\u043E\u0434\u0435\u043B\u044C \u0441\u04B1\u0440\u0430\u0443\u043B\u0430\u0440\u044B \u043A\u04AF\u0442\u0456\u043B\u0443\u0434\u0435\u2026",
+    traffic: "\u0406\u0441\u043A\u0435 \u049B\u043E\u0441\u044B\u043B\u0493\u0430\u043B\u044B \u0431\u0435\u0440\u0433\u0456 \u0431\u0430\u0440\u043B\u044B\u049B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440 \xB7 \u0410\u043B\u044B\u043D\u0434\u044B: {received} \xB7 \u0421\u04D9\u0442\u0442\u0456: {successful} \xB7 \u049A\u044B\u0441\u049B\u0430\u0440\u0442\u044B\u043B\u0434\u044B: {shortened}",
+    listFailed: "\u0421\u0435\u0430\u043D\u0441\u0442\u0430\u0440 \u0442\u0456\u0437\u0456\u043C\u0456 \u0436\u04AF\u043A\u0442\u0435\u043B\u043C\u0435\u0434\u0456. \u0416\u0430\u04A3\u0430\u0440\u0442\u044B\u043F, \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u04A3\u044B\u0437.",
+    notRecent: "\u0421\u0435\u0430\u043D\u0441 \u0435\u043D\u0434\u0456 \u0442\u0456\u0437\u0456\u043C\u0434\u0435 \u0436\u043E\u049B, \u0431\u0456\u0440\u0430\u049B \u043E\u043D\u044B\u04A3 \u043A\u04AF\u0439\u0456\u043D \u043A\u04E9\u0440\u0443\u0433\u0435 \u0431\u043E\u043B\u0430\u0434\u044B.",
+    statusFailed: "\u0421\u0435\u0430\u043D\u0441 \u043A\u04AF\u0439\u0456 \u0436\u04AF\u043A\u0442\u0435\u043B\u043C\u0435\u0434\u0456. \u0416\u0430\u04A3\u0430\u0440\u0442\u044B\u043F, \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u04A3\u044B\u0437.",
+    refreshing: "\u041A\u04AF\u0439 \u0436\u0430\u04A3\u0430\u0440\u0442\u044B\u043B\u0443\u0434\u0430\u2026",
+    actionFailed: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441 \u0440\u0430\u0441\u0442\u0430\u043B\u043C\u0430\u0434\u044B. \u041A\u04AF\u0439 \u049B\u0430\u0439\u0442\u0430 \u0442\u0435\u043A\u0441\u0435\u0440\u0456\u043B\u0443\u0434\u0435.",
+    presetChanged: "\u041F\u0440\u043E\u0444\u0438\u043B\u044C {preset} \u0431\u043E\u043B\u044B\u043F \u04E9\u0437\u0433\u0435\u0440\u0434\u0456.",
+    paused: "\u041E\u0441\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430 \u0441\u044B\u0493\u0443 \u043A\u0456\u0434\u0456\u0440\u0442\u0456\u043B\u0434\u0456.",
+    resumed: "\u041E\u0441\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430 \u0441\u044B\u0493\u0443 \u0436\u0430\u043B\u0493\u0430\u0441\u0442\u044B.",
+    unavailable: "\u0411\u04B1\u043B \u043A\u04E9\u0440\u0456\u043D\u0456\u0441\u0442\u0435 \u0441\u0435\u0430\u043D\u0441\u0442\u044B \u0431\u0430\u0441\u049B\u0430\u0440\u0443 \u049B\u043E\u043B\u0436\u0435\u0442\u0456\u043C\u0441\u0456\u0437.",
+    reopen: "AGY \u0456\u0448\u0456\u043D\u0434\u0435 Live Compact \u043F\u0430\u043D\u0435\u043B\u0456\u043D \u049B\u0430\u0439\u0442\u0430 \u0430\u0448\u044B\u04A3\u044B\u0437.",
+    archive: "\u041A\u0456\u0440\u0456\u0441 \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0456 \u0436\u04D9\u043D\u0435 \u043A\u0435\u0437\u0435\u04A3\u0434\u0435\u0440\u0434\u0456 \u044B\u049B\u0448\u0430\u043C\u0434\u0430\u0443",
+    ingressOffload: "\u049A\u04B1\u0440\u0430\u043B\u0434\u044B\u04A3 \u04AF\u043B\u043A\u0435\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0456\u043D \u043C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u0443",
+    ingressOffloadHint: "\u04AE\u043B\u043A\u0435\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0434\u0456 \u0430\u043B\u0493\u0430\u043D \u0431\u043E\u0439\u0434\u0430 \u043C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u0443.",
+    ingressMinTokens: "\u041C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u0443\u0493\u0430 \u049B\u0430\u0436\u0435\u0442\u0442\u0456 \u0435\u04A3 \u0430\u0437 \u0442\u043E\u043A\u0435\u043D",
+    ingressMinTokensHint: "0 \u0431\u043E\u043B\u0441\u0430 (\u04D9\u0434\u0435\u043F\u043A\u0456), Penro \u0448\u0435\u043A\u0442\u0456 \u04E9\u0437\u0456 \u0435\u0441\u0435\u043F\u0442\u0435\u0439\u0434\u0456.",
+    stageFold: "\u041A\u0435\u0437\u0435\u04A3\u0434\u0435\u0440\u0434\u0456 \u044B\u049B\u0448\u0430\u043C\u0434\u0430\u0443",
+    stageFoldHint: "Penro \u043A\u0435\u0437\u0435\u04A3\u0434\u0435\u0440\u0456\u043D \u044B\u049B\u0448\u0430\u043C\u0434\u0430\u0443\u0434\u044B \u0431\u04E9\u043B\u0435\u043A \u0431\u0430\u0441\u049B\u0430\u0440\u0430\u0434\u044B.",
+    penroPreset: "Penro \u043F\u0440\u043E\u0444\u0438\u043B\u0456",
+    penroPresetHint: "\u0421\u0435\u0430\u043D\u0441 \u043F\u0440\u043E\u0444\u0438\u043B\u0456\u043D\u0435 \u0431\u0430\u0441\u044B\u043C\u0434\u044B\u049B \u0431\u0435\u0440\u0456\u043B\u0435\u0434\u0456.",
+    activeWorkHysteresis: "\u0411\u0435\u043B\u0441\u0435\u043D\u0434\u0456 \u0436\u04B1\u043C\u044B\u0441 \u043A\u0435\u0437\u0456\u043D\u0434\u0435\u0433\u0456 \u0456\u0441\u043A\u0435 \u049B\u043E\u0441\u0443 \u043A\u04E9\u0431\u0435\u0439\u0442\u043A\u0456\u0448\u0456",
+    activeWorkHysteresisHint: "\u041E\u04A3 \u0441\u0430\u043D \u0431\u043E\u043B\u0443\u044B \u043A\u0435\u0440\u0435\u043A. \u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D\u0456 2, paper-v1 \u04AF\u0448\u0456\u043D \u04D9\u0440\u049B\u0430\u0448\u0430\u043D 2.",
+    foldConservatism: "\u042B\u049B\u0448\u0430\u043C\u0434\u0430\u0443 \u0441\u0430\u049B\u0442\u044B\u0493\u044B",
+    foldConservatismHint: "\u0414\u0435\u04A3\u0433\u0435\u0439\u0434\u0456 \u0442\u0430\u04A3\u0434\u0430\u04A3\u044B\u0437 \u043D\u0435\u043C\u0435\u0441\u0435 \u043E\u04A3 \u043A\u04E9\u0431\u0435\u0439\u0442\u043A\u0456\u0448 \u0435\u043D\u0433\u0456\u0437\u0456\u04A3\u0456\u0437.",
+    limits: "\u0422\u0430\u0440\u0438\u0445\u0442\u044B \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443 \u0448\u0435\u043A\u0442\u0435\u0440\u0456 \u0436\u04D9\u043D\u0435 \u043A\u0456\u0434\u0456\u0440\u0456\u0441",
+    chunkMin: "\u0411\u0456\u0440 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u0430\u0493\u044B \u0435\u04A3 \u0430\u0437 \u0442\u043E\u043A\u0435\u043D",
+    chunkMax: "\u0411\u0456\u0440 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u0430\u0493\u044B \u0435\u04A3 \u043A\u04E9\u043F \u0442\u043E\u043A\u0435\u043D",
+    atLeast: "\u0415\u04A3 \u0430\u0437\u044B: {min}. \u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D: {value}.",
+    turnEndMinGain: "\u041A\u0435\u0437\u0435\u043A \u0441\u043E\u04A3\u044B\u043D\u0434\u0430\u0493\u044B \u0435\u04A3 \u0430\u0437 \u0442\u0430\u0437\u0430 \u04AF\u043D\u0435\u043C",
+    turnEndMinGainHint: "0 (\u04D9\u0434\u0435\u043F\u043A\u0456) \u0431\u04B1\u043B \u0448\u0435\u043A\u0442\u0456 \u04E9\u0448\u0456\u0440\u0435\u0434\u0456.",
+    keepRoundTokens: "\u041A\u0435\u0437\u0435\u043A \u0441\u043E\u04A3\u044B\u043D\u0434\u0430 \u0442\u043E\u049B\u0442\u0430\u0443 \u0448\u0435\u0433\u0456",
+    bigGate: "\u049A\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u043C\u0456\u043D\u0434\u0435\u0442\u0442\u0456 \u0442\u043E\u049B\u0442\u0430\u0442\u0443 \u0448\u0435\u0433\u0456",
+    cooldownMs: "\u0421\u044B\u0493\u0443\u0434\u0430\u043D \u043A\u0435\u0439\u0456\u043D\u0433\u0456 \u043A\u0456\u0434\u0456\u0440\u0456\u0441 (\u043C\u0441)",
+    cooldownMsHint: "0 \u0431\u043E\u043B\u0441\u0430 (\u04D9\u0434\u0435\u043F\u043A\u0456), \u0431\u0456\u0440 \u0440\u0435\u0442 \u049B\u0430\u043D\u0430 \u04E9\u0442\u043A\u0456\u0437\u0456\u043B\u0435\u0434\u0456.",
+    summary: "\u049A\u043E\u0440\u044B\u0442\u044B\u043D\u0434\u044B\u043B\u0430\u0440 \u043C\u0435\u043D \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u0443",
+    thresholdRatio: "\u049A\u043E\u0440\u044B\u0442\u044B\u043D\u0434\u044B \u0430\u043B\u0434\u044B\u043D\u0434\u0430\u0493\u044B \u0441\u044B\u0493\u0443 \u04AF\u043B\u0435\u0441\u0456",
+    thresholdRatioHint: "0-\u0434\u0435\u043D \u04AF\u043B\u043A\u0435\u043D \u0436\u04D9\u043D\u0435 1-\u0434\u0435\u043D \u043A\u0456\u0448\u0456. \u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D: {value}.",
+    headroomTokens: "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u04AF\u0448\u0456\u043D \u0441\u0430\u049B\u0442\u044B\u049B \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440\u0456",
+    headroomTokensHint: "\u041A\u0435\u0437\u0435\u043A \u0441\u043E\u04A3\u044B\u043D\u0434\u0430\u0493\u044B \u0435\u04A3 \u0430\u0437 \u04AF\u043D\u0435\u043C \u04AF\u0448\u0456\u043D \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0436\u04AF\u043A\u0442\u0435\u043C\u0435\u0441\u0456\u043D \u0431\u0430\u0493\u0430\u043B\u0430\u0443\u0493\u0430 \u04D9\u0441\u0435\u0440 \u0435\u0442\u0435\u0434\u0456.",
+    retainTokens: "\u0421\u0430\u049B\u0442\u0430\u043B\u0430\u0442\u044B\u043D \u0441\u043E\u04A3\u0493\u044B \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
+    retainTokensHint: "\u0422\u043E\u043A\u0435\u043D \u0448\u0435\u0433\u0456\u043D\u0434\u0435 \u0441\u043E\u04A3\u0493\u044B \u043A\u0435\u0437\u0435\u043A\u0442\u0435\u0440\u0434\u0456 \u0442\u043E\u043B\u044B\u049B \u0441\u0430\u049B\u0442\u0430\u0443.",
+    maxOverflowRetries: "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0442\u043E\u043B\u0493\u0430\u043D\u0434\u0430 \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u0443",
+    maxOverflowRetriesHint: "AGY \u0441\u04B1\u0440\u0430\u0443\u044B \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0442\u0435\u0440\u0435\u0437\u0435\u0441\u0456\u043D\u0435\u043D \u0430\u0441\u0441\u0430, \u0431\u0456\u0440 \u0440\u0435\u0442 \u049B\u0430\u0439\u0442\u0430\u043B\u0430\u0443."
+  }
+};
+
+// src/i18n/locales/group6.ts
+var LOCALES_GROUP_6 = {
+  "ro": {
+    bridge: "Comprimarea cererilor prin Bridge",
+    bridgeIntro: "Bridge comprim\u0103 local cererile c\u0103tre model. Adaug\u0103 o activitate la conectare \u0219i seteaz\u0103 adresa modelului pentru contul t\u0103u Windows. Dezactivarea sau dezinstalarea restabile\u0219te set\u0103rile anterioare.",
+    bridgeLoading: "Se verific\u0103 Bridge\u2026",
+    bridgeRetry: "Se verific\u0103 din nou Bridge\u2026",
+    bridgeReadError: "Nu s-a putut citi starea Bridge.",
+    bridgeRestart: "\xCEnchide complet AGY \u0219i redeschide-l pentru a aplica modificarea.",
+    bridgeConflict: "O adres\u0103 de model sau o setare de pornire existent\u0103 \xEEmpiedic\u0103 pornirea Bridge.",
+    bridgeLegacy: "Restabile\u0219te mai \xEEnt\xE2i configura\u021Bia Bridge anterioar\u0103.",
+    bridgeDenied: "Windows nu a permis activitatea la conectare.",
+    bridgeFailed: "Bridge nu a pornit. Modific\u0103rile au fost anulate.",
+    bridgeChanged: "Setarea a fost modificat\u0103 \xEEn alt\u0103 fereastr\u0103.",
+    bridgeDraining: "Sesiunile curente pot continua. Conexiunea se \xEEnchide c\xE2nd ie\u0219i din AGY.",
+    bridgeReverted: "Set\u0103rile Windows s-au schimbat. Bridge a fost dezactivat.",
+    bridgeRestoring: "Se restabile\u0219te Bridge\u2026",
+    on: "Activat",
+    off: "Dezactivat",
+    language: "Limb\u0103",
+    languageAuto: "Automat (ca \xEEn AGY)",
+    languageHint: "Previzualizarea se schimb\u0103 imediat. Salveaz\u0103 pentru a p\u0103stra limba.",
+    advanced: "Set\u0103ri avansate",
+    allSessions: "Toate sesiunile",
+    settingsHint: "Se salveaz\u0103 doar modific\u0103rile. Gole\u0219te sau reseteaz\u0103 un c\xE2mp pentru valoarea implicit\u0103.",
+    save: "Salveaz\u0103 set\u0103rile",
+    discard: "Renun\u021B\u0103 la modific\u0103ri",
+    refresh: "Re\xEEmprosp\u0103teaz\u0103",
+    reset: "Reseteaz\u0103",
+    inherit: "Valoare implicit\u0103",
+    defaultValue: "Implicit: {value}",
+    custom: "Multiplicator personalizat",
+    positive: "Multiplicator pozitiv",
+    auto: "Automat",
+    light: "U\u0219or",
+    standard: "Standard",
+    retryOnce: "Re\xEEncearc\u0103 o dat\u0103 (implicit)",
+    loading: "Se \xEEncarc\u0103\u2026",
+    saving: "Se salveaz\u0103\u2026",
+    saved: "Modific\u0103rile au fost salvate.",
+    dirty: "Modific\u0103ri nesalvate: {count}",
+    invalid: "Valoare nevalid\u0103",
+    fix: "Verific\u0103 acele c\xE2mpuri eviden\u021Biate.",
+    loadFailed: "Nu s-au putut \xEEnc\u0103rca set\u0103rile. Re\xEEmprosp\u0103teaz\u0103 \u0219i \xEEncearc\u0103 din nou.",
+    changed: "Set\u0103rile s-au schimbat \xEEn alt\u0103 parte. Verific\u0103 modific\u0103rile \xEEnainte de salvare.",
+    saveFailed: "Salvarea a e\u0219uat. Modific\u0103rile tale sunt p\u0103strate. Re\xEEmprosp\u0103teaz\u0103 \u0219i \xEEncearc\u0103 din nou.",
+    connecting: "Conectare la AGY\u2026",
+    sessions: "Sesiuni recente",
+    refreshList: "Actualizeaz\u0103 lista",
+    empty: "Nicio sesiune recent\u0103.",
+    currentId: "ID sesiune curent\u0103",
+    freeze: "Suspend\u0103 comprimarea",
+    resume: "Reia comprimarea",
+    refreshStatus: "Actualizeaz\u0103 starea",
+    preset: "Profil de comprimare",
+    policyLatest: "Automat",
+    policyPaper: "Modelul studiului",
+    policyExperimental: "Experimental",
+    policyMetrics: "Interval de reutilizare (pa\u0219i) / Probabilitatea recitirii",
+    active: "Tokenuri curente",
+    peak: "Maxim de tokenuri",
+    savedTokens: "Tokenuri economisite",
+    estimatedSavings: "Economii estimate",
+    localCut: "Activeaz\u0103 reducerile locale deterministe",
+    localCutHint: "Scurteaz\u0103 local rezultatele vechi ale instrumentelor f\u0103r\u0103 a cere un rezumat.",
+    cache: "Rat\u0103 de acces\u0103ri \xEEn cache",
+    window: "Fereastr\u0103 de context",
+    offloads: "Rezultate primite arhivate",
+    cuts: "Reduceri locale",
+    folds: "Comasarea etapelor",
+    native: "Comprim\u0103ri native",
+    selectSession: "Selecteaz\u0103 sesiunea {id}, actualizat\u0103 la {date}",
+    controls: "Comenzi sesiune",
+    choose: "Selecteaz\u0103 o sesiune pentru a vedea consumul sau a regla comprimarea",
+    collapse: "Restr\xE2nge panoul",
+    expand: "Extinde panoul",
+    frozen: "\xCEn pauz\u0103",
+    notFrozen: "Nesuspendat\u0103",
+    mode: "Mod",
+    modeFusion: "Fuziunea celor trei niveluri",
+    modePenro: "Penro Loop pur",
+    modeClassic: "Clasic",
+    waiting: "Se a\u0219teapt\u0103 cereri c\u0103tre model\u2026",
+    traffic: "Toate sesiunile de la pornire \xB7 Primite: {received} \xB7 Reu\u0219ite: {successful} \xB7 Reduse: {shortened}",
+    listFailed: "Nu s-a putut \xEEnc\u0103rca lista. Actualizeaz\u0103 \u0219i \xEEncearc\u0103 din nou.",
+    notRecent: "Sesiunea nu mai este \xEEn list\u0103. \xCEi po\u021Bi vedea \xEEn continuare starea.",
+    statusFailed: "Nu s-a putut \xEEnc\u0103rca starea. Actualizeaz\u0103 \u0219i \xEEncearc\u0103 din nou.",
+    refreshing: "Se actualizeaz\u0103 starea\u2026",
+    actionFailed: "Modificarea nu a fost confirmat\u0103. Starea se verific\u0103 din nou.",
+    presetChanged: "Profilul a fost schimbat la {preset}.",
+    paused: "Comprimarea este suspendat\u0103 pentru aceast\u0103 sesiune.",
+    resumed: "Comprimarea a fost reluat\u0103 pentru aceast\u0103 sesiune.",
+    unavailable: "Comenzile sesiunii nu sunt disponibile \xEEn aceast\u0103 vizualizare.",
+    reopen: "Redeschide Live Compact \xEEn AGY.",
+    archive: "Rezultate primite \u0219i comasarea etapelor",
+    ingressOffload: "Arhiveaz\u0103 rezultatele mari",
+    ingressOffloadHint: "Arhiveaz\u0103 rezultatele mari ale instrumentelor la primire.",
+    ingressMinTokens: "Prag de arhivare \xEEn tokenuri",
+    ingressMinTokensHint: "La 0 (implicit), Penro stabile\u0219te dinamic pragul.",
+    stageFold: "Comasarea etapelor",
+    stageFoldHint: "Controleaz\u0103 separat comasarea etapelor Penro.",
+    penroPreset: "Profil Penro",
+    penroPresetHint: "Profilul sesiunii are prioritate.",
+    activeWorkHysteresis: "Multiplicator de declan\u0219are \xEEn timpul lucrului",
+    activeWorkHysteresisHint: "Trebuie s\u0103 fie pozitiv. Implicit 2, fixat la 2 pentru paper-v1.",
+    foldConservatism: "Pruden\u021B\u0103 la comasare",
+    foldConservatismHint: "Alege un nivel sau introdu un multiplicator pozitiv.",
+    limits: "Limite de reducere \u0219i timp de a\u0219teptare",
+    chunkMin: "Minim de tokenuri pe reducere",
+    chunkMax: "Maxim de tokenuri pe reducere",
+    atLeast: "Minim: {min}. Implicit: {value}.",
+    turnEndMinGain: "Economie net\u0103 minim\u0103 la finalul turei",
+    turnEndMinGainHint: "0 (implicit) dezactiveaz\u0103 limita.",
+    keepRoundTokens: "Prag de oprire la finalul turei",
+    bigGate: "Prag absolut de oprire a reducerilor",
+    cooldownMs: "Pauz\u0103 dup\u0103 comprimare (ms)",
+    cooldownMsHint: "La 0 (implicit), se omite o singur\u0103 dat\u0103.",
+    summary: "Rezumate \u0219i re\xEEncerc\u0103ri",
+    thresholdRatio: "Raport de precomprimare pentru rezumate",
+    thresholdRatioHint: "Mai mare dec\xE2t 0 \u0219i mai mic dec\xE2t 1. Implicit: {value}.",
+    headroomTokens: "Tokenuri rezervate pentru context",
+    headroomTokensHint: "Afecteaz\u0103 evaluarea presiunii contextului pentru economia minim\u0103 la finalul turei.",
+    retainTokens: "Tokenuri recente de p\u0103strat",
+    retainTokensHint: "P\u0103streaz\u0103 turele recente \xEEntregi \xEEn limita de tokenuri.",
+    maxOverflowRetries: "Re\xEEncearc\u0103 la dep\u0103\u0219irea contextului",
+    maxOverflowRetriesHint: "Repet\u0103 cererea AGY o dat\u0103 dac\u0103 dep\u0103\u0219e\u0219te fereastra de context."
+  },
+  "sv": {
+    bridge: "Komprimera anrop med Bridge",
+    bridgeIntro: "Bridge komprimerar modellanrop lokalt. En inloggningsaktivitet l\xE4ggs till och modelladressen anges f\xF6r ditt Windows-konto. Tidigare inst\xE4llningar \xE5terst\xE4lls n\xE4r du st\xE4nger av eller avinstallerar till\xE4gget.",
+    bridgeLoading: "Kontrollerar Bridge\u2026",
+    bridgeRetry: "Kontrollerar Bridge igen\u2026",
+    bridgeReadError: "Det gick inte att l\xE4sa status f\xF6r Bridge.",
+    bridgeRestart: "Avsluta AGY helt och \xF6ppna det igen f\xF6r att till\xE4mpa \xE4ndringen.",
+    bridgeConflict: "En befintlig modelladress eller startinst\xE4llning hindrar Bridge fr\xE5n att starta.",
+    bridgeLegacy: "\xC5terst\xE4ll f\xF6rst den tidigare Bridge-konfigurationen.",
+    bridgeDenied: "Windows till\xE4t inte inloggningsaktiviteten.",
+    bridgeFailed: "Bridge kunde inte startas. \xC4ndringarna \xE5terst\xE4lldes.",
+    bridgeChanged: "Inst\xE4llningen \xE4ndrades i ett annat f\xF6nster.",
+    bridgeDraining: "P\xE5g\xE5ende sessioner kan forts\xE4tta. Anslutningen st\xE4ngs n\xE4r du avslutar AGY.",
+    bridgeReverted: "Windows-inst\xE4llningarna \xE4ndrades. Bridge st\xE4ngdes av.",
+    bridgeRestoring: "\xC5terst\xE4ller Bridge\u2026",
+    on: "P\xE5",
+    off: "Av",
+    language: "Spr\xE5k",
+    languageAuto: "Automatiskt (f\xF6lj AGY)",
+    languageHint: "\xC4ndringen visas direkt. Spara f\xF6r att beh\xE5lla spr\xE5ket.",
+    advanced: "Avancerade inst\xE4llningar",
+    allSessions: "Alla sessioner",
+    settingsHint: "Bara \xE4ndringar sparas. T\xF6m eller \xE5terst\xE4ll ett f\xE4lt f\xF6r att anv\xE4nda standardv\xE4rdet.",
+    save: "Spara inst\xE4llningar",
+    discard: "Ignorera \xE4ndringar",
+    refresh: "Uppdatera",
+    reset: "\xC5terst\xE4ll",
+    inherit: "Anv\xE4nd standardv\xE4rde",
+    defaultValue: "Standardv\xE4rde: {value}",
+    custom: "Egen faktor",
+    positive: "Positiv faktor",
+    auto: "Automatisk",
+    light: "L\xE4tt",
+    standard: "Standard",
+    retryOnce: "F\xF6rs\xF6k en g\xE5ng till (standard)",
+    loading: "L\xE4ser in\u2026",
+    saving: "Sparar\u2026",
+    saved: "\xC4ndringarna har sparats.",
+    dirty: "Osparade \xE4ndringar: {count}",
+    invalid: "Ogiltigt v\xE4rde",
+    fix: "Kontrollera de markerade f\xE4lten.",
+    loadFailed: "Det gick inte att l\xE4sa in inst\xE4llningarna. Uppdatera och f\xF6rs\xF6k igen.",
+    changed: "Inst\xE4llningarna \xE4ndrades p\xE5 annat h\xE5ll. Granska dina \xE4ndringar innan du sparar.",
+    saveFailed: "Det gick inte att spara. Dina \xE4ndringar finns kvar. Uppdatera och f\xF6rs\xF6k igen.",
+    connecting: "Ansluter till AGY\u2026",
+    sessions: "Senaste sessioner",
+    refreshList: "Uppdatera listan",
+    empty: "Inga senaste sessioner.",
+    currentId: "Aktuellt sessions-ID",
+    freeze: "Pausa komprimering",
+    resume: "\xC5teruppta komprimering",
+    refreshStatus: "Uppdatera status",
+    preset: "Komprimeringsprofil",
+    policyLatest: "Automatisk",
+    policyPaper: "Studiens baslinje",
+    policyExperimental: "Experimentell",
+    policyMetrics: "\xC5teranv\xE4ndningsintervall (steg) / Ber\xE4knad sannolikhet f\xF6r oml\xE4sning",
+    active: "Aktuella token",
+    peak: "H\xF6gsta antal token",
+    savedTokens: "Sparade token",
+    estimatedSavings: "Ber\xE4knad besparing",
+    localCut: "Aktivera deterministisk lokal f\xF6rkortning",
+    localCutHint: "Korta \xE4ldre verktygsresultat lokalt utan att beg\xE4ra en sammanfattning.",
+    cache: "Tr\xE4ffgrad i cache",
+    window: "Kontextf\xF6nster",
+    offloads: "Arkiverade resultat",
+    cuts: "Lokala f\xF6rkortningar",
+    folds: "Sammanfattning av steg",
+    native: "Inbyggda komprimeringar",
+    selectSession: "V\xE4lj session {id}, uppdaterad {date}",
+    controls: "Sessionskontroller",
+    choose: "V\xE4lj en session f\xF6r att se anv\xE4ndning eller justera komprimering",
+    collapse: "F\xE4ll ihop panelen",
+    expand: "F\xE4ll ut panelen",
+    frozen: "Pausad",
+    notFrozen: "Inte pausad",
+    mode: "L\xE4ge",
+    modeFusion: "Sammanslagning av tre lager",
+    modePenro: "Ren Penro Loop",
+    modeClassic: "Klassiskt",
+    waiting: "V\xE4ntar p\xE5 modellanrop\u2026",
+    traffic: "Alla sessioner sedan start \xB7 Mottagna: {received} \xB7 Lyckade: {successful} \xB7 F\xF6rkortade: {shortened}",
+    listFailed: "Kunde inte l\xE4sa in listan. Uppdatera och f\xF6rs\xF6k igen.",
+    notRecent: "Sessionen finns inte l\xE4ngre i listan. Du kan fortfarande se dess status.",
+    statusFailed: "Kunde inte l\xE4sa in status. Uppdatera och f\xF6rs\xF6k igen.",
+    refreshing: "Uppdaterar status\u2026",
+    actionFailed: "\xC4ndringen kunde inte bekr\xE4ftas. Kontrollerar status igen.",
+    presetChanged: "Profilen \xE4ndrades till {preset}.",
+    paused: "Komprimering pausad f\xF6r sessionen.",
+    resumed: "Komprimering \xE5terupptagen f\xF6r sessionen.",
+    unavailable: "Sessionskontroller \xE4r inte tillg\xE4ngliga i den h\xE4r vyn.",
+    reopen: "\xD6ppna Live Compact igen i AGY.",
+    archive: "Inkommande resultat och sammanfattning av steg",
+    ingressOffload: "Arkivera stora verktygsresultat",
+    ingressOffloadHint: "Arkivera stora resultat direkt n\xE4r de tas emot.",
+    ingressMinTokens: "Minsta antal token f\xF6r arkivering",
+    ingressMinTokensHint: "Vid 0 (standard) ber\xE4knar Penro gr\xE4nsen dynamiskt.",
+    stageFold: "Sammanfattning av steg",
+    stageFoldHint: "Styr sammanfattning av steg i Penro separat.",
+    penroPreset: "Penro-profil",
+    penroPresetHint: "Sessionens profil har f\xF6retr\xE4de.",
+    activeWorkHysteresis: "Utl\xF6sningsfaktor vid aktivt arbete",
+    activeWorkHysteresisHint: "M\xE5ste vara positiv. Standardv\xE4rdet \xE4r 2, alltid 2 f\xF6r paper-v1.",
+    foldConservatism: "F\xF6rsiktighet vid sammanfattning",
+    foldConservatismHint: "V\xE4lj en niv\xE5 eller ange en positiv faktor.",
+    limits: "Gr\xE4nser f\xF6r historik och v\xE4ntetid",
+    chunkMin: "Minsta antal token per f\xF6rkortning",
+    chunkMax: "H\xF6gsta antal token per f\xF6rkortning",
+    atLeast: "Minimum: {min}. Standard: {value}.",
+    turnEndMinGain: "Minsta nettobesparing vid turens slut",
+    turnEndMinGainHint: "0 (standard) st\xE4nger av gr\xE4nsen.",
+    keepRoundTokens: "Stoppgr\xE4ns vid turens slut",
+    bigGate: "Absolut stoppgr\xE4ns f\xF6r f\xF6rkortning",
+    cooldownMs: "V\xE4ntetid efter komprimering (ms)",
+    cooldownMsHint: "Vid 0 (standard) hoppas bara en g\xE5ng \xF6ver.",
+    summary: "Sammanfattningar och nya f\xF6rs\xF6k",
+    thresholdRatio: "Komprimeringsgrad f\xF6re sammanfattning",
+    thresholdRatioHint: "St\xF6rre \xE4n 0 och mindre \xE4n 1. Standard: {value}.",
+    headroomTokens: "Reserverade kontexttoken",
+    headroomTokensHint: "P\xE5verkar bed\xF6mningen av kontextbelastningen f\xF6r minsta besparing vid turens slut.",
+    retainTokens: "Senaste token att beh\xE5lla",
+    retainTokensHint: "Beh\xE5ll hela de senaste turerna inom tokengr\xE4nsen.",
+    maxOverflowRetries: "F\xF6rs\xF6k igen vid f\xF6r l\xE5ng kontext",
+    maxOverflowRetriesHint: "Upprepa AGY-anropet en g\xE5ng om det \xF6verskrider kontextf\xF6nstret."
+  },
+  "cs": {
+    bridge: "Komprese po\u017Eadavk\u016F p\u0159es Bridge",
+    bridgeIntro: "Bridge komprimuje po\u017Eadavky na model m\xEDstn\u011B. Pro v\xE1\u0161 \xFA\u010Det Windows p\u0159id\xE1 \xFAlohu p\u0159i p\u0159ihl\xE1\u0161en\xED a nastav\xED adresu modelu. Vypnut\xEDm nebo odinstalov\xE1n\xEDm obnov\xEDte p\u0159edchoz\xED nastaven\xED.",
+    bridgeLoading: "Kontrola Bridge\u2026",
+    bridgeRetry: "Op\u011Btovn\xE1 kontrola Bridge\u2026",
+    bridgeReadError: "Stav Bridge se nepoda\u0159ilo na\u010D\xEDst.",
+    bridgeRestart: "Zm\u011Bna se projev\xED po \xFApln\xE9m ukon\u010Den\xED a op\u011Btovn\xE9m otev\u0159en\xED AGY.",
+    bridgeConflict: "Spu\u0161t\u011Bn\xED Bridge br\xE1n\xED st\xE1vaj\xEDc\xED adresa modelu nebo nastaven\xED spou\u0161t\u011Bn\xED.",
+    bridgeLegacy: "Nejprve obnovte p\u0159edchoz\xED nastaven\xED Bridge.",
+    bridgeDenied: "Windows nepovolil \xFAlohu p\u0159i p\u0159ihl\xE1\u0161en\xED.",
+    bridgeFailed: "Bridge se nepoda\u0159ilo spustit. Zm\u011Bny byly vr\xE1ceny.",
+    bridgeChanged: "Toto nastaven\xED se zm\u011Bnilo v jin\xE9m okn\u011B.",
+    bridgeDraining: "Aktu\xE1ln\xED relace mohou pokra\u010Dovat. P\u0159ipojen\xED se ukon\u010D\xED p\u0159i zav\u0159en\xED AGY.",
+    bridgeReverted: "Nastaven\xED Windows se zm\u011Bnilo. Bridge byl vypnut.",
+    bridgeRestoring: "Obnovov\xE1n\xED Bridge\u2026",
+    on: "Zapnuto",
+    off: "Vypnuto",
+    language: "Jazyk",
+    languageAuto: "Automaticky (podle AGY)",
+    languageHint: "N\xE1hled se zm\u011Bn\xED okam\u017Eit\u011B. Pro zachov\xE1n\xED jazyka nastaven\xED ulo\u017Ete.",
+    advanced: "Pokro\u010Dil\xE1 nastaven\xED",
+    allSessions: "V\u0161echny relace",
+    settingsHint: "Ulo\u017E\xED se pouze zm\u011Bny. Pro v\xFDchoz\xED hodnotu pole vyma\u017Ete nebo obnovte.",
+    save: "Ulo\u017Eit nastaven\xED",
+    discard: "Zahodit zm\u011Bny",
+    refresh: "Aktualizovat",
+    reset: "Obnovit",
+    inherit: "Pou\u017E\xEDt v\xFDchoz\xED",
+    defaultValue: "V\xFDchoz\xED: {value}",
+    custom: "Vlastn\xED n\xE1sobitel",
+    positive: "Kladn\xFD n\xE1sobitel",
+    auto: "Automaticky",
+    light: "M\xEDrn\xE9",
+    standard: "Standardn\xED",
+    retryOnce: "Zopakovat jednou (v\xFDchoz\xED)",
+    loading: "Na\u010D\xEDt\xE1n\xED\u2026",
+    saving: "Ukl\xE1d\xE1n\xED\u2026",
+    saved: "Zm\u011Bny ulo\u017Eeny.",
+    dirty: "Neulo\u017Een\xE9 zm\u011Bny: {count}",
+    invalid: "Neplatn\xE1 hodnota",
+    fix: "Zkontrolujte zv\xFDrazn\u011Bn\xE1 pole.",
+    loadFailed: "Nastaven\xED nelze na\u010D\xEDst. Aktualizujte a zkuste to znovu.",
+    changed: "Nastaven\xED se zm\u011Bnilo jinde. P\u0159ed ulo\u017Een\xEDm zkontrolujte sv\xE9 \xFApravy.",
+    saveFailed: "Ulo\u017Een\xED se nezda\u0159ilo. \xDApravy z\u016Fstaly zachov\xE1ny. Aktualizujte a zkuste to znovu.",
+    connecting: "P\u0159ipojov\xE1n\xED k AGY\u2026",
+    sessions: "Ned\xE1vn\xE9 relace",
+    refreshList: "Aktualizovat seznam",
+    empty: "\u017D\xE1dn\xE9 ned\xE1vn\xE9 relace.",
+    currentId: "ID aktu\xE1ln\xED relace",
+    freeze: "Pozastavit kompresi",
+    resume: "Obnovit kompresi",
+    refreshStatus: "Aktualizovat stav",
+    preset: "Profil komprese",
+    policyLatest: "Automaticky",
+    policyPaper: "Podle studie",
+    policyExperimental: "Experiment\xE1ln\xED",
+    policyMetrics: "Interval op\u011Btovn\xE9ho pou\u017Eit\xED (kroky) / Odhad pravd\u011Bpodobnosti op\u011Btovn\xE9ho \u010Dten\xED",
+    active: "Aktu\xE1ln\xED po\u010Det token\u016F",
+    peak: "Nejvy\u0161\u0161\xED po\u010Det token\u016F",
+    savedTokens: "U\u0161et\u0159en\xE9 tokeny",
+    estimatedSavings: "Odhadovan\xE1 \xFAspora",
+    localCut: "Zapnout deterministick\xE9 m\xEDstn\xED zkracov\xE1n\xED",
+    localCutHint: "Zkra\u0165te star\u0161\xED v\xFDsledky n\xE1stroj\u016F m\xEDstn\u011B bez \u017E\xE1dosti o shrnut\xED.",
+    cache: "\xDAsp\u011B\u0161nost mezipam\u011Bti",
+    window: "Kontextov\xE9 okno",
+    offloads: "Archivovan\xE9 v\xFDsledky",
+    cuts: "M\xEDstn\xED zkracov\xE1n\xED",
+    folds: "Sbalov\xE1n\xED f\xE1z\xED",
+    native: "Vestav\u011Bn\xE9 komprese",
+    selectSession: "Vybrat relaci {id}, aktualizace {date}",
+    controls: "Ovl\xE1d\xE1n\xED relace",
+    choose: "Vyberte relaci pro zobrazen\xED vyu\u017Eit\xED nebo \xFApravu komprese",
+    collapse: "Sbalit panel",
+    expand: "Rozbalit panel",
+    frozen: "Pozastaveno",
+    notFrozen: "Nepozastaveno",
+    mode: "Re\u017Eim",
+    modeFusion: "Slou\u010Den\xED t\u0159\xED vrstev",
+    modePenro: "\u010Cist\xFD Penro Loop",
+    modeClassic: "Klasick\xFD",
+    waiting: "\u010Cek\xE1 se na po\u017Eadavky na model\u2026",
+    traffic: "V\u0161echny relace od spu\u0161t\u011Bn\xED \xB7 P\u0159ijato: {received} \xB7 \xDAsp\u011B\u0161n\xFDch: {successful} \xB7 Zkr\xE1ceno: {shortened}",
+    listFailed: "Seznam relac\xED nelze na\u010D\xEDst. Aktualizujte a zkuste to znovu.",
+    notRecent: "Relace u\u017E nen\xED v seznamu. Jej\xED stav lze st\xE1le zobrazit.",
+    statusFailed: "Stav relace nelze na\u010D\xEDst. Aktualizujte a zkuste to znovu.",
+    refreshing: "Aktualizace stavu\u2026",
+    actionFailed: "Zm\u011Bnu nelze potvrdit. Stav se znovu ov\u011B\u0159uje.",
+    presetChanged: "Profil zm\u011Bn\u011Bn na {preset}.",
+    paused: "Komprese t\xE9to relace byla pozastavena.",
+    resumed: "Komprese t\xE9to relace byla obnovena.",
+    unavailable: "Ovl\xE1d\xE1n\xED relace nen\xED v tomto zobrazen\xED dostupn\xE9.",
+    reopen: "V AGY znovu otev\u0159ete Live Compact.",
+    archive: "P\u0159\xEDchoz\xED v\xFDsledky a sbalov\xE1n\xED f\xE1z\xED",
+    ingressOffload: "Archivovat velk\xE9 v\xFDsledky n\xE1stroj\u016F",
+    ingressOffloadHint: "Velk\xE9 v\xFDsledky archivovat ihned po p\u0159ijet\xED.",
+    ingressMinTokens: "Minimum token\u016F pro archivaci",
+    ingressMinTokensHint: "P\u0159i hodnot\u011B 0 (v\xFDchoz\xED) ur\u010Duje pr\xE1h Penro dynamicky.",
+    stageFold: "Sbalov\xE1n\xED f\xE1z\xED",
+    stageFoldHint: "Samostatn\u011B ovl\xE1d\xE1 sbalov\xE1n\xED f\xE1z\xED Penro.",
+    penroPreset: "Profil Penro",
+    penroPresetHint: "Profil relace m\xE1 p\u0159ednost.",
+    activeWorkHysteresis: "N\xE1sobitel spou\u0161t\u011Bn\xED p\u0159i pr\xE1ci",
+    activeWorkHysteresisHint: "Mus\xED b\xFDt kladn\xFD. V\xFDchoz\xED hodnota je 2, u paper-v1 v\u017Edy 2.",
+    foldConservatism: "Opatrnost p\u0159i sbalov\xE1n\xED",
+    foldConservatismHint: "Vyberte \xFArove\u0148 nebo zadejte kladn\xFD n\xE1sobitel.",
+    limits: "Omezen\xED zkracov\xE1n\xED historie a prodleva",
+    chunkMin: "Minimum token\u016F na zkr\xE1cen\xED",
+    chunkMax: "Maximum token\u016F na zkr\xE1cen\xED",
+    atLeast: "Minimum: {min}. V\xFDchoz\xED: {value}.",
+    turnEndMinGain: "Minim\xE1ln\xED \u010Dist\xE1 \xFAspora na konci tahu",
+    turnEndMinGainHint: "0 (v\xFDchoz\xED) toto omezen\xED vyp\xEDn\xE1.",
+    keepRoundTokens: "Pr\xE1h zastaven\xED na konci tahu",
+    bigGate: "Pevn\xFD pr\xE1h zastaven\xED zkracov\xE1n\xED",
+    cooldownMs: "Prodleva po kompresi (ms)",
+    cooldownMsHint: "P\u0159i hodnot\u011B 0 (v\xFDchoz\xED) se p\u0159esko\u010D\xED pouze jednou.",
+    summary: "Souhrny a opakov\xE1n\xED",
+    thresholdRatio: "Pom\u011Br p\u0159edb\u011B\u017En\xE9 komprese souhrnu",
+    thresholdRatioHint: "V\u011Bt\u0161\xED ne\u017E 0 a men\u0161\xED ne\u017E 1. V\xFDchoz\xED: {value}.",
+    headroomTokens: "Rezerva token\u016F kontextu",
+    headroomTokensHint: "Ovliv\u0148uje vyhodnocen\xED zat\xED\u017Een\xED kontextu pro minim\xE1ln\xED \xFAsporu na konci tahu.",
+    retainTokens: "Po\u010Det posledn\xEDch token\u016F k zachov\xE1n\xED",
+    retainTokensHint: "Zachovat cel\xE9 posledn\xED tahy v r\xE1mci limitu token\u016F.",
+    maxOverflowRetries: "Opakovat p\u0159i p\u0159ekro\u010Den\xED kontextu",
+    maxOverflowRetriesHint: "Pokud po\u017Eadavek AGY p\u0159es\xE1hne kontextov\xE9 okno, jednou ho zopakovat."
+  },
+  "fi": {
+    bridge: "Pyynt\xF6jen pakkaus Bridgell\xE4",
+    bridgeIntro: "Bridge pakkaa mallipyynn\xF6t paikallisesti. Se lis\xE4\xE4 Windows-tilillesi kirjautumisteht\xE4v\xE4n ja asettaa mallin osoitteen. Kun poistat Bridgen k\xE4yt\xF6st\xE4 tai poistat asennuksen, aiemmat asetukset palautuvat.",
+    bridgeLoading: "Tarkistetaan Bridge\xE4\u2026",
+    bridgeRetry: "Tarkistetaan Bridge\xE4 uudelleen\u2026",
+    bridgeReadError: "Bridgen tilaa ei voitu lukea.",
+    bridgeRestart: "Ota muutos k\xE4ytt\xF6\xF6n sulkemalla AGY kokonaan ja avaamalla se uudelleen.",
+    bridgeConflict: "Aiempi mallin osoite tai k\xE4ynnistysasetus est\xE4\xE4 Bridgen k\xE4ynnistymisen.",
+    bridgeLegacy: "Palauta ensin Bridgen aiemmat asetukset.",
+    bridgeDenied: "Windows ei sallinut kirjautumisteht\xE4v\xE4\xE4.",
+    bridgeFailed: "Bridge ei k\xE4ynnistynyt. Muutokset peruttiin.",
+    bridgeChanged: "Asetusta muutettiin toisessa ikkunassa.",
+    bridgeDraining: "Nykyisi\xE4 istuntoja voi jatkaa. Yhteys sulkeutuu, kun lopetat AGY:n.",
+    bridgeReverted: "Windowsin asetukset muuttuivat. Bridge poistettiin k\xE4yt\xF6st\xE4.",
+    bridgeRestoring: "Palautetaan Bridge\xE4\u2026",
+    on: "K\xE4yt\xF6ss\xE4",
+    off: "Pois",
+    language: "Kieli",
+    languageAuto: "Automaattinen (AGY:n mukaan)",
+    languageHint: "Muutos n\xE4kyy heti. S\xE4ilyt\xE4 kielivalinta tallentamalla.",
+    advanced: "Lis\xE4asetukset",
+    allSessions: "Kaikki istunnot",
+    settingsHint: "Vain muutokset tallennetaan. K\xE4yt\xE4 oletusarvoa tyhjent\xE4m\xE4ll\xE4 tai palauttamalla kentt\xE4.",
+    save: "Tallenna asetukset",
+    discard: "Hylk\xE4\xE4 muutokset",
+    refresh: "P\xE4ivit\xE4",
+    reset: "Palauta",
+    inherit: "K\xE4yt\xE4 oletusta",
+    defaultValue: "Oletus: {value}",
+    custom: "Oma kerroin",
+    positive: "Positiivinen kerroin",
+    auto: "Automaattinen",
+    light: "Kevyt",
+    standard: "Tavallinen",
+    retryOnce: "Yrit\xE4 kerran uudelleen (oletus)",
+    loading: "Ladataan\u2026",
+    saving: "Tallennetaan\u2026",
+    saved: "Muutokset tallennettu.",
+    dirty: "Tallentamattomia muutoksia: {count}",
+    invalid: "Virheellinen arvo",
+    fix: "Tarkista korostetut kent\xE4t.",
+    loadFailed: "Asetuksia ei voitu ladata. P\xE4ivit\xE4 ja yrit\xE4 uudelleen.",
+    changed: "Asetuksia muutettiin muualla. Tarkista muutoksesi ennen tallentamista.",
+    saveFailed: "Tallennus ep\xE4onnistui. Muutokset ovat tallessa lomakkeella. P\xE4ivit\xE4 ja yrit\xE4 uudelleen.",
+    connecting: "Yhdistet\xE4\xE4n AGY:hen\u2026",
+    sessions: "Viimeisimm\xE4t istunnot",
+    refreshList: "P\xE4ivit\xE4 luettelo",
+    empty: "Ei viimeaikaisia istuntoja.",
+    currentId: "Nykyisen istunnon tunnus",
+    freeze: "Keskeyt\xE4 pakkaus",
+    resume: "Jatka pakkausta",
+    refreshStatus: "P\xE4ivit\xE4 tila",
+    preset: "Pakkausprofiili",
+    policyLatest: "Automaattinen",
+    policyPaper: "Tutkimuksen l\xE4ht\xF6taso",
+    policyExperimental: "Kokeellinen",
+    policyMetrics: "Uudelleenk\xE4yt\xF6n v\xE4li (askeleet) / Uudelleenluvun todenn\xE4k\xF6isyys",
+    active: "Tokeneita nyt",
+    peak: "Tokeneita enimmill\xE4\xE4n",
+    savedTokens: "S\xE4\xE4stetyt tokenit",
+    estimatedSavings: "Arvioitu s\xE4\xE4st\xF6",
+    localCut: "K\xE4yt\xE4 deterministisi\xE4 paikallisia lyhennyksi\xE4",
+    localCutHint: "Lyhenn\xE4 vanhoja ty\xF6kalutuloksia paikallisesti pyyt\xE4m\xE4tt\xE4 yhteenvetoa.",
+    cache: "V\xE4limuistin osumaprosentti",
+    window: "Konteksti-ikkuna",
+    offloads: "Arkistoidut tulokset",
+    cuts: "Paikalliset lyhennykset",
+    folds: "Vaiheiden tiivist\xE4minen",
+    native: "Sis\xE4iset pakkaukset",
+    selectSession: "Valitse istunto {id}, p\xE4ivitetty {date}",
+    controls: "Istunnon hallinta",
+    choose: "Valitse istunto n\xE4hd\xE4ksesi k\xE4yt\xF6n tai s\xE4\xE4t\xE4\xE4ksesi pakkausta",
+    collapse: "Supista paneeli",
+    expand: "Laajenna paneeli",
+    frozen: "Keskeytetty",
+    notFrozen: "Ei keskeytetty",
+    mode: "Tila",
+    modeFusion: "Kolmen kerroksen yhdistelm\xE4",
+    modePenro: "Puhdas Penro Loop",
+    modeClassic: "Klassinen",
+    waiting: "Odotetaan mallipyynt\xF6j\xE4\u2026",
+    traffic: "Kaikki istunnot k\xE4ynnistyksest\xE4 \xB7 Vastaanotettu: {received} \xB7 Onnistui: {successful} \xB7 Lyhennetty: {shortened}",
+    listFailed: "Istuntoluetteloa ei voitu ladata. P\xE4ivit\xE4 ja yrit\xE4 uudelleen.",
+    notRecent: "Istunto ei ole en\xE4\xE4 luettelossa. Voit silti katsoa sen tilan.",
+    statusFailed: "Istunnon tilaa ei voitu ladata. P\xE4ivit\xE4 ja yrit\xE4 uudelleen.",
+    refreshing: "P\xE4ivitet\xE4\xE4n tilaa\u2026",
+    actionFailed: "Muutosta ei voitu vahvistaa. Tila tarkistetaan uudelleen.",
+    presetChanged: "Profiiliksi vaihdettiin {preset}.",
+    paused: "Istunnon pakkaus keskeytettiin.",
+    resumed: "Istunnon pakkausta jatkettiin.",
+    unavailable: "Istunnon hallinta ei ole k\xE4ytett\xE4viss\xE4 t\xE4ss\xE4 n\xE4kym\xE4ss\xE4.",
+    reopen: "Avaa Live Compact uudelleen AGY:ss\xE4.",
+    archive: "Saapuvat tulokset ja vaiheiden tiivist\xE4minen",
+    ingressOffload: "Arkistoi suuret ty\xF6kalutulokset",
+    ingressOffloadHint: "Arkistoi suuret tulokset heti niiden saapuessa.",
+    ingressMinTokens: "Arkistoinnin v\xE4himm\xE4istokenit",
+    ingressMinTokensHint: "Arvolla 0 (oletus) Penro s\xE4\xE4t\xE4\xE4 rajaa dynaamisesti.",
+    stageFold: "Vaiheiden tiivist\xE4minen",
+    stageFoldHint: "Hallitse Penron vaiheiden tiivist\xE4mist\xE4 erikseen.",
+    penroPreset: "Penro-profiili",
+    penroPresetHint: "Istunnon profiili on ensisijainen.",
+    activeWorkHysteresis: "K\xE4ynnistyskerroin ty\xF6n aikana",
+    activeWorkHysteresisHint: "Positiivinen luku. Oletus on 2, paper-v1 k\xE4ytt\xE4\xE4 aina arvoa 2.",
+    foldConservatism: "Tiivist\xE4misen varovaisuus",
+    foldConservatismHint: "Valitse taso tai sy\xF6t\xE4 positiivinen kerroin.",
+    limits: "Historian lyhennysrajat ja odotusaika",
+    chunkMin: "Tokeneita v\xE4hint\xE4\xE4n lyhennyst\xE4 kohti",
+    chunkMax: "Tokeneita enint\xE4\xE4n lyhennyst\xE4 kohti",
+    atLeast: "V\xE4hint\xE4\xE4n {min}. Oletus: {value}.",
+    turnEndMinGain: "Pienin nettos\xE4\xE4st\xF6 vuoron lopussa",
+    turnEndMinGainHint: "0 (oletus) poistaa rajan k\xE4yt\xF6st\xE4.",
+    keepRoundTokens: "Pys\xE4ytysraja vuoron lopussa",
+    bigGate: "Lyhent\xE4misen ehdoton pys\xE4ytysraja",
+    cooldownMs: "Odotus pakkauksen j\xE4lkeen (ms)",
+    cooldownMsHint: "Arvolla 0 (oletus) ohitetaan vain kerran.",
+    summary: "Yhteenvedot ja uudet yritykset",
+    thresholdRatio: "Yhteenvedon esipakkaussuhde",
+    thresholdRatioHint: "Suurempi kuin 0 ja pienempi kuin 1. Oletus: {value}.",
+    headroomTokens: "Varatut kontekstitokenit",
+    headroomTokensHint: "Vaikuttaa kontekstin kuormituksen arviointiin vuoron lopun v\xE4himm\xE4iss\xE4\xE4st\xF6\xE4 varten.",
+    retainTokens: "S\xE4ilytett\xE4v\xE4t uusimmat tokenit",
+    retainTokensHint: "S\xE4ilyt\xE4 viimeisimm\xE4t kokonaiset vuorot tokenrajan puitteissa.",
+    maxOverflowRetries: "Uusi yritys kontekstin ylittyess\xE4",
+    maxOverflowRetriesHint: "Yrit\xE4 AGY-pyynt\xF6\xE4 uudelleen kerran, jos se ylitt\xE4\xE4 konteksti-ikkunan."
+  }
+};
+
+// src/i18n/index.ts
+var LOCALE_NATIVE_NAMES = {
+  en: "English",
+  fr: "Fran\xE7ais",
+  de: "Deutsch",
+  it: "Italiano",
+  "zh-CN": "\u7B80\u4F53\u4E2D\u6587",
+  "zh-TW": "\u7E41\u9AD4\u4E2D\u6587",
+  vi: "Ti\u1EBFng Vi\u1EC7t",
+  ko: "\uD55C\uAD6D\uC5B4",
+  ja: "\u65E5\u672C\u8A9E",
+  "pt-BR": "Portugu\xEAs (Brasil)",
+  es: "Espa\xF1ol",
+  ru: "\u0420\u0443\u0441\u0441\u043A\u0438\u0439",
+  id: "Indonesia",
+  th: "\u0E44\u0E17\u0E22",
+  tr: "T\xFCrk\xE7e",
+  hi: "\u0939\u093F\u0928\u094D\u0926\u0940",
+  "es-419": "Espa\xF1ol latinoamericano",
+  bn: "\u09AC\u09BE\u0982\u09B2\u09BE",
+  pl: "Polski",
+  nl: "Nederlands",
+  fil: "Filipino",
+  uk: "\u0423\u043A\u0440\u0430\u0457\u043D\u0441\u044C\u043A\u0430",
+  ms: "Melayu",
+  ro: "Rom\xE2n\u0103",
+  sv: "Svenska",
+  si: "\u0DC3\u0DD2\u0D82\u0DC4\u0DBD",
+  cs: "\u010Ce\u0161tina",
+  fi: "Suomi",
+  uz: "O\u02BBzbek",
+  kk: "\u049A\u0430\u0437\u0430\u049B \u0442\u0456\u043B\u0456"
+};
+var CATALOGS = {
+  en: EN_MESSAGES,
+  ...LOCALES_GROUP_1,
+  ...LOCALES_GROUP_2,
+  ...LOCALES_GROUP_3,
+  ...LOCALES_GROUP_4,
+  ...LOCALES_GROUP_5,
+  ...LOCALES_GROUP_6
+};
+
 // src/surfaces/session-panel.ts
+function scriptData(value) {
+  return JSON.stringify(value).replace(/</g, "\\u003c");
+}
 function sessionPanel(viewId, hasBridge) {
-  const encodedId = JSON.stringify(viewId).replace(/</g, "\\u003c");
+  const encodedId = scriptData(viewId);
   const bridge = hasBridge ? `
     <div class="bridge">
       <button type="button" id="bridge-switch" role="switch" aria-checked="false"
-              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback" disabled>
+              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback bridge-mode bridge-activity" disabled>
         <span class="bridge-track" aria-hidden="true"></span>
-        <span id="bridge-label">Bridge \u8BF7\u6C42\u538B\u7F29</span>
+        <span id="bridge-label" data-i18n="bridge"></span>
         <span id="bridge-state" aria-hidden="true"></span>
       </button>
-      <p id="bridge-intro" hidden>\u5F00\u542F\u540E\uFF0CBridge \u4F1A\u5728\u672C\u673A\u538B\u7F29\u6A21\u578B\u8BF7\u6C42\u3002\u63D2\u4EF6\u4F1A\u4E3A\u5F53\u524D Windows \u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u5E76\u8BBE\u7F6E\u6A21\u578B\u5730\u5740\uFF0C\u5173\u95ED\u6216\u5378\u8F7D\u540E\u81EA\u52A8\u6062\u590D\u3002</p>
-      <p id="bridge-feedback" role="status" aria-live="polite">\u6B63\u5728\u8BFB\u53D6 Bridge \u72B6\u6001\u2026</p>
+      <p id="bridge-intro" data-i18n="bridgeIntro" hidden></p>
+      <p id="bridge-feedback" role="status" aria-live="polite"></p>
+      <p id="bridge-mode" class="hint"></p>
+      <p id="bridge-activity" class="hint"></p>
     </div>` : "";
   return String.raw`<!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -20268,7 +24409,7 @@ function sessionPanel(viewId, hasBridge) {
   .bridge-track::before {
     content: ""; width: 14px; height: 14px; border-radius: 50%; background-color: var(--muted);
   }
-  #bridge-state { flex: none; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
+  #bridge-state { flex: none; max-width: 35%; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
   #bridge-switch:disabled #bridge-state { display: none; }
   #bridge-switch:hover:enabled .bridge-track { border-color: var(--focus); }
   #bridge-switch[aria-checked="true"] .bridge-track { background-color: var(--accent); border-color: var(--accent); }
@@ -20277,7 +24418,8 @@ function sessionPanel(viewId, hasBridge) {
   #bridge-intro, #bridge-feedback, .hint, .feedback, .empty, .adv-status {
     color: var(--muted); font-size: var(--small); line-height: var(--font-text-sm-line-height, 1.55);
   }
-  #bridge-intro, #bridge-feedback:not(:empty) { margin: 4px 0 0 50px; }
+  .bridge p:not(:empty) { margin: 4px 0 0 50px; }
+  #bridge-activity[data-shortened="true"] { color: var(--success); }
   .feedback:not(:empty), .error { margin-top: 10px; }
   .error, #bridge-feedback[data-error="true"], .field-hint[data-invalid="true"] { color: var(--error); font-size: var(--small); }
 
@@ -20287,7 +24429,6 @@ function sessionPanel(viewId, hasBridge) {
   }
   .capsule { min-width: 0; padding: 4px var(--inset); font-variant-numeric: tabular-nums; }
   .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background-color: var(--muted); }
-  .dot[data-state="active"] { background-color: var(--success); }
   .dot[data-state="frozen"] { background-color: var(--warn); }
   .dot[data-state="error"] { background-color: var(--error); }
   .capsule-text, .session-id, .summary-note {
@@ -20312,8 +24453,12 @@ function sessionPanel(viewId, hasBridge) {
     gap: 14px 18px; padding-block: 8px 16px;
   }
   .field { min-width: 0; }
+  .language-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; margin-bottom: 14px; }
+  .language-row > div { flex: 1 1 240px; min-width: 0; }
+  .language-row select { flex: 0 1 260px; min-width: 0; }
   .field-top { gap: 2px 8px; margin-bottom: 5px; }
   .field label { font-size: var(--small); font-weight: var(--medium); }
+  .field select { text-overflow: ellipsis; }
   .reset-field { font-size: var(--caption); padding: 3px 6px; margin-right: -6px; }
   .field input, .field select {
     width: 100%; min-height: 32px; padding: 6px 10px; font-size: var(--small);
@@ -20347,7 +24492,7 @@ function sessionPanel(viewId, hasBridge) {
   .target-info { flex: 1 1 250px; min-width: 0; }
   .target-id { display: block; margin-top: 4px; }
   .eyebrow, .current-preset, .stats dt { color: var(--muted); font-size: var(--caption); }
-  .badge { margin-left: 10px; font-size: var(--caption); color: var(--success); }
+  .badge { margin-left: 10px; font-size: var(--caption); color: var(--muted); }
   .preset-row { gap: 10px; margin-block: 18px; }
   .presets {
     display: flex; flex-wrap: wrap; gap: 2px; padding: 2px;
@@ -20376,7 +24521,7 @@ function sessionPanel(viewId, hasBridge) {
   @media (max-width: 640px) {
     main { padding: 16px 14px 32px; }
     .bridge { padding: 10px 12px; }
-    #bridge-intro, #bridge-feedback:not(:empty) { margin-left: 0; }
+    .bridge p:not(:empty) { margin-left: 0; }
     .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 540px) {
@@ -20386,6 +24531,7 @@ function sessionPanel(viewId, hasBridge) {
     .target-info { flex-basis: 100%; }
     .stats:not(.totals) { grid-template-columns: minmax(0, 1fr); }
     .capsule { flex: 1; }
+    .language-row select { flex-basis: 100%; }
     .capsule-text { white-space: normal; }
   }
   @media (max-width: 360px) {
@@ -20412,64 +24558,74 @@ function sessionPanel(viewId, hasBridge) {
   <h1>Live Compact</h1>
   <button id="capsule" class="capsule" type="button" aria-expanded="true" aria-controls="panel">
     <span id="status-dot" class="dot" aria-hidden="true"></span>
-    <span id="capsule-text" class="capsule-text">正在连接 AGY…</span>
+    <span id="capsule-text" class="capsule-text"></span>
   </button>
 </header>
 <main>${bridge}
-  <section id="panel" class="panel" aria-label="Live Compact 会话控制面板">
-    <details id="advanced" aria-label="高级设置">
-      <summary><span>高级设置</span><span id="advanced-badge" class="summary-note">所有会话</span></summary>
+  <section id="panel" class="panel" data-i18n-aria-label="controls">
+    <details id="advanced" data-i18n-aria-label="advanced">
+      <summary><span data-i18n="advanced"></span><span id="advanced-badge" class="summary-note"></span></summary>
       <div id="advanced-body">
-        <p class="hint">只保存改动的项。留空或选择“恢复默认”可继承配置。</p>
+        <div class="field language-row">
+          <div>
+            <label for="cfg-ui-locale" data-i18n="language"></label>
+            <p id="language-hint" class="field-hint" data-i18n="languageHint"></p>
+          </div>
+          <select id="cfg-ui-locale" name="uiLocale" aria-describedby="language-hint" disabled>
+            <option value="auto" data-i18n="languageAuto"></option>
+          </select>
+        </div>
+        <p class="hint" data-i18n="settingsHint"></p>
         <div id="advanced-groups"></div>
         <div class="adv-actions">
-          <button id="advanced-save" type="button" class="action-button" disabled>保存设置</button>
-          <button id="advanced-discard" type="button" class="quiet" disabled>放弃修改</button>
-          <button id="advanced-reload" type="button" class="quiet">刷新</button>
-          <span id="advanced-status" class="adv-status" role="status" aria-live="polite">展开后读取…</span>
+          <button id="advanced-save" type="button" class="action-button" disabled data-i18n="save"></button>
+          <button id="advanced-discard" type="button" class="quiet" disabled data-i18n="discard"></button>
+          <button id="advanced-reload" type="button" class="quiet" data-i18n="refresh"></button>
+          <span id="advanced-status" class="adv-status" role="status" aria-live="polite"></span>
         </div>
         <p id="advanced-error" class="error" role="alert" hidden></p>
       </div>
     </details>
     <div class="row-head">
-      <h2>最近会话<span id="session-count"></span></h2>
-      <button id="refresh-sessions" class="quiet" type="button">刷新列表</button>
+      <h2><span data-i18n="sessions"></span><span id="session-count"></span></h2>
+      <button id="refresh-sessions" class="quiet" type="button" data-i18n="refreshList"></button>
     </div>
-    <ul id="session-list" class="session-list" aria-label="最近会话列表"></ul>
-    <p id="sessions-empty" class="empty">正在读取最近会话…</p>
-    <section id="detail" aria-label="目标会话状态" hidden>
+    <ul id="session-list" class="session-list" data-i18n-aria-label="sessions"></ul>
+    <p id="sessions-empty" class="empty"></p>
+    <section id="detail" data-i18n-aria-label="controls" hidden>
       <div class="target-bar">
         <div class="target-info">
-          <span class="eyebrow">当前会话 ID</span><span id="state-badge" class="badge">读取中</span>
+          <span class="eyebrow" data-i18n="currentId"></span><span id="state-badge" class="badge"></span>
           <code id="target-id" class="target-id"></code>
         </div>
         <div class="controls-row">
-          <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
-          <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
+          <button id="freeze-toggle" class="action-button" type="button" disabled></button>
+          <button id="refresh-status" class="quiet" type="button" disabled data-i18n="refreshStatus"></button>
         </div>
       </div>
       <div class="controls-row preset-row">
-        <span class="hint" id="preset-label">压缩策略</span>
+        <span class="hint" id="preset-label" data-i18n="preset"></span>
         <div class="presets" role="group" aria-labelledby="preset-label">
-          <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
-          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
-          <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+          <button class="preset-button" type="button" data-preset="latest" title="latest" data-i18n="policyLatest" aria-pressed="false" disabled></button>
+          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" data-i18n="policyPaper" aria-pressed="false" disabled></button>
+          <button class="preset-button" type="button" data-preset="experimental" title="experimental" data-i18n="policyExperimental" aria-pressed="false" disabled></button>
         </div>
         <span id="current-preset" class="current-preset"></span>
       </div>
       <dl class="stats totals">
-        <div><dt>当前用量</dt><dd id="stat-active">—</dd></div>
-        <div><dt>峰值</dt><dd id="stat-peak">—</dd></div>
-        <div><dt>预计节省（token）</dt><dd id="stat-saved">—</dd></div>
-        <div><dt>缓存命中率</dt><dd id="stat-cache">—</dd></div>
+        <div><dt data-i18n="active"></dt><dd id="stat-active">—</dd></div>
+        <div><dt data-i18n="peak"></dt><dd id="stat-peak">—</dd></div>
+        <div><dt data-i18n="savedTokens"></dt><dd id="stat-saved">—</dd></div>
+        <div><dt data-i18n="cache"></dt><dd id="stat-cache">—</dd></div>
       </dl>
       <dl class="stats">
-        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
-        <div><dt>入站归档</dt><dd id="stat-offloads">—</dd></div>
-        <div><dt>本地小切</dt><dd id="stat-cuts">—</dd></div>
-        <div><dt>阶段折叠</dt><dd id="stat-folds">—</dd></div>
-        <div><dt>原生压缩</dt><dd id="stat-native">—</dd></div>
-        <div><dt title="τ / offload_q">复用间隔（步） / 预计回读概率</dt><dd id="stat-policy">—</dd></div>
+        <div><dt data-i18n="estimatedSavings"></dt><dd id="stat-savings">—</dd></div>
+        <div><dt data-i18n="window"></dt><dd id="stat-window">—</dd></div>
+        <div><dt data-i18n="offloads"></dt><dd id="stat-offloads">—</dd></div>
+        <div><dt data-i18n="cuts"></dt><dd id="stat-cuts">—</dd></div>
+        <div><dt data-i18n="folds"></dt><dd id="stat-folds">—</dd></div>
+        <div><dt data-i18n="native"></dt><dd id="stat-native">—</dd></div>
+        <div><dt data-i18n="policyMetrics" title="τ / offload_q"></dt><dd id="stat-policy">—</dd></div>
       </dl>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
@@ -20479,56 +24635,129 @@ function sessionPanel(viewId, hasBridge) {
 <script>
 "use strict";
 const viewId = ${encodedId};
-const POLICY_LABELS = { latest: "自动调节", "paper-v1": "论文基准", experimental: "实验功能" };
+const CATALOGS = ${scriptData(CATALOGS)};
+const LOCALE_NATIVE_NAMES = ${scriptData(LOCALE_NATIVE_NAMES)};
+const POLICY_LABELS = { latest: "policyLatest", "paper-v1": "policyPaper", experimental: "policyExperimental" };
 const PRESETS = Object.keys(POLICY_LABELS);
 function policyName(preset) {
-  return PRESETS.includes(preset) ? POLICY_LABELS[preset] : preset;
+  return PRESETS.includes(preset) ? t(POLICY_LABELS[preset]) : preset;
+}
+function modeName(mode) {
+  if (mode === "fusion") return t("modeFusion");
+  if (mode === "penro") return t("modePenro");
+  if (mode === "classic") return t("modeClassic");
+  return mode;
 }
 const ADVANCED_GROUPS = [
-  { id: "archive", title: "入站归档与阶段折叠", keys: [
-    ["ingressOffload", "大结果入站归档", "bool", true, "独立控制大工具结果的入站归档"],
-    ["ingressMinTokens", "工具结果归档附加下限", "int", 0, "默认 0，由 Penro 动态计算"],
-    ["stageFold", "阶段折叠", "bool", true, "独立控制 Penro 阶段折叠"],
-    ["penroPreset", "Penro 预设", "select", "latest", "默认 latest。会话预设优先于此设置。", PRESETS.map(preset => [preset, preset])],
-    ["activeWorkHysteresis", "活跃工作触发倍率", "float", 2, "输入正数，默认 2。paper-v1 固定为 2。"],
-    ["foldConservatism", "折叠保守程度", "conservatism", "auto", "选择自动、轻度、标准，或输入大于 0 的自定义倍率。"],
+  { id: "archive", keys: [
+    ["ingressOffload", "ingressOffload", "bool", true, "ingressOffloadHint"],
+    ["ingressMinTokens", "ingressMinTokens", "int", 0, "ingressMinTokensHint"],
+    ["stageFold", "stageFold", "bool", true, "stageFoldHint"],
+    ["penroPreset", "penroPreset", "select", "latest", "penroPresetHint"],
+    ["activeWorkHysteresis", "activeWorkHysteresis", "float", 2, "activeWorkHysteresisHint"],
+    ["foldConservatism", "foldConservatism", "conservatism", "auto", "foldConservatismHint"],
   ]},
-  { id: "limits", title: "小切限制与冷却", keys: [
-    ["chunkMin", "一刀最小 token", "int", 1000, "不小于 0，默认 1000"],
-    ["chunkMax", "一刀最大 token", "int", 32000, "不小于 1，默认 32000"],
-    ["turnEndMinGain", "轮末批次净减下限", "int", 0, "默认 0 关闭。本地和云端均在窗口有余量且预计重写量大于净减量时推迟。"],
-    ["keepRoundTokens", "收尾停止线", "int", 32000, "不小于 0，默认 32000"],
-    ["bigGate", "绝对停切线", "int", 650000, "不小于 1，默认 650000"],
-    ["cooldownMs", "官方压缩后冷却 ms", "int", 0, "默认 0，仅跳过一次"],
+  { id: "limits", keys: [
+    ["localCut", "localCut", "bool", true, "localCutHint"],
+    ["chunkMin", "chunkMin", "int", 1000, "atLeast"],
+    ["chunkMax", "chunkMax", "int", 32000, "atLeast"],
+    ["turnEndMinGain", "turnEndMinGain", "int", 0, "turnEndMinGainHint"],
+    ["keepRoundTokens", "keepRoundTokens", "int", 32000, "atLeast"],
+    ["bigGate", "bigGate", "int", 650000, "atLeast"],
+    ["cooldownMs", "cooldownMs", "int", 0, "cooldownMsHint"],
   ]},
-  { id: "summary", title: "大压缩与重试", keys: [
-    ["thresholdRatio", "官方大压缩触发比例", "ratio", 0.82, "大于 0 且小于 1。AGY 决定原生压缩时机。此处用于判断摘要输入是否需要精简，默认 0.82"],
-    ["headroomTokens", "官方大压缩预留", "int", 65536, "用于判断窗口余量"],
-    ["retainTokens", "官方大压缩保留", "int", 8192, "按 token 限制，保留完整的近期对话轮次"],
-    ["maxOverflowRetries", "上溢重试次数", "retry", 1, "AGY 生成请求超窗重试：关闭或重试 1 次", [["0","关闭"],["1","重试 1 次（默认）"]]],
+  { id: "summary", keys: [
+    ["thresholdRatio", "thresholdRatio", "ratio", 0.82, "thresholdRatioHint"],
+    ["headroomTokens", "headroomTokens", "int", 65536, "headroomTokensHint"],
+    ["retainTokens", "retainTokens", "int", 8192, "retainTokensHint"],
+    ["maxOverflowRetries", "maxOverflowRetries", "retry", 1, "maxOverflowRetriesHint"],
   ]},
 ];
 const SPECS = Object.fromEntries(ADVANCED_GROUPS.flatMap(group => group.keys.map(spec => [spec[0], spec])));
 const $ = id => document.getElementById(id);
 const bridgeToggle = $("bridge-switch");
 const bridgeFeedback = $("bridge-feedback");
+const bridgeMode = $("bridge-mode"), bridgeActivity = $("bridge-activity");
 const capsule = $("capsule"), capsuleText = $("capsule-text"), statusDot = $("status-dot");
 const sessionList = $("session-list"), sessionsEmpty = $("sessions-empty"), refreshSessionsButton = $("refresh-sessions");
 const detail = $("detail"), targetIdEl = $("target-id"), stateBadge = $("state-badge");
 const freezeButton = $("freeze-toggle"), refreshStatusButton = $("refresh-status"), currentPresetEl = $("current-preset");
 const presetButtons = Array.from(document.querySelectorAll("[data-preset]"));
 const feedback = $("feedback"), errorBox = $("error");
-const statEls = Object.fromEntries(["active","peak","saved","cache","offloads","cuts","folds","native","policy","window"].map(k => [k, $("stat-" + k)]));
+const statEls = Object.fromEntries(["active","peak","saved","savings","cache","offloads","cuts","folds","native","policy","window"].map(k => [k, $("stat-" + k)]));
 const advancedEl = $("advanced"), advancedGroupsEl = $("advanced-groups"), advancedStatusEl = $("advanced-status"), advancedErrorEl = $("advanced-error");
 const advancedBadge = $("advanced-badge"), saveAdvancedButton = $("advanced-save"), discardAdvancedButton = $("advanced-discard"), reloadAdvancedButton = $("advanced-reload");
-const integerFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0 });
-const dateFormat = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+const localeSelect = $("cfg-ui-locale");
+let currentLocale, hostLocale, numberFormat, compactFormat, percentFormat, dateFormat, usdFormat;
+const notices = new Map();
 
 const requests = new Map(), sessionButtons = new Map(), fieldControls = new Map();
 let origin = "*", sequence = 0, connected = false, panelOpen = true;
 let sessions = [], sessionSignature = "", listGeneration = 0, listLoading = false;
 let selectedId = "", targetEpoch = 0, statusGeneration = 0, readInFlight = null, writeInFlight = null, statusData = null, pollTicks = 0;
 let prefRevision = "", prefValues = {}, draft = {}, prefLoaded = false, prefLoading = false, prefSaving = false, prefGeneration = 0, prefTimer = null;
+let layerDefaults = {};
+
+const latinAmerica = new Set(["419", "ar", "bo", "cl", "co", "cr", "cu", "do", "ec", "gt", "hn", "mx", "ni", "pa", "pe", "pr", "py", "sv", "us", "uy", "ve"]);
+function resolveLocale(raw) {
+  if (typeof raw !== "string") return "en";
+  const [language, ...region] = raw.trim().replace(/_/g, "-").toLowerCase().split("-").filter(Boolean);
+  if (language === "zh") return region.some(code => ["hant", "tw", "hk", "mo"].includes(code)) ? "zh-TW" : "zh-CN";
+  if (language === "es") return region.some(code => latinAmerica.has(code)) ? "es-419" : "es";
+  if (language === "pt") return "pt-BR";
+  if (language === "tl") return "fil";
+  if (language === "in") return "id";
+  return Object.hasOwn(LOCALE_NATIVE_NAMES, language) ? language : "en";
+}
+
+function t(key, params) {
+  const text = CATALOGS[currentLocale]?.[key] ?? CATALOGS.en[key] ?? key;
+  if (!params) return text;
+  return text.replace(/\{(\w+)\}/g, (match, name) => String(params[name] ?? match));
+}
+
+// Store message keys so changing language also updates in-flight notices.
+function notice(node, key, params) {
+  if (key) notices.set(node, { key, params });
+  else notices.delete(node);
+  node.textContent = key ? t(key, params) : "";
+}
+
+function applyStaticI18n() {
+  for (const node of document.querySelectorAll("[data-i18n]")) node.textContent = t(node.getAttribute("data-i18n"));
+  for (const node of document.querySelectorAll("[data-i18n-aria-label]")) {
+    node.setAttribute("aria-label", t(node.getAttribute("data-i18n-aria-label")));
+  }
+  for (const [node, message] of notices) node.textContent = t(message.key, message.params);
+  for (const { spec, control, reset, custom } of fieldControls.values()) {
+    const [, label, , fallback] = spec;
+    reset.setAttribute("aria-label", t("reset") + " · " + t(label));
+    if (control.type === "number") control.placeholder = t("defaultValue", { value: numberFormat.format(fallback) });
+    if (custom) {
+      custom.placeholder = t("positive");
+      custom.setAttribute("aria-label", t(label) + " · " + t("custom"));
+    }
+  }
+}
+
+function applyEffectiveLocale() {
+  const preference = draft.uiLocale ?? prefValues.uiLocale ?? "auto";
+  localeSelect.value = preference;
+  const source = preference === "auto" ? hostLocale || navigator.language || navigator.languages?.[0] : preference;
+  const next = resolveLocale(source);
+  if (next === currentLocale) return;
+  currentLocale = next;
+  document.documentElement.lang = next;
+  numberFormat = new Intl.NumberFormat(next, { maximumFractionDigits: 4 });
+  compactFormat = new Intl.NumberFormat(next, { notation: "compact", maximumFractionDigits: 1 });
+  percentFormat = new Intl.NumberFormat(next, { style: "percent", maximumFractionDigits: 1 });
+  usdFormat = new Intl.NumberFormat(next, { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+  dateFormat = new Intl.DateTimeFormat(next, { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  applyStaticI18n();
+  sessionSignature = "";
+  renderActivity();
+  renderAll();
+}
 
 function send(message) { window.parent.postMessage({ jsonrpc: "2.0", ...message }, origin); }
 function request(method, params) {
@@ -20544,6 +24773,66 @@ function callTool(args) { return request("tools/call", { name: "session_control"
 // A focus refresh can race with a click. Only the last request can update the
 // switch, and the host checks that the submitted revision still owns it.
 let bridgeState, bridgeGeneration = 0, bridgeSaving = false;
+let activity, activityPending = false;
+
+function renderActivity() {
+  if (!bridgeActivity) return;
+  bridgeActivity.removeAttribute("data-shortened");
+  bridgeMode.textContent = "";
+  bridgeActivity.textContent = "";
+  if (!bridgeState?.enabled || activity === undefined) return;
+  if (!activity) {
+    bridgeActivity.textContent = t("bridgeReadError");
+    return;
+  }
+  const { mode, layers, received, successful, shortened } = activity;
+  const labels = [];
+  if (mode && !layers) labels.push(t("mode") + " " + modeName(mode));
+  if (layers) {
+    const effective = layers.ingressOffload && layers.stageFold ? (layers.localCut ? "fusion" : "penro")
+      : layers.localCut && !layers.ingressOffload && !layers.stageFold ? "classic" : "";
+    if (effective) labels.push(t("mode") + " " + modeName(effective));
+    labels.push(t("offloads") + " " + t(layers.ingressOffload ? "on" : "off"));
+    labels.push(t("cuts") + " " + t(layers.localCut ? "on" : "off"));
+    labels.push(t("folds") + " " + t(layers.stageFold ? "on" : "off"));
+  }
+  bridgeMode.textContent = labels.join(" · ");
+  if (![received, successful, shortened].every(nonNegative) || shortened > successful || successful > received) {
+    bridgeActivity.textContent = t("bridgeReadError");
+    return;
+  }
+  if (!received) {
+    if (!bridgeState.messageKey) bridgeActivity.textContent = t("waiting");
+    return;
+  }
+  bridgeActivity.dataset.shortened = String(shortened > 0);
+  bridgeActivity.textContent = t("traffic", {
+    received: formatInteger(received), successful: formatInteger(successful), shortened: formatInteger(shortened),
+  });
+}
+
+async function refreshActivity() {
+  if (!bridgeState?.enabled || bridgeSaving || activityPending || document.hidden) return;
+  const revision = bridgeState.revision;
+  activityPending = true;
+  try {
+    const result = await request("tools/call", { name: "bridge_switch", arguments: { viewId, activity: true } });
+    if (revision !== bridgeState?.revision || bridgeSaving) return;
+    const state = result?.structuredContent;
+    if (state && (!state.enabled || state.revision !== revision)) {
+      activity = undefined;
+      void syncBridge();
+    } else {
+      activity = state?.activity ?? null;
+    }
+  } catch {
+    if (revision === bridgeState?.revision) activity = null;
+  } finally {
+    activityPending = false;
+    renderActivity();
+  }
+}
+
 async function syncBridge(change = false) {
   if (!bridgeToggle || !connected || bridgeSaving || document.hidden) return;
   if (change && !bridgeState) return;
@@ -20554,7 +24843,7 @@ async function syncBridge(change = false) {
     args.revision = bridgeState.revision;
     bridgeSaving = true;
     bridgeToggle.disabled = true;
-    bridgeFeedback.textContent = "正在保存…";
+    notice(bridgeFeedback, "saving");
   }
   let retry = false;
   try {
@@ -20562,24 +24851,26 @@ async function syncBridge(change = false) {
     if (generation !== bridgeGeneration) return;
     const next = result?.structuredContent;
     if (typeof next?.enabled !== "boolean" || typeof next.revision !== "string") throw Error("Invalid switch state");
+    if (bridgeState?.revision !== next.revision || !next.enabled) activity = undefined;
     bridgeState = next;
-    const label = next.enabled ? "已开启" : "已关闭";
     bridgeToggle.setAttribute("aria-checked", String(next.enabled));
-    $("bridge-state").textContent = label;
+    notice($("bridge-state"), next.enabled ? "on" : "off");
     $("bridge-intro").hidden = next.enabled;
     bridgeFeedback.dataset.error = String(!!result.isError);
-    const message = next.message || "";
-    bridgeFeedback.textContent = message.startsWith(label + "。") ? message.slice(label.length + 1) : message;
+    notice(bridgeFeedback, next.messageKey === "off" ? "" : next.messageKey);
   } catch {
     if (generation !== bridgeGeneration) return;
     retry = change;
     bridgeState = undefined;
+    activity = undefined;
     bridgeFeedback.dataset.error = "true";
-    bridgeFeedback.textContent = retry ? "正在重新确认 Bridge 状态…" : "暂时无法读取 Bridge 状态。";
+    notice(bridgeFeedback, retry ? "bridgeRetry" : "bridgeReadError");
   } finally {
     if (generation === bridgeGeneration) {
       bridgeSaving = false;
       bridgeToggle.disabled = !bridgeState;
+      renderActivity();
+      void refreshActivity();
       if (retry) void syncBridge();
     }
   }
@@ -20587,7 +24878,11 @@ async function syncBridge(change = false) {
 bridgeToggle?.addEventListener("click", event => {
   if (event.isTrusted) void syncBridge(true);
 });
-function theme(context) {
+function applyHostContext(context) {
+  if (typeof context?.locale === "string") {
+    hostLocale = context.locale.trim();
+    applyEffectiveLocale();
+  }
   const root = document.documentElement;
   if (context?.theme === "light" || context?.theme === "dark") root.dataset.theme = context.theme;
   // Host context notifications can update just a subset of the theme.
@@ -20601,63 +24896,69 @@ function theme(context) {
 }
 function finiteNumber(value) { return typeof value === "number" && Number.isFinite(value); }
 function nonNegative(value) { return finiteNumber(value) && value >= 0; }
-function formatCompact(value) {
-  if (!nonNegative(value)) return "—";
-  if (value < 1000) return String(Math.round(value));
-  if (value < 1e6) return String(Number((value / 1000).toFixed(1))) + "K";
-  return String(Number((value / 1e6).toFixed(1))) + "M";
-}
-function formatInteger(value) { return nonNegative(value) ? integerFormat.format(Math.round(value)) : "—"; }
-function formatRatio(value) { return nonNegative(value) ? String(Number((value * 100).toFixed(1))) + "%" : "—"; }
-function formatPolicy(value) { return finiteNumber(value) ? String(Number(value.toFixed(4))) : "—"; }
+function formatCompact(value) { return nonNegative(value) ? compactFormat.format(value) : "—"; }
+function formatInteger(value) { return nonNegative(value) ? numberFormat.format(Math.round(value)) : "—"; }
+function formatRatio(value) { return nonNegative(value) ? percentFormat.format(value) : "—"; }
+function formatPolicy(value) { return finiteNumber(value) ? numberFormat.format(value) : "—"; }
 function shortId(id) { return id.length > 14 ? id.slice(0, 12) + "…" : id; }
 function dateMillis(value) { return value > 0 && value < 1e11 ? value * 1000 : value; }
 function formatDate(value) {
   const date = new Date(dateMillis(value));
   return Number.isFinite(date.getTime()) ? dateFormat.format(date) : String(value);
 }
-function toolErrorText(result) {
-  const text = result?.content?.find?.(item => item?.type === "text" && item.text)?.text;
-  return typeof text === "string" && text.trim() ? text.trim().slice(0, 300) : "";
-}
-function report(text) { feedback.textContent = text || ""; }
-function showError(text) { errorBox.textContent = text || ""; errorBox.hidden = !text; }
+function report(key, params) { notice(feedback, key, params); }
+function showError(key) { notice(errorBox, key); errorBox.hidden = !key; }
 function clearError() { showError(""); }
-function prefError(text) { advancedErrorEl.textContent = text || ""; advancedErrorEl.hidden = !text; }
+function prefError(key) { notice(advancedErrorEl, key); advancedErrorEl.hidden = !key; }
 
 function buildAdvancedForm() {
+  for (const [locale, name] of Object.entries(LOCALE_NATIVE_NAMES)) {
+    const option = document.createElement("option");
+    option.value = locale;
+    option.lang = locale;
+    option.textContent = name;
+    localeSelect.append(option);
+  }
   for (const group of ADVANCED_GROUPS) {
     const box = document.createElement("details"), summary = document.createElement("summary"), meta = document.createElement("span"), fields = document.createElement("div");
     box.className = "adv-group";
     box.dataset.group = group.id;
     meta.className = "summary-note";
     meta.dataset.groupMeta = group.id;
-    summary.append(document.createTextNode(group.title), meta);
+    const title = document.createElement("span");
+    title.dataset.i18n = group.id;
+    summary.append(title, meta);
     fields.className = "adv-fields";
     for (const spec of group.keys) {
-      const [name, label, kind, fallback, hint, options] = spec;
+      const [name, label, kind] = spec;
       const wrap = document.createElement("div"), top = document.createElement("div"), labelEl = document.createElement("label");
       const reset = document.createElement("button"), hintEl = document.createElement("p");
       wrap.className = "field";
       top.className = "field-top";
       labelEl.htmlFor = "pref-" + name;
-      labelEl.textContent = label;
+      labelEl.dataset.i18n = label;
       reset.type = "button";
       reset.className = "reset-field";
-      reset.textContent = "恢复默认";
+      reset.dataset.i18n = "reset";
       reset.dataset.resetField = name;
-      reset.setAttribute("aria-label", label + "：恢复默认");
       hintEl.className = "field-hint";
       hintEl.id = "pref-hint-" + name;
       let control, custom;
       if (kind === "select" || kind === "retry" || kind === "bool" || kind === "conservatism") {
         control = document.createElement("select");
-        const entries = kind === "bool" ? [["true", "开启"], ["false", "关闭"]]
-          : kind === "conservatism" ? [["auto", "auto（自动）"], ["light", "light（轻度）"], ["standard", "standard（标准）"], ["custom", "自定义倍率"]]
-          : options;
-        for (const [value, text] of [["", "继承默认"], ...entries]) {
+        const choices = {
+          bool: [["true", "on"], ["false", "off"]],
+          conservatism: [["auto", "auto"], ["light", "light"], ["standard", "standard"], ["custom", "custom"]],
+          retry: [["0", "off"], ["1", "retryOnce"]],
+          select: PRESETS.map(preset => [preset]),
+        };
+        // Boolean defaults are rendered with the inherited layer state.
+        const defaultKey = kind === "bool" ? undefined : "inherit";
+        for (const [value, key] of [["", defaultKey], ...choices[kind]]) {
           const option = document.createElement("option");
-          option.value = value; option.textContent = text;
+          option.value = value;
+          if (key) option.dataset.i18n = key;
+          else option.textContent = value;
           control.append(option);
         }
       } else {
@@ -20665,7 +24966,6 @@ function buildAdvancedForm() {
         control.type = "number";
         control.step = kind === "ratio" || kind === "float" ? "any" : "1";
         if (kind !== "ratio" && kind !== "float" && kind !== "conservatism") control.min = name === "chunkMax" || name === "bigGate" ? "1" : "0";
-        control.placeholder = "继承（默认 " + fallback + "）";
       }
       control.id = "pref-" + name;
       control.dataset.prefKey = name;
@@ -20689,9 +24989,8 @@ function buildAdvancedForm() {
       if (kind === "conservatism") {
         custom = document.createElement("input");
         custom.type = "number"; custom.min = "0"; custom.step = "any";
-        custom.placeholder = "正数倍率"; custom.className = "custom-input";
+        custom.className = "custom-input";
         custom.style.marginTop = "4px";
-        custom.setAttribute("aria-label", label + "自定义倍率");
         custom.addEventListener("input", () => {
           draft[name] = custom.value.trim() === "" ? "" : "custom:" + custom.value;
           renderAdvanced();
@@ -20701,11 +25000,10 @@ function buildAdvancedForm() {
         wrap.append(control);
       }
       top.append(labelEl, reset);
-      hintEl.textContent = hint;
       wrap.prepend(top);
       wrap.append(hintEl);
       fields.append(wrap);
-      fieldControls.set(name, { spec, control, custom, reset, hintEl, hint });
+      fieldControls.set(name, { spec, control, custom, reset, hintEl });
     }
     box.append(summary, fields);
     advancedGroupsEl.append(box);
@@ -20713,6 +25011,10 @@ function buildAdvancedForm() {
 }
 
 function parseField(name) {
+  if (name === "uiLocale") {
+    const language = draft.uiLocale ?? prefValues.uiLocale ?? "auto";
+    return { value: language === "auto" ? null : language, dirty: language !== (prefValues.uiLocale ?? "auto") };
+  }
   const spec = SPECS[name];
   const kind = spec[2], raw = draft[name];
   const hasSaved = Object.hasOwn(prefValues, name);
@@ -20757,14 +25059,15 @@ function syncField(name) {
 
 function renderAdvanced() {
   const disabled = !connected || !prefLoaded || prefSaving;
-  let dirtyCount = 0, invalidCount = 0;
+  localeSelect.disabled = disabled;
+  let dirtyCount = Number(parseField("uiLocale").dirty), invalidCount = 0;
   for (const group of ADVANCED_GROUPS) {
     let groupDirty = 0;
     for (const spec of group.keys) {
       if (parseField(spec[0]).dirty) groupDirty += 1;
     }
     const meta = advancedGroupsEl.querySelector('[data-group-meta="' + group.id + '"]');
-    if (meta) meta.textContent = groupDirty ? groupDirty + " 项未保存" : "";
+    if (meta) meta.textContent = groupDirty ? t("dirty", { count: formatInteger(groupDirty) }) : "";
   }
   for (const [name, refs] of fieldControls) {
     const result = parseField(name);
@@ -20776,7 +25079,13 @@ function renderAdvanced() {
     refs.reset.disabled = disabled;
     if (refs.custom) refs.custom.disabled = disabled;
     refs.hintEl.dataset.invalid = String(bad);
-    refs.hintEl.textContent = bad ? "输入无效：" + refs.hint : refs.hint;
+    if (refs.spec[2] === "bool") {
+      const inherited = layerDefaults[name] ?? refs.spec[3];
+      refs.control.options[0].textContent = t("inherit") + " · " + t(inherited ? "on" : "off");
+    }
+    const [, , , fallback, hint] = refs.spec;
+    const text = t(hint, { min: formatInteger(Number(refs.control.min)), value: formatPolicy(fallback) });
+    refs.hintEl.textContent = bad ? t("invalid") + " · " + text : text;
   }
   if (!prefSaving) {
     for (const [name] of fieldControls) {
@@ -20787,30 +25096,31 @@ function renderAdvanced() {
   discardAdvancedButton.disabled = !prefLoaded || prefSaving || dirtyCount === 0;
   reloadAdvancedButton.disabled = !connected || prefLoading || prefSaving;
   advancedStatusEl.dataset.dirty = String(dirtyCount > 0);
-  advancedBadge.textContent = invalidCount ? "有无效项" : dirtyCount ? dirtyCount + " 项待保存" : "所有会话";
-  if (prefSaving) advancedStatusEl.textContent = "保存中…";
-  else if (prefLoading && !prefLoaded) advancedStatusEl.textContent = "读取中…";
-  else if (invalidCount) advancedStatusEl.textContent = "请修正无效项";
-  else if (dirtyCount) advancedStatusEl.textContent = dirtyCount + " 项未保存";
-  else if (prefLoaded) advancedStatusEl.textContent = prefErrorText;
+  const dirty = dirtyCount ? t("dirty", { count: formatInteger(dirtyCount) }) : "";
+  advancedBadge.textContent = invalidCount ? t("invalid") : dirty || t("allSessions");
+  if (prefSaving) advancedStatusEl.textContent = t("saving");
+  else if (prefLoading && !prefLoaded) advancedStatusEl.textContent = t("loading");
+  else if (invalidCount) advancedStatusEl.textContent = t("fix");
+  else advancedStatusEl.textContent = dirty || (prefSaved ? t("saved") : "");
 }
-let prefErrorText = "";
+let prefSaved = false;
 
 function parsePrefs(result) {
   const data = result?.structuredContent;
   if (!data || typeof data.revision !== "string" || !data.values || typeof data.values !== "object" || Array.isArray(data.values)) return null;
   const values = {};
+  if (data.values.uiLocale && data.values.uiLocale !== "auto") values.uiLocale = resolveLocale(data.values.uiLocale);
   for (const key of Object.keys(SPECS)) {
     const value = data.values[key];
     if (typeof value === "boolean" || typeof value === "string" || finiteNumber(value)) values[key] = value;
   }
-  return { revision: data.revision, values };
+  return { revision: data.revision, values, defaults: data.defaults ?? {} };
 }
 
 async function loadPreferences(force = false) {
   if (!connected || prefSaving || (!force && prefLoading)) return;
   const gen = ++prefGeneration;
-  prefErrorText = "";
+  prefSaved = false;
   prefError("");
   prefLoading = true;
   renderAdvanced();
@@ -20819,23 +25129,25 @@ async function loadPreferences(force = false) {
     if (gen !== prefGeneration || !connected || prefSaving) return;
     const next = parsePrefs(result);
     if (result?.isError || !next) {
-      prefError(toolErrorText(result) || "无法读取高级设置，请点击“刷新”重试。");
+      prefError(result?._meta?.messageKey || "loadFailed");
       return;
     }
     const changedExternally = prefLoaded && next.revision !== prefRevision;
     prefRevision = next.revision;
     prefValues = next.values;
+    layerDefaults = next.defaults;
     for (const name of Object.keys(draft)) {
       const parsed = parseField(name);
       if (!parsed.invalid && !parsed.dirty) delete draft[name];
     }
     for (const name of fieldControls.keys()) syncField(name);
     prefLoaded = true;
+    applyEffectiveLocale();
     if (changedExternally && Object.keys(draft).length) {
-      prefError("配置已在外部更新，已保留你的未保存修改，请核对后再保存。");
+      prefError("changed");
     }
   } catch {
-    if (gen === prefGeneration && !prefSaving) prefError("读取高级设置超时或失败，请点击“刷新”。");
+    if (gen === prefGeneration && !prefSaving) prefError("loadFailed");
   } finally {
     if (gen === prefGeneration) {
       prefLoading = false;
@@ -20849,7 +25161,7 @@ async function savePreferences() {
   const changes = {};
   for (const name of Object.keys(draft)) {
     const parsed = parseField(name);
-    if (parsed.invalid) { prefError("请检查标红的无效设置项。"); renderAdvanced(); return; }
+    if (parsed.invalid) { prefError("fix"); renderAdvanced(); return; }
     if (parsed.dirty) changes[name] = parsed.value;
   }
   if (!Object.keys(changes).length) { draft = {}; renderAdvanced(); return; }
@@ -20862,17 +25174,19 @@ async function savePreferences() {
     if (gen !== prefGeneration || !connected) return;
     const next = parsePrefs(result);
     if (result?.isError || !next) {
-      prefError(toolErrorText(result) || "保存失败（配置可能已变化），修改已保留。可点击“重新读取”后再保存。");
+      prefError(result?._meta?.messageKey || "saveFailed");
       return;
     }
     prefRevision = next.revision;
     prefValues = next.values;
+    layerDefaults = next.defaults;
     draft = {};
     for (const name of fieldControls.keys()) syncField(name);
-    prefErrorText = "已保存全部改动。";
+    prefSaved = true;
+    applyEffectiveLocale();
     prefError("");
   } catch {
-    if (gen === prefGeneration) prefError("保存超时或失败，修改已保留，请重试。");
+    if (gen === prefGeneration) prefError("saveFailed");
   } finally {
     if (gen === prefGeneration) {
       prefSaving = false;
@@ -20896,9 +25210,9 @@ function renderSessionSelection() {
 }
 function renderSessionList() {
   refreshSessionsButton.disabled = !connected || listLoading;
-  $("session-count").textContent = sessions.length ? String(sessions.length) : "";
+  $("session-count").textContent = sessions.length ? formatInteger(sessions.length) : "";
   sessionsEmpty.hidden = sessions.length > 0;
-  sessionsEmpty.textContent = listLoading ? "正在读取最近会话…" : connected ? "暂无最近会话。" : "等待连接 AGY…";
+  sessionsEmpty.textContent = t(listLoading ? "loading" : connected ? "empty" : "connecting");
   const signature = sessions.map(item => item.sessionId + "\n" + item.updatedAt).join("\n");
   if (signature === sessionSignature) { renderSessionSelection(); return; }
   sessionSignature = signature;
@@ -20910,7 +25224,7 @@ function renderSessionList() {
     const label = formatDate(item.updatedAt);
     button.type = "button"; button.className = "session-item"; button.dataset.sessionId = item.sessionId;
     button.title = item.sessionId + " · " + label;
-    button.setAttribute("aria-label", "选择会话 " + item.sessionId + "，更新于 " + label);
+    button.setAttribute("aria-label", t("selectSession", { id: item.sessionId, date: label }));
     button.setAttribute("aria-pressed", String(item.sessionId === selectedId));
     idSpan.className = "session-id"; idSpan.textContent = item.sessionId;
     time.className = "session-date"; time.textContent = label;
@@ -20930,29 +25244,31 @@ function renderStatus() {
   capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
   if (!selectedId) {
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
-    capsuleText.textContent = connected ? "会话控制" : "正在连接 AGY…";
+    capsuleText.textContent = t(connected ? "controls" : "connecting");
     if (connected && sessions.length) capsuleText.textContent = panelOpen
-      ? "选择会话以查看用量或调整压缩策略"
-      : "最近会话（" + sessions.length + "）";
-    capsule.setAttribute("aria-label", capsuleText.textContent + "，" + (panelOpen ? "收起面板" : "展开面板"));
+      ? t("choose")
+      : t("sessions") + " (" + formatInteger(sessions.length) + ")";
+    capsule.setAttribute("aria-label", capsuleText.textContent + " · " + t(panelOpen ? "collapse" : "expand"));
     return;
   }
   targetIdEl.textContent = selectedId; targetIdEl.title = selectedId;
   const busy = !!writeInFlight, usable = !!statusData && statusData.sessionId === selectedId;
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
-  freezeButton.textContent = usable ? (statusData.frozen ? "恢复压缩" : "暂停压缩") : "读取状态…";
-  freezeButton.setAttribute("aria-label", (usable && statusData.frozen ? "恢复会话压缩 " : "暂停会话压缩 ") + selectedId);
-  stateBadge.textContent = usable ? (statusData.frozen ? "已暂停" : "运行中") : "读取中";
+  freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
+  freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
+  stateBadge.textContent = t(usable ? (statusData.frozen ? "frozen" : "notFrozen") : "loading");
   stateBadge.dataset.frozen = String(usable && statusData.frozen);
   for (const button of presetButtons) {
     button.disabled = !connected || !usable || busy;
     button.setAttribute("aria-pressed", String(usable && statusData.preset === button.dataset.preset));
   }
-  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? "当前：" + policyName(statusData.preset) : "";
+  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? statusData.preset : "";
   statEls.active.textContent = usable ? formatInteger(statusData.activeTokens) : "—";
   statEls.peak.textContent = usable ? formatInteger(statusData.peakTokens) : "—";
   statEls.saved.textContent = usable ? formatInteger(statusData.savedTokens) : "—";
+  statEls.savings.textContent = usable && finiteNumber(statusData.estimatedSavingsUsd)
+    ? usdFormat.format(statusData.estimatedSavingsUsd) : "—";
   statEls.cache.textContent = usable ? formatRatio(statusData.cacheHitRate) : "—";
   statEls.offloads.textContent = usable ? formatInteger(statusData.offloads) : "—";
   statEls.cuts.textContent = usable ? formatInteger(statusData.cuts) : "—";
@@ -20961,12 +25277,12 @@ function renderStatus() {
   statEls.policy.textContent = usable ? formatPolicy(statusData.tau) + " / " + formatPolicy(statusData.offload_q) : "—";
   statEls.window.textContent = usable ? formatInteger(statusData.window) : "—";
   const summary = usable
-    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · 缓存 " + formatRatio(statusData.cacheHitRate) + (statusData.frozen ? " · 已暂停" : "")
-    : shortId(selectedId) + " · 正在读取状态…";
-  statusDot.dataset.state = !errorBox.hidden ? "error" : usable ? (statusData.frozen ? "frozen" : "active") : "";
+    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · " + t("cache") + " " + formatRatio(statusData.cacheHitRate) + (statusData.frozen ? " · " + t("frozen") : "")
+    : shortId(selectedId) + " · " + t("loading");
+  statusDot.dataset.state = !errorBox.hidden ? "error" : usable && statusData.frozen ? "frozen" : "";
   capsuleText.textContent = summary;
-  capsule.title = selectedId + (usable ? " · 压缩策略 " + policyName(statusData.preset) : "");
-  capsule.setAttribute("aria-label", "Live Compact " + summary + "，" + (panelOpen ? "收起面板" : "展开面板"));
+  capsule.title = selectedId + (usable ? " · " + t("preset") + " " + policyName(statusData.preset) : "");
+  capsule.setAttribute("aria-label", "Live Compact " + summary + " · " + t(panelOpen ? "collapse" : "expand"));
 }
 function renderAll() { renderSessionList(); renderStatus(); renderAdvanced(); }
 
@@ -20977,7 +25293,7 @@ function selectSession(sessionId) {
   selectedId = sessionId;
   targetEpoch += 1; statusGeneration += 1;
   readInFlight = null; writeInFlight = null; statusData = null;
-  clearError(); report("正在读取所选会话状态…");
+  clearError(); report("loading");
   renderAll();
   void fetchStatus();
 }
@@ -20990,7 +25306,7 @@ async function loadSessions(quiet = false) {
     const result = await callTool({ viewId });
     if (gen !== listGeneration || !connected) return;
     if (result?.isError || !Array.isArray(result?.structuredContent?.sessions)) {
-      if (!quiet) showError(toolErrorText(result) || "无法读取最近会话列表。");
+      if (!quiet) showError(result?._meta?.messageKey || "listFailed");
       if (!sessions.length) report("");
       return;
     }
@@ -20999,9 +25315,9 @@ async function loadSessions(quiet = false) {
       .map(item => ({ sessionId: item.sessionId, updatedAt: item.updatedAt }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
     if (!quiet) clearError();
-    if (selectedId && !sessions.some(item => item.sessionId === selectedId) && !quiet) report("当前目标不在最近会话列表中，仍可查看其状态。");
+    if (selectedId && !sessions.some(item => item.sessionId === selectedId) && !quiet) report("notRecent");
   } catch {
-    if (gen === listGeneration && !quiet) showError("无法读取最近会话，请点击“刷新列表”重试。");
+    if (gen === listGeneration && !quiet) showError("listFailed");
   } finally {
     if (gen === listGeneration) { listLoading = false; renderAll(); }
   }
@@ -21016,16 +25332,16 @@ async function fetchStatus() {
     if (readInFlight !== req || req.epoch !== targetEpoch || req.id !== selectedId || req.gen !== statusGeneration) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, req.id);
     if (!next) {
-      showError(toolErrorText(result) || "无法读取该会话的状态，请稍后重试。");
+      showError(result?._meta?.messageKey || "statusFailed");
       renderStatus();
       return;
     }
     if (!statusData || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
-        feedback.textContent === "正在刷新状态…") report("");
+        notices.get(feedback)?.key === "refreshing") report("");
     statusData = next;
     clearError();
   } catch {
-    if (readInFlight === req && req.epoch === targetEpoch && req.id === selectedId) showError("读取会话状态超时或失败，请点击“刷新状态”重试。");
+    if (readInFlight === req && req.epoch === targetEpoch && req.id === selectedId) showError("statusFailed");
   } finally {
     if (readInFlight === req) { readInFlight = null; renderStatus(); }
   }
@@ -21036,20 +25352,20 @@ async function sendAction(action, preset) {
   if (action === "preset" ? !PRESETS.includes(preset) : action !== "freeze" && action !== "unfreeze") return;
   const write = { sessionId: selectedId, epoch: targetEpoch, action, preset };
   writeInFlight = write; statusGeneration += 1; readInFlight = null;
-  clearError(); report("正在提交更改…"); renderStatus();
+  clearError(); report("saving"); renderStatus();
   try {
     const args = { viewId, sessionId: write.sessionId, action };
     if (action === "preset") args.preset = preset;
     const result = await callTool(args);
     if (writeInFlight !== write || write.epoch !== targetEpoch || selectedId !== write.sessionId) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, write.sessionId);
-    if (!next) showError(toolErrorText(result) || "更改未完成，正在重新读取当前状态。");
+    if (!next) showError(result?._meta?.messageKey || "actionFailed");
     else {
       statusData = next; statusGeneration += 1;
-      report(action === "preset" ? "已切换压缩策略为 " + policyName(next.preset) : next.frozen ? "已暂停该会话的压缩。" : "已恢复该会话的压缩。");
+      report(action === "preset" ? "presetChanged" : next.frozen ? "paused" : "resumed", { preset: policyName(next.preset) });
     }
   } catch {
-    if (writeInFlight === write && write.epoch === targetEpoch && selectedId === write.sessionId) showError("未能确认更改结果，正在重新读取当前状态。");
+    if (writeInFlight === write && write.epoch === targetEpoch && selectedId === write.sessionId) showError("actionFailed");
   } finally {
     if (writeInFlight === write) { writeInFlight = null; renderStatus(); void fetchStatus(); }
   }
@@ -21069,7 +25385,7 @@ window.addEventListener("message", event => {
     return;
   }
   if (data.method === "ping" && data.id != null) send({ id: data.id, result: {} });
-  else if (data.method === "ui/notifications/host-context-changed") theme(data.params);
+  else if (data.method === "ui/notifications/host-context-changed") applyHostContext(data.params);
   else if (data.method === "ui/notifications/tool-result" && connected) {
     void syncBridge();
     const next = parsePrefs(data.params);
@@ -21091,6 +25407,15 @@ capsule.addEventListener("click", event => {
     if (selectedId && !statusData) void fetchStatus();
   }
 });
+window.addEventListener("languagechange", () => {
+  if (!hostLocale) applyEffectiveLocale();
+});
+localeSelect.addEventListener("change", () => {
+  draft.uiLocale = localeSelect.value;
+  if (!parseField("uiLocale").dirty) delete draft.uiLocale;
+  applyEffectiveLocale();
+  renderAdvanced();
+});
 advancedEl.addEventListener("toggle", () => {
   if (advancedEl.open && !prefLoaded) void loadPreferences();
   renderAdvanced();
@@ -21099,6 +25424,7 @@ saveAdvancedButton.addEventListener("click", event => { if (event.isTrusted) voi
 discardAdvancedButton.addEventListener("click", event => {
   if (!event.isTrusted || prefSaving) return;
   draft = {}; prefError("");
+  applyEffectiveLocale();
   for (const name of fieldControls.keys()) syncField(name);
   renderAdvanced();
 });
@@ -21108,7 +25434,7 @@ reloadAdvancedButton.addEventListener("click", event => {
 });
 refreshSessionsButton.addEventListener("click", event => { if (event.isTrusted && connected) void loadSessions(false); });
 refreshStatusButton.addEventListener("click", event => {
-  if (event.isTrusted && connected && selectedId) { clearError(); report("正在刷新状态…"); void fetchStatus(); }
+  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
 });
 freezeButton.addEventListener("click", event => {
   if (event.isTrusted && connected && statusData && !writeInFlight && !document.hidden) void sendAction(statusData.frozen ? "unfreeze" : "freeze");
@@ -21124,7 +25450,7 @@ window.addEventListener("focus", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
-  if (advancedEl.open && !prefSaving && Object.keys(draft).length === 0) void loadPreferences(true);
+  if (!prefSaving && !prefLoading && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
   void syncBridge();
@@ -21133,6 +25459,7 @@ document.addEventListener("visibilitychange", () => {
   void loadSessions(true);
 });
 setInterval(() => {
+  void refreshActivity();
   if (!connected || document.hidden || !panelOpen) return;
   pollTicks += 1;
   if (selectedId) void fetchStatus();
@@ -21140,16 +25467,17 @@ setInterval(() => {
 }, 4000);
 
 buildAdvancedForm();
-renderAdvanced();
+if (bridgeFeedback) notice(bridgeFeedback, "bridgeLoading");
+applyEffectiveLocale();
 
 async function initialize() {
   const result = await request("ui/initialize", {
     protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: "1.3.0" }, appCapabilities: {},
   });
-  theme(result.hostContext);
+  applyHostContext(result.hostContext);
   send({ method: "ui/notifications/initialized", params: {} });
   if (!result.hostCapabilities?.serverTools) {
-    report(""); showError("当前视图无法调用 Live Compact 会话控制工具。"); renderAll(); return;
+    report(""); showError("unavailable"); renderAll(); return;
   }
   connected = true;
   renderAll();
@@ -21157,7 +25485,7 @@ async function initialize() {
   void loadSessions(false);
   void loadPreferences();
 }
-initialize().catch(() => { report(""); showError("无法连接 AGY，请重新打开面板。"); renderAll(); });
+initialize().catch(() => { report(""); showError("reopen"); renderAll(); });
 </script>
 </body>
 </html>`;
@@ -21165,14 +25493,21 @@ initialize().catch(() => { report(""); showError("无法连接 AGY，请重新�
 
 // src/config/preferences.ts
 import { createHash as createHash9, randomUUID as randomUUID11 } from "node:crypto";
-import fs16 from "node:fs";
-import path15 from "node:path";
-var allowed = new Set(Object.values(ADVANCED_GROUPS).flat());
+import fs17 from "node:fs";
+import path16 from "node:path";
+var allowed = /* @__PURE__ */ new Set(["localCut", ...Object.values(ADVANCED_GROUPS).flat()]);
 allowed.delete("forceCurrentModel");
 allowed.delete("compactionRetries");
+function uiLocale(value) {
+  if (value === null) return null;
+  if (typeof value !== "string") return void 0;
+  const locale = value.trim();
+  if (!locale || locale.toLowerCase() === "auto") return null;
+  return /^[a-z]{2,8}(?:[-_][a-z0-9]{2,8}){0,2}$/i.test(locale) ? locale : void 0;
+}
 function valid2(name, value) {
   if (!allowed.has(name)) return false;
-  if (name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
+  if (name === "localCut" || name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
   if (name === "penroPreset") return value === "latest" || value === "paper-v1" || value === "experimental" || value === "vnext";
   if (name === "foldConservatism" && (value === "auto" || value === "light" || value === "standard")) return true;
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
@@ -21185,27 +25520,37 @@ function record(input) {
   return typeof input === "object" && !!input && !Array.isArray(input);
 }
 function readPreferences(file) {
-  const stat = fs16.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs17.lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid settings file");
-  const text = stat ? fs16.readFileSync(file, "utf8") : "{}";
+  const text = stat ? fs17.readFileSync(file, "utf8") : "{}";
   const raw = JSON.parse(text);
   if (!record(raw)) throw Error("Invalid settings file");
   const flat = flattenAdvancedGroups(raw);
   const values = {};
+  const locale = uiLocale(raw.uiLocale);
+  if (locale) values.uiLocale = locale;
   for (const name of allowed) {
     const value = flat[name];
     if (valid2(name, value)) values[name] = value === "vnext" ? "latest" : value;
   }
-  return { raw, draft: { values, revision: createHash9("sha256").update(text).digest("hex") } };
+  const revision = createHash9("sha256").update(text).digest("hex");
+  return { raw, draft: { values, revision, defaults: layerDefaults(raw.mode) } };
 }
 async function sessionPreferences(dir, revision, changes) {
-  const file = path15.join(dir, "settings.json");
+  const file = path16.join(dir, "settings.json");
   if (revision === void 0 && changes === void 0) return readPreferences(file).draft;
   if (typeof revision !== "string" || !record(changes)) throw Error("Invalid settings");
   return withProfileLock(dir, async () => {
     const { raw, draft } = readPreferences(file);
     if (draft.revision !== revision) throw Error("Settings changed");
     for (const [name, value] of Object.entries(changes)) {
+      if (name === "uiLocale") {
+        const locale = uiLocale(value);
+        if (locale === void 0) throw Error("Invalid UI locale");
+        if (locale === null) delete raw.uiLocale;
+        else raw.uiLocale = locale;
+        continue;
+      }
       if (!allowed.has(name) || value !== null && !valid2(name, value)) throw Error("Invalid settings");
       const keys = name === "penroPreset" ? [name, "preset"] : [name];
       for (const container of [raw, raw.advanced]) {
@@ -21222,11 +25567,11 @@ async function sessionPreferences(dir, revision, changes) {
     }
     const temp = file + "." + randomUUID11() + ".tmp";
     try {
-      fs16.writeFileSync(temp, JSON.stringify(raw, null, 2) + "\n", { mode: 384, flag: "wx", flush: true });
+      fs17.writeFileSync(temp, JSON.stringify(raw, null, 2) + "\n", { mode: 384, flag: "wx", flush: true });
       if (readPreferences(file).draft.revision !== revision) throw Error("Settings changed");
-      fs16.renameSync(temp, file);
+      fs17.renameSync(temp, file);
     } finally {
-      fs16.rmSync(temp, { force: true });
+      fs17.rmSync(temp, { force: true });
     }
     return readPreferences(file).draft;
   }, 3e3, "session-controls.lock");
@@ -21248,6 +25593,7 @@ var bridgeSwitch = {
     type: "object",
     properties: {
       viewId: { type: "string" },
+      activity: { type: "boolean" },
       enabled: { type: "boolean" },
       revision: { type: "string" }
     },
@@ -21292,8 +25638,8 @@ var sessionControl = {
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
-function toolError(text) {
-  return { isError: true, content: [{ type: "text", text }] };
+function toolError(text, messageKey) {
+  return { isError: true, content: [{ type: "text", text }], ...messageKey && { _meta: { messageKey } } };
 }
 var BridgeApp = class _BridgeApp {
   constructor(settings, capabilities) {
@@ -21324,13 +25670,13 @@ var BridgeApp = class _BridgeApp {
   }
   async call(name, args, getStore) {
     if (!isObject(args)) return toolError("\u8BBE\u7F6E\u53C2\u6570\u65E0\u6548\u3002");
-    if (!this.tools.some((t) => t.name === name)) return toolError("\u5F53\u524D\u89C6\u56FE\u4E0D\u53EF\u7528\u3002");
+    if (!this.tools.some((t) => t.name === name)) return toolError("\u5F53\u524D\u89C6\u56FE\u4E0D\u53EF\u7528\u3002", "unavailable");
     const keys = Object.keys(args);
     if (name === resource.name) {
       if (keys.length) return toolError("\u8BF7\u4ECE AGY \u63D2\u4EF6\u83DC\u5355\u6253\u5F00\u8BBE\u7F6E\u3002");
       return { content: [{ type: "text", text: resource.title }] };
     }
-    if (!this.viewId || args.viewId !== this.viewId) return toolError("\u8BF7\u91CD\u65B0\u6253\u5F00 Live Compact\u3002");
+    if (!this.viewId || args.viewId !== this.viewId) return toolError("\u8BF7\u91CD\u65B0\u6253\u5F00 Live Compact\u3002", "reopen");
     if (name === "session_control") {
       if (args.action === "preferences") {
         if (keys.some((key) => !["viewId", "action", "revision", "changes"].includes(key))) {
@@ -21359,6 +25705,14 @@ var BridgeApp = class _BridgeApp {
     }
     if (name !== "bridge_switch" || !this.hasBridge) {
       return toolError("\u8BF7\u4ECE AGY \u63D2\u4EF6\u83DC\u5355\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002");
+    }
+    if (keys.length === 2 && args.activity === true) {
+      try {
+        const activity = await bridgeActivity(this.settings);
+        return { structuredContent: activity, content: [{ type: "text", text: "Bridge" }] };
+      } catch {
+        return toolError("\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6 Bridge \u72B6\u6001\u3002", "bridgeReadError");
+      }
     }
     let change;
     if (keys.length !== 1) {
@@ -22019,47 +26373,47 @@ import { setTimeout as delay5 } from "node:timers/promises";
 // src/bridge/clients.ts
 import { accessSync, constants, realpathSync as realpathSync5, statSync as statSync3 } from "node:fs";
 import { homedir as homedir2 } from "node:os";
-import path16 from "node:path";
+import path17 from "node:path";
 function clientLocations(client) {
   const home = homedir2();
   const name = client === "ide" ? "Antigravity IDE" : "Antigravity";
   if (process.platform === "win32") {
-    const local = process.env.LOCALAPPDATA || path16.join(home, "AppData", "Local");
+    const local = process.env.LOCALAPPDATA || path17.join(home, "AppData", "Local");
     const roots = [
-      path16.join(local, "Programs"),
+      path17.join(local, "Programs"),
       process.env.ProgramW6432,
       process.env.ProgramFiles,
       process.env["ProgramFiles(x86)"]
-    ].filter((root) => !!root && path16.isAbsolute(root));
+    ].filter((root) => !!root && path17.isAbsolute(root));
     if (client === "cli") {
       return [
-        path16.join(home, ".gemini", "bin", "agy.exe"),
-        ...roots.map((root) => path16.join(root, "Antigravity", "bin", "agy.exe"))
+        path17.join(home, ".gemini", "bin", "agy.exe"),
+        ...roots.map((root) => path17.join(root, "Antigravity", "bin", "agy.exe"))
       ];
     }
-    return roots.map((root) => path16.join(root, name, name + ".exe"));
+    return roots.map((root) => path17.join(root, name, name + ".exe"));
   }
   if (client === "cli") {
     return [
-      path16.join(home, ".gemini", "bin", "agy"),
-      path16.join(home, ".local", "bin", "agy"),
+      path17.join(home, ".gemini", "bin", "agy"),
+      path17.join(home, ".local", "bin", "agy"),
       "/opt/homebrew/bin/agy",
       "/usr/local/bin/agy",
       "/usr/bin/agy"
     ];
   }
   if (process.platform === "darwin") {
-    return ["/Applications", path16.join(home, "Applications")].flatMap((root) => {
-      const bin = path16.join(root, name + ".app", "Contents", "MacOS");
-      return [path16.join(bin, name), path16.join(bin, "Electron")];
+    return ["/Applications", path17.join(home, "Applications")].flatMap((root) => {
+      const bin = path17.join(root, name + ".app", "Contents", "MacOS");
+      return [path17.join(bin, name), path17.join(bin, "Electron")];
     });
   }
   const executable = client === "ide" ? "antigravity-ide" : "antigravity";
   return [
-    path16.join("/usr/share", executable, executable),
-    path16.join("/opt", executable, executable),
-    path16.join("/usr/local/bin", executable),
-    path16.join("/usr/bin", executable)
+    path17.join("/usr/share", executable, executable),
+    path17.join("/opt", executable, executable),
+    path17.join("/usr/local/bin", executable),
+    path17.join("/usr/bin", executable)
   ];
 }
 function* executableCandidates(client, cwd) {
@@ -22070,23 +26424,23 @@ function* executableCandidates(client, cwd) {
     app: ["antigravity"],
     ide: ["antigravity-ide", "Antigravity IDE"]
   }[client];
-  for (const entry of (process.env.PATH ?? "").split(path16.delimiter)) {
+  for (const entry of (process.env.PATH ?? "").split(path17.delimiter)) {
     const directory2 = windows ? entry.replace(/^"(.*)"$/, "$1") : entry;
-    if (!path16.isAbsolute(directory2) || windows && !/^[A-Za-z]:[\\/]/.test(directory2)) continue;
+    if (!path17.isAbsolute(directory2) || windows && !/^[A-Za-z]:[\\/]/.test(directory2)) continue;
     try {
-      if (path16.relative(cwd, realpathSync5(directory2)) === "") continue;
+      if (path17.relative(cwd, realpathSync5(directory2)) === "") continue;
     } catch {
       continue;
     }
-    for (const name of names) yield path16.join(directory2, windows ? name + ".exe" : name);
+    for (const name of names) yield path17.join(directory2, windows ? name + ".exe" : name);
   }
 }
 function resolveAgyClient(client) {
   const cwd = realpathSync5(process.cwd());
   const excluded2 = [process.execPath];
   if (process.argv[1]) {
-    const bin = path16.resolve(path16.dirname(process.argv[1]), "..", "bin");
-    excluded2.push(process.argv[1], path16.join(bin, "agy-spine.sh"), path16.join(bin, "agy-spine.ps1"));
+    const bin = path17.resolve(path17.dirname(process.argv[1]), "..", "bin");
+    excluded2.push(process.argv[1], path17.join(bin, "agy-spine.sh"), path17.join(bin, "agy-spine.ps1"));
   }
   const launchers = excluded2.flatMap((file) => {
     try {
@@ -22098,8 +26452,8 @@ function resolveAgyClient(client) {
   for (const location2 of executableCandidates(client, cwd)) {
     try {
       const program = realpathSync5(location2);
-      if (/^agy-spine(?:\.|$)/i.test(path16.basename(program))) continue;
-      if (path16.relative(cwd, path16.dirname(program)) === "") continue;
+      if (/^agy-spine(?:\.|$)/i.test(path17.basename(program))) continue;
+      if (path17.relative(cwd, path17.dirname(program)) === "") continue;
       const file = statSync3(program);
       if (!file.isFile() || launchers.some((item) => item.dev === file.dev && item.ino === file.ino)) continue;
       accessSync(program, constants.X_OK);
@@ -22349,10 +26703,10 @@ async function main() {
   }
   if (cmd === "mcp") {
     const settings = loadSettings();
-    const root = path17.dirname(path17.dirname(fileURLToPath3(import.meta.url)));
-    if (process.platform === "win32" && path17.relative(root, process.cwd()) === "") {
-      process.env.SPINE_SHADOW_DIR = path17.resolve(settings.shadowDir);
-      process.chdir(os6.tmpdir());
+    const root = path18.dirname(path18.dirname(fileURLToPath3(import.meta.url)));
+    if (process.platform === "win32" && path18.relative(root, process.cwd()) === "") {
+      process.env.SPINE_SHADOW_DIR = path18.resolve(settings.shadowDir);
+      process.chdir(os7.tmpdir());
     }
     await runMcpServer(startMcpBridge(settings));
     return;
@@ -22381,11 +26735,11 @@ var isDirectEntry = (() => {
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    const selfPath = fs17.realpathSync(fileURLToPath3(import.meta.url));
-    const entryPath = fs17.realpathSync(path17.resolve(argv1));
+    const selfPath = fs18.realpathSync(fileURLToPath3(import.meta.url));
+    const entryPath = fs18.realpathSync(path18.resolve(argv1));
     return selfPath === entryPath;
   } catch {
-    return path17.resolve(argv1) === path17.resolve(fileURLToPath3(import.meta.url));
+    return path18.resolve(argv1) === path18.resolve(fileURLToPath3(import.meta.url));
   }
 })();
 if (!isMainThread2 && workerData3?.role === "agy-live-compact-bridge") {

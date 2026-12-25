@@ -74,6 +74,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 
 在 AGY 桌面应用打开「Live Compact」，明确选择目标会话。面板显示当前用量、峰值、上下文窗口、缓存命中率、各层预计节省和处理次数、原生压缩次数、复用间隔（`tau`，单位为步）及预计回读概率（`offload_q`）。缓存统计只采用上报缓存读取量的请求。统计输入包括普通输入、缓存读取和缓存写入。
 
+「预估节省费用」按当前模型费率估算整段会话。先合计入站归档少发的新输入费用，以及本地小切和阶段折叠在一次复用中少读的缓存费用，再按批次扣除重写受影响后缀的额外费用。负值表示这一次复用的收益低于重写费用。无法取得费率时显示 `—`。
+
 发送命令时，在当前 `lastUserInput` 中单独写一行 `/live-compact` 命令。也可以在终端指定准确的会话编号。默认子命令为 `status`。空编号、占位符、路径形式或未知编号都会被拒绝。
 
 ```text
@@ -97,8 +99,10 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 | 分组 | 字段 |
 | --- | --- |
 | 入站归档与阶段折叠 | `ingressOffload`、`ingressMinTokens`、`stageFold`、`penroPreset`、`activeWorkHysteresis`、`foldConservatism` |
-| 小切限制与冷却 | `chunkMin`、`chunkMax`、`turnEndMinGain`、`keepRoundTokens`、`bigGate`、`cooldownMs` |
+| 小切限制与冷却 | `localCut`、`chunkMin`、`chunkMax`、`turnEndMinGain`、`keepRoundTokens`、`bigGate`、`cooldownMs` |
 | 大压缩与重试 | `thresholdRatio`、`headroomTokens`、`retainTokens`、`maxOverflowRetries` |
+
+「启用本地确定性小切」控制 `localCut`。选择「继承默认」会沿用模式和环境变量决定的状态。语言选择器支持 30 种语言和地区设置，预览后保存即可记住选择。
 
 ## 归档与回读
 
