@@ -21,6 +21,9 @@ export interface BridgeHealthStatus {
   proxyRoute?: string;
   instance?: string;
   activeRequests?: number;
+  workerStartedAt?: string;
+  receivedRequests?: number;
+  receivedGenerations?: number;
   generationRequests?: number;
   successfulGenerations?: number;
   shortenedGenerations?: number;
@@ -80,6 +83,11 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             alive: true, port, pid: info.pid, version: info.version, instance: info.instance,
             owner: info.owner === "mcp" || info.owner === "client" ? info.owner : "daemon",
             activeRequests: Number.isSafeInteger(info.activeRequests) ? info.activeRequests : undefined,
+            workerStartedAt: validTimestamp(info.workerStartedAt) ? info.workerStartedAt : undefined,
+            receivedRequests: Number.isSafeInteger(info.receivedRequests) && info.receivedRequests >= 0
+              ? info.receivedRequests : undefined,
+            receivedGenerations: Number.isSafeInteger(info.receivedGenerations) && info.receivedGenerations >= 0
+              ? info.receivedGenerations : undefined,
             generationRequests: Number.isSafeInteger(info.generationRequests) ? info.generationRequests : undefined,
             successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : undefined,
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : undefined,

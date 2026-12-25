@@ -18,11 +18,17 @@ Keep routine diagnostics read-only. A separate terminal can see another listener
 
 Compare snapshots before and after one turn. Check `owner`, `port`, `pid` and `instance`. Start over if any changes or counters fall. Account for concurrent sessions. Report each available counter and mark missing values as unknown.
 
+Check `workerStartedAt` as well. A restart resets counters even when the process and instance are reused. Without that field, mention the possibility of a restart between samples.
+
 | Counter | Interpretation |
 | --- | --- |
+| `receivedRequests` | Incoming application requests, excluding health, statistics and internal shutdown. |
+| `receivedGenerations` | Recognized generation requests, including those interrupted or rejected before upload. |
 | `generationRequests` | Completed upstream uploads. Each retry adds a send. |
 | `successfulGenerations` | Complete 2xx responses written back to the client. |
 | `shortenedGenerations` | Successful requests whose rewritten JSON used fewer UTF-8 bytes. |
+
+If arrivals stay flat, the worker saw no eligible request in this interval. If only `receivedRequests` rises, no generation was recognized. If generations arrive but uploads stay flat, check `activeRequests`, cancellations, route selection and proxy or upstream failures. Zero completed uploads alone leaves arrival unknown.
 
 If sends increase without successes, check for pending, interrupted or failed responses. If successes increase without shortening, check eligibility with `cli stats --review`. Use model usage metadata for token and cache measurements. Hook archival and MCP recall can work independently. A fold with `appliedToHost: false` produced a local directory only.
 

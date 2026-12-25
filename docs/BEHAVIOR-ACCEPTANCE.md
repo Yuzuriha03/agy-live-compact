@@ -10,7 +10,7 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 The core uses commit `4800a97b1953385061340ee2454c27614f13f5e6`. The Windows environment used Node.js 24.22.1, Antigravity CLI 1.6.3 and 1.6.4, App 2.43.1 and IDE 2.10.0. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
 
-**Native startup did not pass routing verification.** Each CLI, App and IDE MCP server started Bridge. All three clients answered with 0 generation requests recorded. There was no routed request to establish local cuts, stage folding, the Thunder path or request usage feedback. Successful compression samples below used an endpoint bound before launch.
+**Default launch did not pass routing verification.** AGY loaded the plugin and Bridge. App 2.43.1 chose its model address when the language service started, before loading the plugin. Even with a ready listener the App could answer with zero application connections to Bridge.
 
 ## Native AGY installation, launch and exit
 
@@ -26,6 +26,55 @@ All three ordinary launches used bundle SHA-256 `8ee0566389a276f977e7acd75ffbb93
 
 CLI 1.6.4 rejected `cloudCodeUrl`, `cloudCodeEndpoint`, `cloud_code_endpoint`, `CLOUD_CODE_URL` and `env` under `--settings`. Strict manifest validation reported ignored endpoint and environment fields. The `env` field in `mcp_config.json` applied only to the MCP child. Built-in hooks could append steps or stop execution but lacked fields for model routing or replacement of outgoing history.
 
+## App endpoint and startup order
+
+The App alone ran build `d4ac93050c5c22e7c84b3e5c3ccd6b6b0feaefb61a3424348b239247b6da66ba`, installed through AGY with 1 MCP server and 0 sidecars. On 2026-12-25 the language service started at 13:39:56 local time and MCP at 13:40:01. The first prompt arrived 43 seconds after readiness. File reading and reverse recall both succeeded. All 4 `streamGenerateContent` calls went to `daily-cloudcode-pa.googleapis.com`, 3 on turn one and 1 on turn two. The PID and `workerStartedAt` stayed constant. `receivedRequests`, `receivedGenerations`, `generationRequests`, `successfulGenerations`, `shortenedGenerations` and new cuts stayed at 0. With the App open, uninstalling cleared MCP, the port, the record and the manifest in about 2.24 seconds. A follow-up saw 5 direct TLS handshake timeouts to Google before AGY retried and returned `HOST2 UNINSTALLED_OK`.
+
+The Windows App 2.43.1 controls used the same synthetic prompt and Gemini Helium Medium in an isolated profile. All returned `APP_PATH_OK`. The test copy counted TCP connections and HTTP requests. The first three groups shared a process, instance and worker. The App exited fully between groups.
+
+| Endpoint source | Observation |
+| --- | --- |
+| Ordinary startup | 0 application connections, 0 generation arrivals. |
+| App received only `--cloud_code_endpoint` | The language service still received Google's address. 0 application connections, 0 generation arrivals. |
+| `CLOUD_CODE_URL` set only for the App process | The language service logged an override of `CloudCodeServerURL`. Bridge received `loadCodeAssist` and 2 generations, both uploaded successfully and completed. |
+| Same address only in `mcp_config.json` under `env` | The App's own MCP process read the local address. Application connections and generation arrivals both stayed at 0. |
+
+The first two groups saw 6 TCP connections and 6 HTTP requests, all health probes. In group three the App's MCP process took over in about 0.86 seconds after the first owner exited. The session answered correctly with 1 further success. The fourth group ran separately and saw 2 health probes. AGY passes the MCP environment to the tool process. [Plugin configuration](https://antigravity.google/docs/build-plugins/)
+
+### Configuration and the first request
+
+**Configuration loading.** The App loaded a new plugin while running, released the listener on disable and recreated MCP on enable. Placing `.env` in the isolated user, application and project directories before startup produced 0 generation arrivals. With `personal_customization_dir` in `.gemini/config.json` both project and personal `PreInvocation` hooks ran, but the tested environment fields were absent from the hooks and project command. [Workspace trust](https://antigravity.google/docs/workspace-trust/) · [Customization directory](https://antigravity.google/docs/customization-discovery/)
+
+**Cold start.** With an inherited endpoint and a free port, an MCP-only launch refused `loadCodeAssist` and had no listener within 30 seconds. The App displayed `Error Loading Models`. An experimental headless sidecar passed strict validation. On one launch the first `loadCodeAssist` preceded script entry by about 379 ms and port readiness by about 842 ms. AGY then stopped several sidecars. On another launch a sidecar kept listening. After the model list recovered, both marker orders were correct. Of 6 successful generations, 1 shortened, saving an estimated 6,776 tokens. Both trials required the preset endpoint. The plugin in this revision hosted Bridge through MCP. [Sidecar lifecycle](https://antigravity.google/docs/sidecars/)
+
+**Traffic.** After the first sidecar stopped, another AGY session in the same isolated profile provided the listener for experimental build `d4ac9305`. Refreshing models in the App let Gemini Neon Medium read three files and return `HOST1 HOST2 HOST3`, then `HOST3 HOST2 HOST1`. The worker received 5 generations. 1 failed before upload finished, 4 succeeded and turn two shortened. A single `turn-end` cut saved an estimated 6,788 tokens. The App still needed the endpoint before startup.
+
+**Connection and response failures.** In another isolated run, the App reached Bridge with 5 arrivals and 5 uploads but 0 successes. The language service reported HTTP 429. A loopback upstream confirmed that only a default direct route failing before HTTP submission attempted the fallback host. Certificate failures, cancellation, HTTP 429 and disconnects after upload did not trigger it. [Routing](../tests/bridge-routing.test.mjs)
+
+## Shared server experiments in an interactive CLI
+
+Each experiment launched `agy` in a real terminal with an isolated CLI 1.6.4 profile and Gemini Neon High. The client inherited no model endpoint. It read three synthetic files individually and repeated the markers in reverse. The test checked instance identity and counter deltas. The prototype ran only under temporary settings.
+
+| Setting and action | Result |
+| --- | --- |
+| Default `Shared Server = off` with an endpoint already bound to an AGY server | Both answers were correct. Generation delta 0. |
+| `attach` with a ready server | 4 successes, 1 shortened request and an estimated 6,788 tokens saved. |
+| `attach` with `agy server start` called from this CLI's MCP process | Both turns bypassed the listener. Server MCP took over after exit. Reopening the CLI yielded 4 successes, 1 shortened. |
+| `auto-start` after the prototype finished binding | AGY started the server. After checking for idle, the client's MCP process passed the endpoint only to `agy server restart --wait`. The first interactive session saw 4 successes, 1 shortened and an estimated 6,788 tokens saved. |
+| Same prototype with immediate input | Client MCP observed 1 active turn and skipped the restart. Both answers were correct. Generation delta 0. |
+
+### First-turn and removal timing
+
+**Installation and first turn.** The package with `settings.json` passed strict validation and retained `sharedServer: "auto-start"`. Host preferences were empty. `agy server status` returned `inactive` and the first response `FIRST_TURN_OK` had 0 generations through Bridge. Only setting the preference in the isolated CLI profile started the server automatically.
+
+On a separate cold start, `SessionStart`, `PreInvocation` and `Stop` each saw `Active turns` at 1. The count fell to 0 after completion. The next `PreInvocation` and `Stop` also saw 1. Running `restart --wait` from an active hook would make the turn wait for its own completion.
+
+**Uninstallation.** Closing only the listener left the old server returning `Model unavailable`. Recovery started by the server's MCP process after stdin closed left the original server alive. A client-side watcher then checked the server PID and idle state before a native restart. In one `agy plugin uninstall agy-live-compact` run, the port closed and the session returned `HOST1 HOST2 HOST3 UNINSTALLED_OK`. On repetition both MCP processes saw EOF first. Preferences reverted but the server kept the old address. AGY commands stopped the isolated server afterward.
+
+**Desktop clients.** The App used `language_server.exe`. The IDE started `agy --hub --app_data_dir=antigravity`. Both started plugin MCP processes in the same profile. The shared server stayed at 8 uploads, 8 successes and 2 shortened requests before and after each reply, a delta of 0. The CLI rejected `--server` with `--hub`. Desktop configuration files also produced 0 additional generations despite successful replies and a ready listener.
+
+Repeating with the desktop `antigravity` data directory returned `APP_ROUTE_B` in the App and `HOST3 HOST2 HOST1 DIR_CHECK` in the resumed IDE session. The listener still saw 0 generations. An attached CLI returned `APPDATA_OK` and produced 2 successes on that listener. Sharing session data allowed reuse of the conversation while each desktop client chose its own generation backend.
+
 ## Process-local controls for developers
 
 Two `agy.exe` processes used the same isolated profile, model, project, samples, prompt and build `8ee05663`. The first launched normally and held MCP. Both turns were correct with 0 generations observed. Only the second inherited `CLOUD_CODE_URL` pointing to the first listener. It answered both turns correctly with 3 successes, 1 shortened request and an estimated 6,801 tokens saved. The listener survived the second process and stopped with the first.
@@ -40,7 +89,7 @@ All three `launch` tests used SHA-256 `74043e46b2974663372dda9f0391214360636bad9
 
 ## Lifecycle and recovery
 
-An isolated build `8ee05663` used MCP over standard input and output. After a forced launcher exit, the surviving MCP process reclaimed the address in 1.37 seconds. A stalled worker recovered in 5.95 seconds on this machine. Tests also covered port conflicts, concurrent handoff, draining streams, disablement by installation path, reclaiming leases after a crash and clearing dead JSON writer locks. [Lifecycle](../tests/bridge-lifecycle.test.mjs) · [Proxy routing](../tests/bridge-routing.test.mjs) · [Storage](../tests/fork-storage.test.mjs)
+An isolated build `d4ac9305` used MCP over standard input and output. After forced launcher exit, MCP reclaimed the address in 0.77 seconds. After a worker stall, a response succeeded at the same address in 5.48 seconds. A worker sending heartbeats without binding was replaced at the 10-second startup deadline. That case took 10.8 seconds on this machine. Tests also covered partial manifests, port conflicts, concurrent handoffs, draining streams, disablement by installation directory, reclaiming leases after host failure and releasing JSON fallback locks left by dead writers. [Lifecycle](../tests/bridge-lifecycle.test.mjs) · [Proxy routing](../tests/bridge-routing.test.mjs) · [Storage](../tests/fork-storage.test.mjs)
 
 ## Compression and recovery with a CLI subscription
 
@@ -105,7 +154,7 @@ The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all 
 
 Integration numbers refer to the ordered output of `integration.test.mjs`. For other suites, locate the named test in the linked file. A single run may establish several conditions. [integration.test.mjs](../tests/integration.test.mjs)
 
-The `npm test` run with `SPINE_UPSTREAM_REF_DIR` set passed 250 cases, with zero failures, cancellations or skips. Type checking and strict plugin validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Separate metering runs passed all 20 fixed samples and 32 comparisons for each of two DSH reference versions.
+The `npm test` run with `SPINE_UPSTREAM_REF_DIR` set passed 254 cases, with zero failures, cancellations or skips. Type checking and strict plugin validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Separate metering runs passed all 20 fixed samples and 32 comparisons for each of two DSH reference versions.
 
 All 10 initial Penro audit cases reproduced discrepancies. The fixes passed those cases and 4 new boundary cases. Run `node --test tests/penro-audit.test.mjs` to repeat them.
 

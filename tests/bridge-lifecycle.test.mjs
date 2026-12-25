@@ -247,11 +247,18 @@ test("MCP owns the listener for its entire stdio lifetime, even with old opt-out
   const { stdout } = await execute(process.execPath, [f.bundle, "cli", "bridge", "status", "--json"], {
     env: f.env, windowsHide: true,
   });
-  assert.equal(JSON.parse(stdout).bridge.instance, ready.instance);
+  const { bridge } = JSON.parse(stdout);
+  assert.equal(bridge.instance, ready.instance);
+  assert.equal(bridge.workerStartedAt, JSON.parse(fs.readFileSync(f.pid, "utf8")).startedAt);
+  assert.equal(bridge.receivedRequests, 0);
+  assert.equal(bridge.receivedGenerations, 0);
   assert.equal((await fetch(f.url + "/__shutdown", {
     method: "POST", headers: { "x-spine-instance": ready.instance },
   })).status, 404);
-  assert.equal((await f.health()).instance, ready.instance);
+  await (await fetch(f.url + "/stats")).json();
+  const afterChecks = await f.health();
+  assert.equal(afterChecks.instance, ready.instance);
+  assert.equal(afterChecks.receivedRequests, 0);
   assert.equal((await host.rpc("tools/list")).result.tools[0].name, "context");
   await host.close();
   assert.ok(!fs.existsSync(f.pid));
@@ -277,6 +284,28 @@ test("an unrelated proxy keeps its port and sees no traffic while MCP remains us
   const ready = await until(f.health, "failed to bind after release");
   assert.equal(ready.pid, client.child.pid);
   await client.close();
+});
+
+test("generation arrivals are visible before the body or upstream upload completes", async t => {
+  const f = await fixture(t);
+  const host = await f.start();
+  await until(f.health, "listener missing");
+  const req = http.request(f.url + "/v1internal:streamGenerateContent?alt=sse", { method: "POST" });
+  req.on("error", () => {});
+  t.after(() => req.destroy());
+  req.write("{");
+  await until(async () => (await f.health())?.activeRequests === 1, "request not received");
+  const { stdout } = await execute(process.execPath, [f.bundle, "cli", "doctor", "--json"], {
+    env: f.env, windowsHide: true,
+  });
+  const { bridge, checks } = JSON.parse(stdout);
+  assert.equal(bridge.receivedRequests, 1);
+  assert.equal(bridge.receivedGenerations, 1);
+  assert.equal(bridge.generationRequests, 0);
+  assert.equal(checks.find(check => check.check === "spine_bridge_generations").status, "WARN");
+  req.destroy();
+  await until(async () => (await f.health())?.activeRequests === 0, "aborted request not released");
+  await host.close();
 });
 
 test("closing one of two hosts hands off to the other, without a separate daemon", async t => {
@@ -310,6 +339,20 @@ test("an in-place update is tolerated and uninstall releases a live MCP working 
   assert.equal((await client.exited)[0], 0);
   assert.equal(fs.existsSync(f.pid), false);
   await assert.rejects(fetch(f.url + "/healthz"));
+});
+
+test("an installed plugin tracks disable after a partial manifest at startup", async t => {
+  const f = await fixture(t, { directory: "agy-live-compact" });
+  const manifest = fs.readFileSync(f.manifest);
+  fs.writeFileSync(f.manifest, "{");
+  const host = await f.start();
+  await until(f.health, "listener missing");
+  fs.writeFileSync(f.manifest, manifest);
+  const config = path.resolve(f.plugin, "..", "..", "config.json");
+  fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } }));
+  await until(() => host.child.exitCode !== null, "late manifest was never observed");
+  assert.equal((await host.exited)[0], 0);
+  assert.ok(!fs.existsSync(f.pid));
 });
 
 test("AGY's plugin switch releases an installed Bridge even if stdio stays open", async t => {
@@ -408,7 +451,30 @@ test("a worker crash recovers inside the same MCP process", async t => {
     return h && h.instance !== ready.instance && h;
   }, "worker failed to restart");
   assert.equal(restarted.pid, host.child.pid);
+  assert.notEqual(restarted.workerStartedAt, ready.workerStartedAt);
   assert.deepEqual((await host.rpc("ping")).result, {});
+  await host.close();
+});
+
+test("heartbeats cannot keep a worker alive indefinitely before it binds", { timeout: 26000 }, async t => {
+  const f = await fixture(t);
+  const marker = path.join(f.shadow, "startup-stalled");
+  const source = fs.readFileSync(f.bundle, "utf8");
+  const start = "const server = await startSpineBridge({";
+  assert.equal(source.split(start).length, 2);
+  const stall = `
+    const marker = ${JSON.stringify(marker)};
+    if (!testFs.existsSync(marker)) {
+      testFs.writeFileSync(marker, "waiting");
+      await new Promise(() => {});
+    }
+  `;
+  fs.writeFileSync(f.bundle, source.replace(start, stall + start) + '\nimport testFs from "node:fs";\n');
+  const host = await f.start();
+  await until(() => fs.existsSync(marker), "first worker did not start");
+  assert.deepEqual((await host.rpc("ping")).result, {});
+  const ready = await until(f.health, "startup deadline did not replace the worker", 18000);
+  assert.equal(ready.pid, host.child.pid);
   await host.close();
 });
 
@@ -476,6 +542,7 @@ test("actual forwarded bodies, completed replies and shorter uploads have separa
   const result = await post([first, ...history, { role: "model", parts: [{ text: "done" }] }, user("next")]);
   assert.equal(result.shorter, true);
   const h = await f.health();
+  assert.deepEqual([h.receivedRequests, h.receivedGenerations], [3, 3]);
   assert.deepEqual([h.generationRequests, h.successfulGenerations, h.shortenedGenerations], [3, 2, 1]);
   async function activeLeases() {
     const result = await execute(process.execPath, ["--no-warnings", f.bundle, "cli", "stats", "--json"], {
