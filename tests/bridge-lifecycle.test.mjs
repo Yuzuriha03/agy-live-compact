@@ -149,7 +149,7 @@ async function loginFixture(t) {
   `;
   const app = (source.slice(0, start) + mock + source.slice(end))
     .replace('process.platform !== "win32" || clientScope()', "clientScope()")
-    .replace('process.platform !== "win32" || !dir ||', "!dir ||");
+    .replaceAll('process.platform !== "win32" || !dir ||', "!dir ||");
   assert.ok(!app.includes("AGY_LOGIN_ACTION: action"));
   fs.writeFileSync(f.bundle, app);
   return { ...f, task, route };
@@ -163,14 +163,19 @@ async function openSettings(client) {
   } };
   await rpc("initialize", { capabilities });
   const tools = (await rpc("tools/list")).result.tools;
-  const open = tools.find(tool => tool.name === "bridge_settings");
+  const open = tools.find(tool => tool.name === "session_panel");
+  assert.equal(open.title, "Live Compact");
+  assert.equal(tools.filter(tool => tool._meta?.ui?.resourceUri).length, 1);
+  assert.equal((await rpc("resources/list")).result.resources.length, 1);
   assert.deepEqual(open._meta["com.google.antigravity/ui"].entrypoints.map(entry => entry.type), ["global"]);
   const toggle = tools.find(tool => tool.name === "bridge_switch");
   assert.deepEqual(toggle._meta.ui.visibility, ["app"]);
   const content = await rpc("resources/read", { uri: open._meta.ui.resourceUri });
   const html = content.result.contents[0].text;
-  assert.equal(html.match(/<button\b/g).length, 1);
-  assert.match(html, /role="switch"/);
+  assert.equal(html.match(/role="switch"/g).length, 1);
+  assert.match(html, /id="advanced"/);
+  assert.match(html, /id="session-list"/);
+  assert.match(html, /id="freeze-toggle"/);
   const viewId = html.match(/const viewId = "([^"]+)";/)[1];
   const call = (args = {}, meta) => rpc("tools/call", {
     name: toggle.name, arguments: { viewId, ...args }, _meta: meta,

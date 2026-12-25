@@ -16,11 +16,11 @@ node --no-warnings ./dist/agy-live-compact.mjs cli mode
 
 表中为全局默认值。使用 `cli mode --json` 核对各层的显式设置。本地小切和阶段替换需要模型请求经过 Bridge。
 
-全局安装在 Windows 上时，用户通过「Live Compact 设置」中的「Bridge」开关控制路由。模式选择独立生效。关闭 Bridge 时仍可通过钩子归档、通过 MCP 回读。
+全局安装在 Windows 上时，用户通过「Live Compact」中的「Bridge」开关控制路由。模式选择独立生效。关闭 Bridge 时仍可通过钩子归档、通过 MCP 回读。
 
 ## 会话策略
 
-在已选择的会话中使用 `/live-compact status`、`freeze`、`unfreeze` 或 `preset`。策略包括自动调节（`latest` 或 `vnext`）、论文基准（`paper-v1`）和实验功能（`experimental`）。在「Live Compact 会话」明确选择会话，不得按最后更新时间猜测目标。
+在已选择的会话中使用 `/live-compact status`、`freeze`、`unfreeze` 或 `preset`。策略包括自动调节（`latest` 或 `vnext`）、论文基准（`paper-v1`）和实验功能（`experimental`）。在「Live Compact」明确选择会话，不得按最后更新时间猜测目标。
 
 高级设置包括入站归档与阶段折叠、小切限制与冷却、大压缩与重试。`maxOverflowRetries` 只接受 0 或 1。模型选择和通用重试由 AGY 管理。
 

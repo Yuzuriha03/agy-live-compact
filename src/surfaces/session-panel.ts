@@ -1,133 +1,258 @@
 /** Self-contained MCP Apps view. Keep the view identifier out of HTML markup. */
-export function sessionPanel(viewId: string): string {
+export function sessionPanel(viewId: string, hasBridge: boolean): string {
   const encodedId = JSON.stringify(viewId).replace(/</g, "\\u003c");
+  const bridge = hasBridge ? `
+    <div class="bridge">
+      <button type="button" id="bridge-switch" role="switch" aria-checked="false"
+              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback" disabled>
+        <span class="bridge-track" aria-hidden="true"></span>
+        <span id="bridge-label">Bridge 请求压缩</span>
+        <span id="bridge-state" aria-hidden="true"></span>
+      </button>
+      <p id="bridge-intro" hidden>开启后，Bridge 会在本机压缩模型请求。插件会为当前 Windows 用户添加登录任务并设置模型地址，关闭或卸载后自动恢复。</p>
+      <p id="bridge-feedback" role="status" aria-live="polite">正在读取 Bridge 状态…</p>
+    </div>` : "";
   return String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live Compact 会话控制</title>
+<meta name="color-scheme" content="light dark">
+<title>Live Compact</title>
+<style id="host-fonts"></style>
 <style>
   :root {
     color-scheme: light dark;
-    font: 13px/1.45 "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --surface: light-dark(#ffffff, #1b2021);
-    --card: light-dark(#f5f8f7, #232a2b);
-    --hover: light-dark(#eaf1ef, #2d3637);
-    --ink: light-dark(#1f2a28, #edf4f2);
-    --muted: light-dark(#586865, #b3c2bf);
-    --line: light-dark(#d7e1de, #394547);
-    --accent: light-dark(#08745e, #62d6b4);
-    --accent-bg: light-dark(#e3f3ed, #173c32);
-    --warn: light-dark(#8a5200, #f3be5c);
-    --warn-bg: light-dark(#fff2d6, #3d2e13);
-    --error: light-dark(#b32f26, #ffaaa3);
+    --surface: var(--color-background-primary, light-dark(#fff, #101114));
+    --field: var(--color-background-secondary, light-dark(#f8f9fb, #15171b));
+    --track: var(--color-background-tertiary, light-dark(#eef0f4, #1e2027));
+    --ink: var(--color-text-primary, light-dark(#17191d, #e8ebf0));
+    --muted: var(--color-text-secondary, light-dark(#5e6572, #98a0ae));
+    --subtle: var(--color-text-tertiary, light-dark(#717887, #858e9e));
+    --control-line: var(--color-border-primary, light-dark(#e2e5ec, #262932));
+    --line: color-mix(in srgb, var(--control-line) 45%, transparent);
+    --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+    --selected: color-mix(in srgb, var(--ink) 8.5%, transparent);
+    --accent: #3b82f6;
+    --focus: var(--color-ring-primary, var(--color-text-info, light-dark(#2563eb, #60a5fa)));
+    --success: var(--color-text-success, light-dark(#15803d, #4ade80));
+    --warn: var(--color-text-warning, light-dark(#965b06, #fbbf24));
+    --error: var(--color-text-danger, light-dark(#dc2626, #f87171));
+    --radius: var(--border-radius-sm, 8px);
+    --small-radius: var(--border-radius-xs, 6px);
+    --small: var(--font-text-sm-size, 12.5px);
+    --caption: var(--font-text-xs-size, 12px);
+    --medium: var(--font-weight-medium, 500);
+    --semibold: var(--font-weight-semibold, 600);
+    --mono: var(--font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+    --inset: 8px;
+    --target: 26px;
+    scrollbar-color: color-mix(in srgb, var(--muted) 28%, transparent) transparent;
+    scrollbar-width: thin;
   }
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --surface: #1b2021; --card: #232a2b; --hover: #2d3637;
-      --ink: #edf4f2; --muted: #b3c2bf; --line: #394547;
-      --accent: #62d6b4; --accent-bg: #173c32; --warn: #f3be5c; --warn-bg: #3d2e13;
-      --error: #ffaaa3;
-    }
-  }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: var(--surface); color: var(--ink); }
-  main { max-width: 42rem; margin: 0 auto; padding: clamp(8px, 2.5vw, 14px); }
-  button, input, select { font: inherit; color: inherit; }
-  button { border-radius: 8px; cursor: pointer; touch-action: manipulation; }
-  button:disabled, input:disabled, select:disabled { cursor: default; opacity: .55; }
-  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
-    outline: 2px solid var(--accent); outline-offset: 2px;
+  body {
+    margin: 0; background-color: var(--surface); color: var(--ink);
+    font-family: var(--font-sans, system-ui, "Segoe UI", "Microsoft YaHei UI", sans-serif);
+    font-size: var(--font-text-md-size, 13.5px);
+    line-height: var(--font-text-md-line-height, 1.55);
+    font-weight: var(--font-weight-normal, 400);
+    overflow-wrap: anywhere;
   }
-  .capsule {
-    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px;
-    padding: 6px 11px; text-align: left; background: var(--card);
-    border: 1px solid var(--line); border-radius: 999px;
-    white-space: nowrap; font-variant-numeric: tabular-nums;
+  main { max-width: 888px; margin-inline: auto; padding: 20px 24px 40px; }
+  h1, h2, p, dl, dd { margin: 0; }
+  h1 { flex: none; font-size: var(--small); font-weight: var(--semibold); }
+  h2 { font-size: var(--font-heading-sm-size, 18px); font-weight: var(--semibold); letter-spacing: -.02em; }
+  button, input, select { font: inherit; line-height: 1.4; color: inherit; }
+  button, summary {
+    min-height: var(--target); padding: 0; border: 0; border-radius: var(--radius); background: transparent;
+    cursor: pointer; touch-action: manipulation;
   }
-  .capsule:hover { background: var(--hover); }
-  .capsule[data-frozen="true"] .capsule-text { color: var(--warn); }
-  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot[data-state="active"] { background: var(--accent); }
-  .dot[data-state="frozen"] { background: var(--warn); }
-  .dot[data-state="error"] { background: var(--error); }
-  .capsule-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .chevron { color: var(--muted); font-size: 12px; transition: transform .15s ease; }
-  [aria-expanded="false"] .chevron { transform: rotate(-90deg); }
-  .panel { margin-top: 10px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-  .row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  h1 { margin: 0; font-size: 13px; font-weight: 600; }
-  .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
-  .quiet { min-height: 30px; padding: 3px 9px; font-size: 12px; background: transparent; border: 1px solid var(--line); color: var(--muted); }
-  .quiet:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-  details { border: 1px solid var(--line); border-radius: 10px; }
-  summary { display: flex; align-items: center; gap: 8px; padding: 9px 11px; cursor: pointer; font-weight: 600; list-style: none; }
-  summary > .summary-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :disabled { cursor: default; opacity: .5; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .quiet, .reset-field {
+    padding: 4px 9px; color: var(--muted); font-size: var(--caption); font-weight: var(--medium);
+  }
+  .action-button {
+    padding: 5px 13px; font-size: var(--caption); font-weight: var(--medium);
+    color: white; background-color: var(--accent); border-radius: var(--border-radius-full, 999px);
+  }
+  .action-button:hover:enabled { filter: brightness(1.1); }
+  .quiet:hover:enabled, .reset-field:hover:enabled, summary:hover, .capsule:hover,
+  .session-item:hover, .preset-button:hover:enabled { background-color: var(--hover); color: var(--ink); }
+  .row-head, .field-top, .target-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  header {
+    display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 6px 14px;
+    background-color: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .bridge {
+    margin-bottom: 12px; padding: 12px 16px; border: 1px solid var(--control-line);
+    border-radius: var(--border-radius-md, 12px); background-color: var(--field);
+  }
+  #bridge-switch {
+    display: flex; align-items: center; gap: 10px; min-height: 36px; max-width: 100%;
+    text-align: left; font-weight: var(--semibold); font-size: var(--font-text-lg-size, 16px);
+  }
+  .bridge-track {
+    display: flex; flex: none; align-items: center; width: 40px; height: 22px; padding: 3px;
+    border: 1px solid var(--control-line); border-radius: 22px; background-color: var(--track);
+  }
+  .bridge-track::before {
+    content: ""; width: 14px; height: 14px; border-radius: 50%; background-color: var(--muted);
+  }
+  #bridge-state { flex: none; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
+  #bridge-switch:disabled #bridge-state { display: none; }
+  #bridge-switch:hover:enabled .bridge-track { border-color: var(--focus); }
+  #bridge-switch[aria-checked="true"] .bridge-track { background-color: var(--accent); border-color: var(--accent); }
+  #bridge-switch[aria-checked="true"] .bridge-track::before { transform: translateX(18px); background-color: white; }
+  #bridge-switch[aria-checked="true"] #bridge-state { color: var(--color-text-info, var(--accent)); }
+  #bridge-intro, #bridge-feedback, .hint, .feedback, .empty, .adv-status {
+    color: var(--muted); font-size: var(--small); line-height: var(--font-text-sm-line-height, 1.55);
+  }
+  #bridge-intro, #bridge-feedback:not(:empty) { margin: 4px 0 0 50px; }
+  .feedback:not(:empty), .error { margin-top: 10px; }
+  .error, #bridge-feedback[data-error="true"], .field-hint[data-invalid="true"] { color: var(--error); font-size: var(--small); }
+
+  .capsule, summary {
+    display: flex; align-items: center; gap: 8px; color: var(--muted);
+    font-size: var(--small); text-align: left; list-style: none;
+  }
+  .capsule { min-width: 0; padding: 4px var(--inset); font-variant-numeric: tabular-nums; }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background-color: var(--muted); }
+  .dot[data-state="active"] { background-color: var(--success); }
+  .dot[data-state="frozen"] { background-color: var(--warn); }
+  .dot[data-state="error"] { background-color: var(--error); }
+  .capsule-text, .session-id, .summary-note {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .capsule-text { flex: 1; }
+  .capsule[data-frozen="true"] .capsule-text, .badge[data-frozen="true"], .adv-status[data-dirty="true"] { color: var(--warn); }
+  .capsule::after, summary::after {
+    content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 0 2px;
+    border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+  }
+  .capsule[aria-expanded="true"]::after, details[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
   summary::-webkit-details-marker { display: none; }
-  summary::before { content: ""; flex: none; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-right: 2px; }
-  details[open] > summary { border-bottom: 1px solid var(--line); }
-  details[open] > summary::before { transform: rotate(45deg); margin-top: -4px; }
-  .summary-note { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
-  #advanced-body { padding: 10px 11px; }
-  .adv-group + .adv-group { margin-top: 10px; }
-  .adv-group > summary { padding: 7px 9px; background: var(--card); font-size: 12px; font-weight: 600; }
-  .adv-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 10px 2px 2px; }
-  .field { min-width: 0; }
-  .field-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
-  .field label { font-size: 12px; font-weight: 500; }
-  .reset-field { padding: 0; border: 0; background: none; color: var(--accent); font-size: 11px; text-decoration: underline; }
-  .field input[type="number"], .field input[type="text"], .field select {
-    width: 100%; min-height: 31px; padding: 4px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+  summary { padding: 9px var(--inset); margin-inline: calc(-1 * var(--inset)); font-weight: var(--medium); }
+  .summary-note { margin-left: auto; color: var(--subtle); font-size: var(--caption); font-weight: normal; }
+  #advanced, .adv-group { border-bottom: 1px solid var(--line); }
+  #advanced-body { padding: 6px 0 14px 12px; }
+  #advanced-groups { margin-top: 10px; border-top: 1px solid var(--line); }
+  .adv-group > summary { color: var(--ink); }
+  .adv-fields {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 14px 18px; padding-block: 8px 16px;
   }
-  .field select option { background: var(--card); color: var(--ink); }
-  .field [aria-invalid="true"] { border-color: var(--error) !important; }
-  .field-hint { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
-  .field-hint[data-invalid="true"] { color: var(--error); }
-  .adv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-  .adv-status { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .adv-status[data-dirty="true"] { color: var(--warn); }
-  .session-list { list-style: none; margin: 0; padding: 3px; max-height: 176px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
-  .session-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 34px; padding: 5px 8px; text-align: left; background: transparent; border: 1px solid transparent; }
-  .session-item:hover { background: var(--hover); }
-  .session-item[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); }
-  .session-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
-  .session-date { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .empty { margin: 0; padding: 12px 10px; color: var(--muted); font-size: 12px; }
-  #detail { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
-  .target-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-  .eyebrow { display: block; color: var(--muted); font-size: 11px; }
-  .target-id { display: block; margin-top: 1px; font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
-  .badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--accent-bg); color: var(--accent); }
-  .badge[data-frozen="true"] { background: var(--warn-bg); color: var(--warn); }
-  .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 10px; }
-  .action-button { min-height: 34px; padding: 5px 12px; font-weight: 600; background: var(--accent); color: var(--surface); border: 1px solid var(--accent); }
-  .secondary-button { background: transparent; color: var(--ink); border-color: var(--line); }
-  .secondary-button:hover:not(:disabled) { background: var(--hover); }
-  .preset-button { min-height: 32px; padding: 4px 10px; font-size: 12px; background: transparent; border: 1px solid var(--line); }
-  .preset-button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  .current-preset { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 11px 0 0; }
-  .stats > div { min-width: 0; padding: 6px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
-  .stats dt { color: var(--muted); font-size: 11px; }
-  .stats dd { margin: 1px 0 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .feedback { margin: 9px 0 0; min-height: 1.45em; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
-  .error { margin: 8px 0 0; color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
-  @media (min-width: 480px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 480px) { .adv-fields { grid-template-columns: minmax(0, 1fr); } .current-preset { flex-basis: 100%; margin-left: 0; } .adv-status { margin-left: 0; flex-basis: 100%; } }
-  @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
+  .field { min-width: 0; }
+  .field-top { gap: 2px 8px; margin-bottom: 5px; }
+  .field label { font-size: var(--small); font-weight: var(--medium); }
+  .reset-field { font-size: var(--caption); padding: 3px 6px; margin-right: -6px; }
+  .field input, .field select {
+    width: 100%; min-height: 32px; padding: 6px 10px; font-size: var(--small);
+    background-color: var(--field); border: 1px solid var(--control-line); border-radius: var(--radius);
+  }
+  .field input::placeholder { color: var(--muted); }
+  .field select option { background-color: var(--field); color: var(--ink); }
+  .field :is(input, select):hover { border-color: var(--subtle); }
+  .field :is(input, select)[aria-invalid="true"] { border-color: var(--error); outline-color: var(--error); }
+  .field-hint { margin-top: 4px; color: var(--muted); font-size: var(--caption); }
+  .adv-actions, .controls-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .adv-actions { margin-top: 16px; }
+  .adv-status { margin-left: auto; }
+
+  .row-head { margin: 20px -9px 10px 0; }
+  #session-count { margin-left: 6px; font-size: var(--caption); color: var(--muted); font-weight: var(--medium); }
+  .session-list {
+    list-style: none; padding: 0; margin: 0 calc(-1 * var(--inset)); max-height: min(200px, 35dvh);
+    overflow-y: auto; scrollbar-width: thin; overscroll-behavior-y: contain;
+  }
+  .session-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; padding: 7px var(--inset); text-align: left; color: var(--muted);
+  }
+  .session-item:focus-visible { outline-offset: -2px; }
+  .session-item[aria-pressed="true"] { background-color: var(--selected); color: var(--ink); }
+  .session-id, .target-id { font: var(--small)/1.5 var(--mono); }
+  .session-date { flex: none; color: var(--subtle); font-size: var(--caption); font-variant-numeric: tabular-nums; }
+  .empty { padding-block: 14px; }
+  #detail { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .target-info { flex: 1 1 250px; min-width: 0; }
+  .target-id { display: block; margin-top: 4px; }
+  .eyebrow, .current-preset, .stats dt { color: var(--muted); font-size: var(--caption); }
+  .badge { margin-left: 10px; font-size: var(--caption); color: var(--success); }
+  .preset-row { gap: 10px; margin-block: 18px; }
+  .presets {
+    display: flex; flex-wrap: wrap; gap: 2px; padding: 2px;
+    background-color: var(--field); border: 1px solid var(--line); border-radius: var(--small-radius);
+  }
+  .preset-button {
+    flex: auto; padding: 4px 9px; border-radius: 5px;
+    color: var(--muted); font-size: var(--caption); font-weight: var(--medium);
+  }
+  .presets .preset-button[aria-pressed="true"] {
+    background-color: var(--selected); color: var(--ink); font-weight: var(--semibold);
+  }
+  .current-preset:empty { display: none; }
+  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; margin-top: 10px; }
+  .stats > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: 4px 12px; padding-block: 10px; border-bottom: 1px solid var(--line);
+  }
+  .stats dd { font-size: var(--small); font-weight: var(--medium); font-variant-numeric: tabular-nums; }
+  .totals { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .totals > div {
+    flex-direction: column; align-items: stretch; padding: 12px 14px;
+    background-color: var(--field); border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  .totals dd { font-size: var(--font-heading-sm-size, 20px); line-height: 1.2; font-weight: var(--semibold); }
+  @media (max-width: 640px) {
+    main { padding: 16px 14px 32px; }
+    .bridge { padding: 10px 12px; }
+    #bridge-intro, #bridge-feedback:not(:empty) { margin-left: 0; }
+    .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 540px) {
+    .adv-status { flex-basis: 100%; }
+    .presets { flex: 1 1 100%; }
+    .preset-button { padding-inline: 6px; }
+    .target-info { flex-basis: 100%; }
+    .stats:not(.totals) { grid-template-columns: minmax(0, 1fr); }
+    .capsule { flex: 1; }
+    .capsule-text { white-space: normal; }
+  }
+  @media (max-width: 360px) {
+    .session-item { flex-direction: column; align-items: stretch; gap: 2px; }
+    .preset-button { padding-inline: 4px; }
+    .totals > div { padding: 10px; }
+    .totals dd { font-size: var(--font-text-lg-size, 16px); }
+  }
+  @media (pointer: coarse) {
+    :root { --target: 40px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    button, summary, .bridge-track { transition: background-color .14s ease, color .14s ease; }
+    .bridge-track::before, summary::after, .capsule::after { transition: transform .14s ease; }
+  }
+  @media (forced-colors: active) {
+    .bridge-track, .bridge-track::before, .action-button { outline: 1px solid ButtonText; }
+    [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
 </style>
 </head>
 <body>
-<main>
+<header>
+  <h1>Live Compact</h1>
   <button id="capsule" class="capsule" type="button" aria-expanded="true" aria-controls="panel">
     <span id="status-dot" class="dot" aria-hidden="true"></span>
-    <span id="capsule-text" class="capsule-text">Live Compact · 正在连接…</span>
-    <span class="chevron" aria-hidden="true">▾</span>
+    <span id="capsule-text" class="capsule-text">正在连接 AGY…</span>
   </button>
+</header>
+<main>${bridge}
   <section id="panel" class="panel" aria-label="Live Compact 会话控制面板">
     <details id="advanced" aria-label="高级设置">
       <summary><span>高级设置</span><span id="advanced-badge" class="summary-note">所有会话</span></summary>
@@ -143,40 +268,45 @@ export function sessionPanel(viewId: string): string {
         <p id="advanced-error" class="error" role="alert" hidden></p>
       </div>
     </details>
-    <div class="row-head" style="margin-top:12px">
-      <h1>最近会话</h1>
+    <div class="row-head">
+      <h2>最近会话<span id="session-count"></span></h2>
       <button id="refresh-sessions" class="quiet" type="button">刷新列表</button>
     </div>
-    <p class="hint">选择会话，查看用量或调整该会话的压缩策略。</p>
     <ul id="session-list" class="session-list" aria-label="最近会话列表"></ul>
     <p id="sessions-empty" class="empty">正在读取最近会话…</p>
     <section id="detail" aria-label="目标会话状态" hidden>
       <div class="target-bar">
-        <div><span class="eyebrow">当前目标会话 ID</span><code id="target-id" class="target-id"></code></div>
-        <span id="state-badge" class="badge">读取中</span>
+        <div class="target-info">
+          <span class="eyebrow">当前会话 ID</span><span id="state-badge" class="badge">读取中</span>
+          <code id="target-id" class="target-id"></code>
+        </div>
+        <div class="controls-row">
+          <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
+          <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
+        </div>
       </div>
-      <div class="controls-row">
-        <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
-        <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
-      </div>
-      <div class="controls-row" role="group" aria-label="压缩策略">
-        <span class="hint" style="margin:0">压缩策略</span>
-        <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
-        <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
-        <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+      <div class="controls-row preset-row">
+        <span class="hint" id="preset-label">压缩策略</span>
+        <div class="presets" role="group" aria-labelledby="preset-label">
+          <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
+          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
+          <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+        </div>
         <span id="current-preset" class="current-preset"></span>
       </div>
-      <dl class="stats">
+      <dl class="stats totals">
         <div><dt>当前用量</dt><dd id="stat-active">—</dd></div>
         <div><dt>峰值</dt><dd id="stat-peak">—</dd></div>
         <div><dt>预计节省（token）</dt><dd id="stat-saved">—</dd></div>
         <div><dt>缓存命中率</dt><dd id="stat-cache">—</dd></div>
+      </dl>
+      <dl class="stats">
+        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
         <div><dt>入站归档</dt><dd id="stat-offloads">—</dd></div>
         <div><dt>本地小切</dt><dd id="stat-cuts">—</dd></div>
         <div><dt>阶段折叠</dt><dd id="stat-folds">—</dd></div>
         <div><dt>原生压缩</dt><dd id="stat-native">—</dd></div>
         <div><dt title="τ / offload_q">复用间隔（步） / 预计回读概率</dt><dd id="stat-policy">—</dd></div>
-        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
       </dl>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
@@ -217,6 +347,8 @@ const ADVANCED_GROUPS = [
 ];
 const SPECS = Object.fromEntries(ADVANCED_GROUPS.flatMap(group => group.keys.map(spec => [spec[0], spec])));
 const $ = id => document.getElementById(id);
+const bridgeToggle = $("bridge-switch");
+const bridgeFeedback = $("bridge-feedback");
 const capsule = $("capsule"), capsuleText = $("capsule-text"), statusDot = $("status-dot");
 const sessionList = $("session-list"), sessionsEmpty = $("sessions-empty"), refreshSessionsButton = $("refresh-sessions");
 const detail = $("detail"), targetIdEl = $("target-id"), stateBadge = $("state-badge");
@@ -245,8 +377,64 @@ function request(method, params) {
   });
 }
 function callTool(args) { return request("tools/call", { name: "session_control", arguments: args }); }
+
+// A focus refresh can race with a click. Only the last request can update the
+// switch, and the host checks that the submitted revision still owns it.
+let bridgeState, bridgeGeneration = 0, bridgeSaving = false;
+async function syncBridge(change = false) {
+  if (!bridgeToggle || !connected || bridgeSaving || document.hidden) return;
+  if (change && !bridgeState) return;
+  const generation = ++bridgeGeneration;
+  const args = { viewId };
+  if (change) {
+    args.enabled = !bridgeState.enabled;
+    args.revision = bridgeState.revision;
+    bridgeSaving = true;
+    bridgeToggle.disabled = true;
+    bridgeFeedback.textContent = "正在保存…";
+  }
+  let retry = false;
+  try {
+    const result = await request("tools/call", { name: "bridge_switch", arguments: args });
+    if (generation !== bridgeGeneration) return;
+    const next = result?.structuredContent;
+    if (typeof next?.enabled !== "boolean" || typeof next.revision !== "string") throw Error("Invalid switch state");
+    bridgeState = next;
+    const label = next.enabled ? "已开启" : "已关闭";
+    bridgeToggle.setAttribute("aria-checked", String(next.enabled));
+    $("bridge-state").textContent = label;
+    $("bridge-intro").hidden = next.enabled;
+    bridgeFeedback.dataset.error = String(!!result.isError);
+    const message = next.message || "";
+    bridgeFeedback.textContent = message.startsWith(label + "。") ? message.slice(label.length + 1) : message;
+  } catch {
+    if (generation !== bridgeGeneration) return;
+    retry = change;
+    bridgeState = undefined;
+    bridgeFeedback.dataset.error = "true";
+    bridgeFeedback.textContent = retry ? "正在重新确认 Bridge 状态…" : "暂时无法读取 Bridge 状态。";
+  } finally {
+    if (generation === bridgeGeneration) {
+      bridgeSaving = false;
+      bridgeToggle.disabled = !bridgeState;
+      if (retry) void syncBridge();
+    }
+  }
+}
+bridgeToggle?.addEventListener("click", event => {
+  if (event.isTrusted) void syncBridge(true);
+});
 function theme(context) {
-  if (context?.theme === "light" || context?.theme === "dark") document.documentElement.dataset.theme = context.theme;
+  const root = document.documentElement;
+  if (context?.theme === "light" || context?.theme === "dark") root.dataset.theme = context.theme;
+  // Host context notifications can update just a subset of the theme.
+  for (const [key, value] of Object.entries(context?.styles?.variables ?? {})) {
+    if (typeof value === "string" && /^--(color|font|border-radius)-[a-z0-9-]+$/.test(key)) {
+      root.style.setProperty(key, value);
+    }
+  }
+  const fonts = context?.styles?.css?.fonts;
+  if (typeof fonts === "string" && $("host-fonts").textContent !== fonts) $("host-fonts").textContent = fonts;
 }
 function finiteNumber(value) { return typeof value === "number" && Number.isFinite(value); }
 function nonNegative(value) { return finiteNumber(value) && value >= 0; }
@@ -545,6 +733,7 @@ function renderSessionSelection() {
 }
 function renderSessionList() {
   refreshSessionsButton.disabled = !connected || listLoading;
+  $("session-count").textContent = sessions.length ? String(sessions.length) : "";
   sessionsEmpty.hidden = sessions.length > 0;
   sessionsEmpty.textContent = listLoading ? "正在读取最近会话…" : connected ? "暂无最近会话。" : "等待连接 AGY…";
   const signature = sessions.map(item => item.sessionId + "\n" + item.updatedAt).join("\n");
@@ -578,7 +767,10 @@ function renderStatus() {
   capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
   if (!selectedId) {
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
-    capsuleText.textContent = connected ? "Live Compact · 请选择目标会话" + (sessions.length ? "（" + sessions.length + " 个最近会话）" : "") : "Live Compact · 正在连接…";
+    capsuleText.textContent = connected ? "会话控制" : "正在连接 AGY…";
+    if (connected && sessions.length) capsuleText.textContent = panelOpen
+      ? "选择会话以查看用量或调整压缩策略"
+      : "最近会话（" + sessions.length + "）";
     capsule.setAttribute("aria-label", capsuleText.textContent + "，" + (panelOpen ? "收起面板" : "展开面板"));
     return;
   }
@@ -594,7 +786,7 @@ function renderStatus() {
     button.disabled = !connected || !usable || busy;
     button.setAttribute("aria-pressed", String(usable && statusData.preset === button.dataset.preset));
   }
-  currentPresetEl.textContent = usable ? "当前：" + policyName(statusData.preset) : "";
+  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? "当前：" + policyName(statusData.preset) : "";
   statEls.active.textContent = usable ? formatInteger(statusData.activeTokens) : "—";
   statEls.peak.textContent = usable ? formatInteger(statusData.peakTokens) : "—";
   statEls.saved.textContent = usable ? formatInteger(statusData.savedTokens) : "—";
@@ -716,6 +908,7 @@ window.addEventListener("message", event => {
   if (data.method === "ping" && data.id != null) send({ id: data.id, result: {} });
   else if (data.method === "ui/notifications/host-context-changed") theme(data.params);
   else if (data.method === "ui/notifications/tool-result" && connected) {
+    void syncBridge();
     const next = parsePrefs(data.params);
     if (next && prefLoaded && !prefSaving && next.revision !== prefRevision && Object.keys(draft).length === 0) {
       clearTimeout(prefTimer);
@@ -765,11 +958,13 @@ for (const button of presetButtons) {
   });
 }
 window.addEventListener("focus", () => {
+  void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
   if (advancedEl.open && !prefSaving && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
+  void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
   void loadSessions(true);
@@ -793,7 +988,9 @@ async function initialize() {
   if (!result.hostCapabilities?.serverTools) {
     report(""); showError("当前视图无法调用 Live Compact 会话控制工具。"); renderAll(); return;
   }
-  connected = true; report("请选择要控制的会话。"); renderAll();
+  connected = true;
+  renderAll();
+  void syncBridge();
   void loadSessions(false);
   void loadPreferences();
 }

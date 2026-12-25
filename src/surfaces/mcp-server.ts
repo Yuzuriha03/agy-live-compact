@@ -629,8 +629,7 @@ export async function handleRpcMessage(
       const abort = new AbortController();
       inFlight.set(msg.id, abort);
       try {
-        if (toolName === "bridge_settings" || toolName === "bridge_switch" ||
-            toolName === "session_panel" || toolName === "session_control") {
+        if (toolName === "bridge_switch" || toolName === "session_panel" || toolName === "session_control") {
           if (!app) {
             send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unknown tool" } });
             return;

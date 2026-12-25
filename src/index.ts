@@ -19,7 +19,7 @@ import { executeUpstreamContextTool, runMcpServer } from "./surfaces/mcp-server.
 import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-bridge.js";
 import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
 import { runBridgeWorker } from "./bridge/host.js";
-import { runLoginBridge } from "./bridge/startup.js";
+import { runLoginBridge, superviseLoginBridge } from "./bridge/startup.js";
 import { applySessionControl, effectiveSessionSettings, sessionStatus } from "./host/session-controls.js";
 
 export {
@@ -71,6 +71,11 @@ export async function main(): Promise<void> {
         `  agy-live-compact mcp`,
       ].join("\n")
     );
+    return;
+  }
+
+  if (cmd === "bridge-supervise") {
+    await superviseLoginBridge(args[1], args[2]);
     return;
   }
 

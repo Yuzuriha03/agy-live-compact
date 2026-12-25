@@ -36,11 +36,11 @@ If sends increase without successes, check for pending, interrupted or failed re
 
 ## Inspect the session
 
-For an explicit ID use `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`. If unknown, have the user select the conversation in **Live Compact sessions**. Never infer it from recency. `frozen: true` pauses ingress, cuts and folds. Recall and native compaction remain available. Confirm `unfreeze` only after a successful response. The preset affects fold savings and search limits. `maxOverflowRetries` controls one explicit overflow retry (0 or 1). AGY selects models and manages other retries.
+For an explicit ID use `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`. If unknown, have the user select the conversation in **Live Compact**. Never infer it from recency. `frozen: true` pauses ingress, cuts and folds. Recall and native compaction remain available. Confirm `unfreeze` only after a successful response. The preset affects fold savings and search limits. `maxOverflowRetries` controls one explicit overflow retry (0 or 1). AGY selects models and manages other retries.
 
 ## When the instance shows no traffic
 
-For Windows request compression, use the single **Bridge** switch in **Live Compact settings**. The default is off. Enabling registers a standard-privilege user logon task and sets `CLOUD_CODE_URL` after the listener is ready. Existing user or machine endpoints take precedence. Fully exit AGY, including its background instance, before reopening.
+For Windows request compression, use the single **Bridge** switch in **Live Compact**. The default is off. Enabling registers a standard-privilege user logon task and sets `CLOUD_CODE_URL` after the listener is ready. Existing user or machine endpoints take precedence. Fully exit AGY, including its background instance, before reopening.
 
 Disabling, removing or switching off clears the task and matching endpoint. A registered service may still send pass-through traffic. Re-enabling the same installation restores a previously enabled switch. A manual switch-off or a fresh installation starts off.
 

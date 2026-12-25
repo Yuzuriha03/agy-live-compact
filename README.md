@@ -26,7 +26,7 @@ To install a specific version, check out its tag and run `agy plugin install .` 
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
 
-**Bridge is off by default.** For a global installation on Windows, open **Live Compact settings** in the AGY App sidebar, turn on **Bridge**, then fully quit AGY and reopen it. Exit the background instance as well.
+**Bridge is off by default.** For a global installation on Windows, open **Live Compact** in the AGY App sidebar, turn on **Bridge**, then fully quit AGY and reopen it. Exit the background instance as well.
 
 Enabling Bridge registers a sign-in task for the current Windows user. Once the listener is ready, the plugin sets the user's `CLOUD_CODE_URL` to a loopback address. Other processes that read this variable also inherit it. An existing user or machine endpoint takes precedence.
 
@@ -54,7 +54,7 @@ Use `/live-compact-mode` to inspect or change the mode. Explicit layer settings 
 
 ## Session controls
 
-In **Live Compact sessions**, select a conversation to see current usage, peak usage, the context window, estimated savings and KV cache hit rate. The selected policy applies to that conversation.
+In **Live Compact**, select a conversation to see current usage, peak usage, the context window, estimated savings and KV cache hit rate. The selected policy applies to that conversation.
 
 | Command | Effect on this conversation |
 | --- | --- |

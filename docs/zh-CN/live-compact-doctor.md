@@ -33,11 +33,11 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 ## 检查目标会话
 
-有明确编号时运行 `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`。编号未知时，请用户在「Live Compact 会话」中选择会话，不得按更新时间推断。`frozen: true` 表示暂停入站归档、本地小切和阶段折叠。回读和原生压缩仍可用。收到成功响应后才能确认 `unfreeze` 已生效。预设影响折叠收益和检索上限。`maxOverflowRetries` 控制明确超窗后的重试，取 0 或 1。模型选择和其他重试由 AGY 管理。
+有明确编号时运行 `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`。编号未知时，请用户在「Live Compact」中选择会话，不得按更新时间推断。`frozen: true` 表示暂停入站归档、本地小切和阶段折叠。回读和原生压缩仍可用。收到成功响应后才能确认 `unfreeze` 已生效。预设影响折叠收益和检索上限。`maxOverflowRetries` 控制明确超窗后的重试，取 0 或 1。模型选择和其他重试由 AGY 管理。
 
 ## 实例没有流量时
 
-Windows 用户在「Live Compact 设置」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
+Windows 用户在「Live Compact」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
 
 停用、移除或关闭开关会清理登录任务和匹配的端点。已登记的服务仍可能发送透传流量。重新启用同一份安装会恢复原先开启的开关。先前手动关闭或重新安装时默认关闭。
 

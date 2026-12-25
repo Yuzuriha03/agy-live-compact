@@ -6892,7 +6892,7 @@ async function sameEvent(source, event) {
   return isDeepStrictEqual(original, event);
 }
 async function originalOwner(engine, child, event, signal) {
-  const sessions2 = engine.hostService("sessions");
+  const sessions = engine.hostService("sessions");
   const visited = /* @__PURE__ */ new Set([child.id]);
   let current = child;
   while (event.seq < current.inheritedEventCount) {
@@ -6901,7 +6901,7 @@ async function originalOwner(engine, child, event, signal) {
     const parent = current.header.parentSession;
     if (parent === void 0) {
       let owner;
-      for (const candidate of sessions2?.list?.() ?? []) {
+      for (const candidate of sessions?.list?.() ?? []) {
         signal?.throwIfAborted();
         if (visited.has(candidate.id) || candidate.header?.cwd !== child.header.cwd || !Number.isSafeInteger(candidate.inheritedEventCount) || candidate.inheritedEventCount > event.seq) continue;
         if (await sameEvent(candidate, event)) {
@@ -6915,7 +6915,7 @@ async function originalOwner(engine, child, event, signal) {
     }
     if (!validId2(parent) || parent === "." || visited.has(parent)) unavailable();
     visited.add(parent);
-    current = sessions2?.get?.(parent) ?? await engine.hostService("sessionData")?.open?.(parent, { mode: "read", signal });
+    current = sessions?.get?.(parent) ?? await engine.hostService("sessionData")?.open?.(parent, { mode: "read", signal });
     if (!current) unavailable(true);
     if (current.header?.id !== parent || !Number.isSafeInteger(current.inheritedEventCount) || !await sameEvent(current, event)) unavailable();
   }
@@ -7945,8 +7945,8 @@ var PenroSessionController = class {
       ].filter(Boolean).join("\n");
       const entries = shown2.map(({ first, last: last2, tokens }) => {
         const ids = first === last2 ? first.id : first.id + ".." + last2.id;
-        const title2 = rangeTitle(first);
-        return ids + " (" + tokens + " tokens, " + first.kind + (title2 ? ": " + title2 : "") + ")";
+        const title = rangeTitle(first);
+        return ids + " (" + tokens + " tokens, " + first.kind + (title ? ": " + title : "") + ")";
       });
       return "<live_compact_notice>Completed ranges: " + entries.join(", ") + ".\n" + guidance + "</live_compact_notice>";
     };
@@ -8107,8 +8107,8 @@ function directory(session, groups, target, estimate) {
       const source = m.source;
       if (source.foldId) {
         const old = loadArchive(session, "fold:" + source.foldId);
-        const title2 = rangeTitle({ messages: [m] }).replaceAll("\u2192", " ").toWellFormed();
-        inherited.add(`- Earlier stage: ${title2} \u2192 fold:${source.foldId}:catalog`);
+        const title = rangeTitle({ messages: [m] }).replaceAll("\u2192", " ").toWellFormed();
+        inherited.add(`- Earlier stage: ${title} \u2192 fold:${source.foldId}:catalog`);
         if (Array.isArray(old.record.messages) && !old.record.messages.some((message) => message.source?.kind === "spine-fold")) {
           const example = old.record.catalog.split("\n").find((line) => line.startsWith("- [shadow:") || line.includes(" tok] \u2192 fold:"));
           if (example) inherited.add(example);
@@ -15808,7 +15808,7 @@ var FileSpineStore = class {
       rewriteTokens += c.rewriteTokens;
     }
     const now = Date.now();
-    const sessions2 = Object.values(state.sessions).filter((s) => s.conversationId !== "__doctor__");
+    const sessions = Object.values(state.sessions).filter((s) => s.conversationId !== "__doctor__");
     const summary = {
       version: ENGINE_VERSION,
       backend: this.backend,
@@ -15837,8 +15837,8 @@ var FileSpineStore = class {
       },
       ingressSavedTokensEst,
       totalSavedTokensEst: savedTokens + ingressSavedTokensEst,
-      activeSessions: sessions2.length,
-      bridgeActiveSessions: sessions2.filter((s) => s.gatewayActiveUntil > now).length
+      activeSessions: sessions.length,
+      bridgeActiveSessions: sessions.filter((s) => s.gatewayActiveUntil > now).length
     };
     writeSpineStatsSnapshot(this.shadowDir, summary);
     return summary;
@@ -18052,6 +18052,7 @@ import { randomUUID as randomUUID12 } from "node:crypto";
 
 // src/bridge/startup.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
+import { spawn } from "node:child_process";
 import fs15 from "node:fs";
 import os5 from "node:os";
 import path14 from "node:path";
@@ -19628,9 +19629,20 @@ for ($attempt = 0; $attempt -lt 4; $attempt++) {
   $task = Find-LoginTask
   if (!(Is-Owned $task)) { exit 0 }
   if (!$task.Enabled) { break }
-  & $spec.node --no-warnings $spec.bundle bridge-login $spec.id $spec.dir
-  if ($LASTEXITCODE -eq 0) { exit 0 }
-  Start-Sleep -Seconds 1
+  # Release the interactive task host immediately. The supervisor and its
+  # worker must not share a console with PowerShell or Windows Terminal.
+  $start = [Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = $spec.node
+  $start.WorkingDirectory = $spec.dir
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $quote = [char]34
+  $start.Arguments = '--no-warnings ' + $quote + $spec.bundle + $quote + ' bridge-supervise ' + $spec.id + ' ' + $quote + $spec.dir + $quote
+  try {
+    $supervisor = [Diagnostics.Process]::Start($start)
+    $supervisor.Dispose()
+    exit 0
+  } catch { Start-Sleep -Seconds 1 }
 }
 if (Is-Owned (Find-LoginTask)) {
   # A stopped task may leave a PID record even though no process owns the
@@ -19743,6 +19755,21 @@ if ($operation -eq 'remove') {
 
 $state = Inspect-Login
 if ($operation -eq 'inspect') { return $state }
+if ($operation -eq 'upgrade') {
+  if ($state -ne 'published') { return $state }
+  $task = Find-LoginTask
+  if (!(Is-Owned $task)) { return 'conflict' }
+  $def = $task.Definition
+  $step = $def.Actions.Item(1)
+  if ($step.Arguments.Replace([string][char]13, '') -cne $expectedArgs.Replace([string][char]13, '')) {
+    $step.Arguments = $expectedArgs
+    # TASK_UPDATE changes only this already-owned registration.
+    $null = $folder.RegisterTaskDefinition($name, $def, 4, $sid, $null, 3)
+  }
+  $installedDigest = $null
+  if (!(Is-Owned (Find-LoginTask))) { throw 'Bridge task update did not persist' }
+  return Inspect-Login
+}
 if ($operation -eq 'install' -or $operation -eq 'resume') {
   if ($state -ne 'absent') { return 'conflict' }
   return Register-Login
@@ -19858,6 +19885,13 @@ async function listening(state) {
   const health = await probeBridgeHealth(state.port, 1500, state.dir);
   return health.alive && health.owner === "startup" && health.instance === state.id;
 }
+async function inspectRegistration(state) {
+  const digest = loginTaskDigest(state);
+  if (state.taskDigest === digest) return windowsLogin("inspect", state);
+  const result = await windowsLogin("upgrade", state);
+  if (result === "published") await writeStartupState(state.dir, { ...state, taskDigest: digest });
+  return result;
+}
 async function waitForListener(state, timeout) {
   const deadline = Date.now() + timeout;
   do {
@@ -19944,7 +19978,7 @@ async function bridgePreference(settings, change) {
       const off = await restore(state);
       return view(off, process.env.CLOUD_CODE_URL === url(state) ? "\u5DF2\u5173\u95ED\u3002\u73B0\u6709\u4F1A\u8BDD\u53EF\u7EE7\u7EED\u4F7F\u7528\uFF0C\u9000\u51FA AGY \u540E\u91CA\u653E\u8FDE\u63A5\u3002" : "\u5DF2\u5173\u95ED\u3002");
     }
-    if (await windowsLogin("inspect", state) !== "published") {
+    if (await inspectRegistration(state) !== "published") {
       return view(await restore(state), "Windows \u4E2D\u7684\u914D\u7F6E\u5DF2\u66F4\u6539\uFF0CBridge \u5DF2\u5173\u95ED\u3002");
     }
     if (!await listening(state)) {
@@ -19991,7 +20025,7 @@ function startupCompanion(settings) {
       if (current.phase === "pausing") current = await restore(current, true);
       if (current.phase === "paused") {
         await enable(dir, current);
-      } else if (current.phase === "on" && await windowsLogin("inspect", current) === "published") {
+      } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
         if (!await listening(current)) await windowsLogin("run", current);
       } else if (current.phase !== "off") {
         await restore(current);
@@ -20026,6 +20060,26 @@ async function finishRegistration(state, pause = false) {
       if (Date.now() >= deadline) throw error;
       await delay4(1e3);
     }
+  }
+}
+async function superviseLoginBridge(id, dir) {
+  if (process.platform !== "win32" || !dir || !path14.isAbsolute(dir) || !id) return;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const state = ownState(dir);
+    if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
+    if (attempt && await listening(state)) return;
+    const success = await new Promise((resolve4) => {
+      const child = spawn(process.execPath, ["--no-warnings", state.bundle, "bridge-login", id, dir], {
+        cwd: dir,
+        windowsHide: true,
+        stdio: "ignore"
+      });
+      child.once("error", () => resolve4(false));
+      child.once("exit", (code) => resolve4(code === 0));
+    });
+    if (success) return;
+    if (attempt === 3) await finishRegistration(state);
+    else await delay4(1e3);
   }
 }
 async function runLoginBridge(id, dir) {
@@ -20107,367 +20161,261 @@ async function runLoginBridge(id, dir) {
   }
 }
 
-// src/surfaces/bridge-panel.ts
-function bridgePanel(viewId) {
-  const encodedId = JSON.stringify(viewId).replace(/</g, "\\u003c");
-  return String.raw`<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live Compact</title>
-<style>
-  :root {
-    color-scheme: light dark;
-    font: 15px/1.6 "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --surface: #fff;
-    --ink: #202827;
-    --muted: #536360;
-    --line: #dce4e2;
-    --accent: #08745e;
-    --track: #788583;
-    --error: #b32f26;
-  }
-  :root[data-theme="light"] { color-scheme: light; }
-  :root[data-theme="dark"] { color-scheme: dark; }
-  @supports (color: light-dark(white, black)) {
-    :root {
-      --surface: light-dark(#fff, #1c2122);
-      --ink: light-dark(#202827, #eff5f4);
-      --muted: light-dark(#536360, #b1bfbd);
-      --line: light-dark(#dce4e2, #394344);
-      --accent: light-dark(#08745e, #58d1ac);
-      --track: light-dark(#788583, #697676);
-      --error: light-dark(#b32f26, #ffaaa3);
-    }
-  }
-  body { margin: 0; background: var(--surface); color: var(--ink); }
-  main { max-width: 34rem; margin: 0 auto; padding: clamp(16px, 6vw, 44px); }
-  h1 { margin: 0 0 1rem; font-size: 1.42rem; font-weight: 600; }
-  .setting {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; border-top: 1px solid var(--line); padding: 16px 0 6px;
-  }
-  #label { font-size: 1.08rem; font-weight: 600; }
-  button {
-    display: grid; place-items: center; padding: 0; flex: none; width: 50px;
-    height: 44px; border: none; background: transparent; cursor: pointer;
-    border-radius: 10px; touch-action: manipulation;
-  }
-  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button[aria-disabled="true"] { opacity: .58; cursor: default; }
-  .track { width: 46px; height: 26px; background: var(--track); border-radius: 20px; }
-  .track::before {
-    content: ""; display: block; width: 20px; height: 20px; margin: 3px;
-    border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003;
-  }
-  button[aria-checked="true"] .track { background: var(--accent); }
-  button[aria-checked="true"] .track::before { transform: translateX(20px); background: var(--surface); }
-  @media (prefers-reduced-motion: no-preference) {
-    .track::before { transition: transform .15s ease; }
-  }
-  @media (forced-colors: active) {
-    .track { outline: 1px solid ButtonText; }
-    .track::before { outline: 2px solid ButtonText; }
-  }
-  p { margin: 0; font-size: .93rem; color: var(--muted); overflow-wrap: anywhere; }
-  #feedback { margin-top: 12px; color: var(--accent); }
-  #feedback[data-error="true"] { color: var(--error); }
-</style>
-</head>
-<body>
-<main>
-  <h1>Live Compact</h1>
-  <div class="setting">
-    <span id="label">Bridge</span>
-    <button type="button" role="switch" aria-labelledby="label" aria-describedby="intro"
-            aria-checked="false" aria-disabled="true"><span class="track"></span></button>
-  </div>
-  <p id="intro">开启后，Bridge 会在登录 Windows 时自动启动，在本机压缩 AGY 的模型请求。仅为当前用户添加登录任务和模型地址，关闭或卸载时自动恢复。</p>
-  <p id="feedback" role="status" aria-live="polite">正在读取状态…</p>
-</main>
-<script>
-"use strict";
-const viewId = ${encodedId};
-const toggle = document.querySelector("button");
-const intro = document.getElementById("intro");
-const feedback = document.getElementById("feedback");
-const requests = new Map();
-let origin = "*";
-let sequence = 0;
-let connected = false;
-let reading = false;
-let saving = false;
-let generation = 0;
-let refreshPending = false;
-let state;
-
-function report(text, error = false) {
-  feedback.dataset.error = String(error);
-  feedback.textContent = text;
-}
-
-function send(message) {
-  window.parent.postMessage({ jsonrpc: "2.0", ...message }, origin);
-}
-
-function request(method, params) {
-  const id = ++sequence;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      requests.delete(id);
-      reject(new Error("timeout"));
-    }, 35000);
-    requests.set(id, { resolve, reject, timer });
-    send({ id, method, params });
-  });
-}
-
-function theme(context) {
-  if (context?.theme === "light" || context?.theme === "dark") {
-    document.documentElement.dataset.theme = context.theme;
-  }
-}
-
-function render(result, changed = false) {
-  const next = result?.structuredContent;
-  if (typeof next?.enabled !== "boolean" || typeof next.revision !== "string") return false;
-  state = next;
-  toggle.setAttribute("aria-checked", String(state.enabled));
-  toggle.setAttribute("aria-disabled", String(saving));
-  intro.hidden = state.enabled;
-  const message = typeof state.message === "string" ? state.message.trim() : "";
-  const success = changed ? (state.enabled ? "已开启 Bridge" : "已关闭 Bridge") : "";
-  report(message || (result.isError ? "更改未生效，请确认当前状态。" : success), !!result.isError);
-  return true;
-}
-
-window.addEventListener("message", event => {
-  if (event.source !== window.parent || window.parent === window) return;
-  if (origin !== "*" && event.origin !== origin) return;
-  const data = event.data;
-  if (!data || data.jsonrpc !== "2.0") return;
-  if (!data.method) {
-    const pending = requests.get(data.id);
-    if (!pending) return;
-    requests.delete(data.id);
-    clearTimeout(pending.timer);
-    if (event.origin && event.origin !== "null") origin = event.origin;
-    if (data.error) pending.reject(new Error("rpc"));
-    else pending.resolve(data.result);
-    return;
-  }
-  if (data.method === "ping" && data.id != null) {
-    send({ id: data.id, result: {} });
-  } else if (data.method === "ui/notifications/host-context-changed") {
-    theme(data.params);
-  } else if (data.method === "ui/notifications/tool-result" && connected) {
-    // A late opening result must not overwrite a more recent switch reply.
-    if (!state) render(data.params);
-    else if (!saving && data.params?.structuredContent?.revision !== state.revision) refresh();
-  }
-});
-
-async function syncState(change) {
-  // Focusing the frame can start a read immediately before the user's click.
-  // Let the click supersede that read; the server still checks the revision.
-  const current = ++generation;
-  saving = !!change;
-  reading = !saving;
-  toggle.setAttribute("aria-disabled", String(saving || !state));
-  if (change) report("正在保存…");
-  try {
-    const result = await request("tools/call", {
-      name: "bridge_switch",
-      arguments: change ? { viewId, ...change } : { viewId }
-    });
-    if (current !== generation) return;
-    if (!render(result, !!change)) throw new Error("invalid state");
-  } catch {
-    if (current !== generation) return;
-    if (change) {
-      state = undefined;
-      report("尚未确认更改，正在重新读取状态…", true);
-      refreshPending = true;
-    } else {
-      report("暂时无法读取状态，请重新打开面板。", true);
-    }
-  } finally {
-    if (current === generation) {
-      saving = reading = false;
-      toggle.setAttribute("aria-disabled", String(!state));
-      if (refreshPending) {
-        refreshPending = false;
-        refresh();
-      }
-    }
-  }
-}
-
-function refresh() {
-  if (!connected || document.hidden) return;
-  if (saving) refreshPending = true;
-  else if (!reading) void syncState();
-}
-
-toggle.addEventListener("click", event => {
-  if (!event.isTrusted || !connected || saving || !state || document.hidden) return;
-  void syncState({ enabled: !state.enabled, revision: state.revision });
-});
-window.addEventListener("focus", refresh);
-document.addEventListener("visibilitychange", refresh);
-
-async function initialize() {
-  const result = await request("ui/initialize", {
-    protocolVersion: "2026-01-26",
-    appInfo: { name: "Live Compact", version: "1.3.0" },
-    appCapabilities: {}
-  });
-  theme(result.hostContext);
-  send({ method: "ui/notifications/initialized", params: {} });
-  if (!result.hostCapabilities?.serverTools) {
-    report("当前视图无法访问 Bridge 设置。", true);
-    return;
-  }
-  connected = true;
-  refresh();
-}
-initialize().catch(() => report("无法连接 AGY，请重新打开面板。", true));
-</script>
-</body>
-</html>`;
-}
-
 // src/surfaces/session-panel.ts
-function sessionPanel(viewId) {
+function sessionPanel(viewId, hasBridge) {
   const encodedId = JSON.stringify(viewId).replace(/</g, "\\u003c");
+  const bridge = hasBridge ? `
+    <div class="bridge">
+      <button type="button" id="bridge-switch" role="switch" aria-checked="false"
+              aria-labelledby="bridge-label" aria-describedby="bridge-intro bridge-feedback" disabled>
+        <span class="bridge-track" aria-hidden="true"></span>
+        <span id="bridge-label">Bridge \u8BF7\u6C42\u538B\u7F29</span>
+        <span id="bridge-state" aria-hidden="true"></span>
+      </button>
+      <p id="bridge-intro" hidden>\u5F00\u542F\u540E\uFF0CBridge \u4F1A\u5728\u672C\u673A\u538B\u7F29\u6A21\u578B\u8BF7\u6C42\u3002\u63D2\u4EF6\u4F1A\u4E3A\u5F53\u524D Windows \u7528\u6237\u6DFB\u52A0\u767B\u5F55\u4EFB\u52A1\u5E76\u8BBE\u7F6E\u6A21\u578B\u5730\u5740\uFF0C\u5173\u95ED\u6216\u5378\u8F7D\u540E\u81EA\u52A8\u6062\u590D\u3002</p>
+      <p id="bridge-feedback" role="status" aria-live="polite">\u6B63\u5728\u8BFB\u53D6 Bridge \u72B6\u6001\u2026</p>
+    </div>` : "";
   return String.raw`<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live Compact 会话控制</title>
+<meta name="color-scheme" content="light dark">
+<title>Live Compact</title>
+<style id="host-fonts"></style>
 <style>
   :root {
     color-scheme: light dark;
-    font: 13px/1.45 "Inter", "Segoe UI", "Microsoft YaHei UI", sans-serif;
-    --surface: light-dark(#ffffff, #1b2021);
-    --card: light-dark(#f5f8f7, #232a2b);
-    --hover: light-dark(#eaf1ef, #2d3637);
-    --ink: light-dark(#1f2a28, #edf4f2);
-    --muted: light-dark(#586865, #b3c2bf);
-    --line: light-dark(#d7e1de, #394547);
-    --accent: light-dark(#08745e, #62d6b4);
-    --accent-bg: light-dark(#e3f3ed, #173c32);
-    --warn: light-dark(#8a5200, #f3be5c);
-    --warn-bg: light-dark(#fff2d6, #3d2e13);
-    --error: light-dark(#b32f26, #ffaaa3);
+    --surface: var(--color-background-primary, light-dark(#fff, #101114));
+    --field: var(--color-background-secondary, light-dark(#f8f9fb, #15171b));
+    --track: var(--color-background-tertiary, light-dark(#eef0f4, #1e2027));
+    --ink: var(--color-text-primary, light-dark(#17191d, #e8ebf0));
+    --muted: var(--color-text-secondary, light-dark(#5e6572, #98a0ae));
+    --subtle: var(--color-text-tertiary, light-dark(#717887, #858e9e));
+    --control-line: var(--color-border-primary, light-dark(#e2e5ec, #262932));
+    --line: color-mix(in srgb, var(--control-line) 45%, transparent);
+    --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+    --selected: color-mix(in srgb, var(--ink) 8.5%, transparent);
+    --accent: #3b82f6;
+    --focus: var(--color-ring-primary, var(--color-text-info, light-dark(#2563eb, #60a5fa)));
+    --success: var(--color-text-success, light-dark(#15803d, #4ade80));
+    --warn: var(--color-text-warning, light-dark(#965b06, #fbbf24));
+    --error: var(--color-text-danger, light-dark(#dc2626, #f87171));
+    --radius: var(--border-radius-sm, 8px);
+    --small-radius: var(--border-radius-xs, 6px);
+    --small: var(--font-text-sm-size, 12.5px);
+    --caption: var(--font-text-xs-size, 12px);
+    --medium: var(--font-weight-medium, 500);
+    --semibold: var(--font-weight-semibold, 600);
+    --mono: var(--font-mono, ui-monospace, "Cascadia Mono", Consolas, monospace);
+    --inset: 8px;
+    --target: 26px;
+    scrollbar-color: color-mix(in srgb, var(--muted) 28%, transparent) transparent;
+    scrollbar-width: thin;
   }
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
-  @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]) {
-      --surface: #1b2021; --card: #232a2b; --hover: #2d3637;
-      --ink: #edf4f2; --muted: #b3c2bf; --line: #394547;
-      --accent: #62d6b4; --accent-bg: #173c32; --warn: #f3be5c; --warn-bg: #3d2e13;
-      --error: #ffaaa3;
-    }
-  }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
-  body { margin: 0; background: var(--surface); color: var(--ink); }
-  main { max-width: 42rem; margin: 0 auto; padding: clamp(8px, 2.5vw, 14px); }
-  button, input, select { font: inherit; color: inherit; }
-  button { border-radius: 8px; cursor: pointer; touch-action: manipulation; }
-  button:disabled, input:disabled, select:disabled { cursor: default; opacity: .55; }
-  button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible {
-    outline: 2px solid var(--accent); outline-offset: 2px;
+  body {
+    margin: 0; background-color: var(--surface); color: var(--ink);
+    font-family: var(--font-sans, system-ui, "Segoe UI", "Microsoft YaHei UI", sans-serif);
+    font-size: var(--font-text-md-size, 13.5px);
+    line-height: var(--font-text-md-line-height, 1.55);
+    font-weight: var(--font-weight-normal, 400);
+    overflow-wrap: anywhere;
   }
-  .capsule {
-    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px;
-    padding: 6px 11px; text-align: left; background: var(--card);
-    border: 1px solid var(--line); border-radius: 999px;
-    white-space: nowrap; font-variant-numeric: tabular-nums;
+  main { max-width: 888px; margin-inline: auto; padding: 20px 24px 40px; }
+  h1, h2, p, dl, dd { margin: 0; }
+  h1 { flex: none; font-size: var(--small); font-weight: var(--semibold); }
+  h2 { font-size: var(--font-heading-sm-size, 18px); font-weight: var(--semibold); letter-spacing: -.02em; }
+  button, input, select { font: inherit; line-height: 1.4; color: inherit; }
+  button, summary {
+    min-height: var(--target); padding: 0; border: 0; border-radius: var(--radius); background: transparent;
+    cursor: pointer; touch-action: manipulation;
   }
-  .capsule:hover { background: var(--hover); }
-  .capsule[data-frozen="true"] .capsule-text { color: var(--warn); }
-  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot[data-state="active"] { background: var(--accent); }
-  .dot[data-state="frozen"] { background: var(--warn); }
-  .dot[data-state="error"] { background: var(--error); }
-  .capsule-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .chevron { color: var(--muted); font-size: 12px; transition: transform .15s ease; }
-  [aria-expanded="false"] .chevron { transform: rotate(-90deg); }
-  .panel { margin-top: 10px; padding: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
-  .row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  h1 { margin: 0; font-size: 13px; font-weight: 600; }
-  .hint { margin: 4px 0 8px; color: var(--muted); font-size: 12px; }
-  .quiet { min-height: 30px; padding: 3px 9px; font-size: 12px; background: transparent; border: 1px solid var(--line); color: var(--muted); }
-  .quiet:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
-  details { border: 1px solid var(--line); border-radius: 10px; }
-  summary { display: flex; align-items: center; gap: 8px; padding: 9px 11px; cursor: pointer; font-weight: 600; list-style: none; }
-  summary > .summary-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  :disabled { cursor: default; opacity: .5; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .quiet, .reset-field {
+    padding: 4px 9px; color: var(--muted); font-size: var(--caption); font-weight: var(--medium);
+  }
+  .action-button {
+    padding: 5px 13px; font-size: var(--caption); font-weight: var(--medium);
+    color: white; background-color: var(--accent); border-radius: var(--border-radius-full, 999px);
+  }
+  .action-button:hover:enabled { filter: brightness(1.1); }
+  .quiet:hover:enabled, .reset-field:hover:enabled, summary:hover, .capsule:hover,
+  .session-item:hover, .preset-button:hover:enabled { background-color: var(--hover); color: var(--ink); }
+  .row-head, .field-top, .target-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  }
+  header {
+    display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 6px 14px;
+    background-color: var(--surface); border-bottom: 1px solid var(--line);
+  }
+  .bridge {
+    margin-bottom: 12px; padding: 12px 16px; border: 1px solid var(--control-line);
+    border-radius: var(--border-radius-md, 12px); background-color: var(--field);
+  }
+  #bridge-switch {
+    display: flex; align-items: center; gap: 10px; min-height: 36px; max-width: 100%;
+    text-align: left; font-weight: var(--semibold); font-size: var(--font-text-lg-size, 16px);
+  }
+  .bridge-track {
+    display: flex; flex: none; align-items: center; width: 40px; height: 22px; padding: 3px;
+    border: 1px solid var(--control-line); border-radius: 22px; background-color: var(--track);
+  }
+  .bridge-track::before {
+    content: ""; width: 14px; height: 14px; border-radius: 50%; background-color: var(--muted);
+  }
+  #bridge-state { flex: none; font-size: var(--caption); font-weight: var(--medium); color: var(--muted); }
+  #bridge-switch:disabled #bridge-state { display: none; }
+  #bridge-switch:hover:enabled .bridge-track { border-color: var(--focus); }
+  #bridge-switch[aria-checked="true"] .bridge-track { background-color: var(--accent); border-color: var(--accent); }
+  #bridge-switch[aria-checked="true"] .bridge-track::before { transform: translateX(18px); background-color: white; }
+  #bridge-switch[aria-checked="true"] #bridge-state { color: var(--color-text-info, var(--accent)); }
+  #bridge-intro, #bridge-feedback, .hint, .feedback, .empty, .adv-status {
+    color: var(--muted); font-size: var(--small); line-height: var(--font-text-sm-line-height, 1.55);
+  }
+  #bridge-intro, #bridge-feedback:not(:empty) { margin: 4px 0 0 50px; }
+  .feedback:not(:empty), .error { margin-top: 10px; }
+  .error, #bridge-feedback[data-error="true"], .field-hint[data-invalid="true"] { color: var(--error); font-size: var(--small); }
+
+  .capsule, summary {
+    display: flex; align-items: center; gap: 8px; color: var(--muted);
+    font-size: var(--small); text-align: left; list-style: none;
+  }
+  .capsule { min-width: 0; padding: 4px var(--inset); font-variant-numeric: tabular-nums; }
+  .dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background-color: var(--muted); }
+  .dot[data-state="active"] { background-color: var(--success); }
+  .dot[data-state="frozen"] { background-color: var(--warn); }
+  .dot[data-state="error"] { background-color: var(--error); }
+  .capsule-text, .session-id, .summary-note {
+    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .capsule-text { flex: 1; }
+  .capsule[data-frozen="true"] .capsule-text, .badge[data-frozen="true"], .adv-status[data-dirty="true"] { color: var(--warn); }
+  .capsule::after, summary::after {
+    content: ""; flex: none; width: 6px; height: 6px; margin: 0 4px 0 2px;
+    border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+  }
+  .capsule[aria-expanded="true"]::after, details[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
   summary::-webkit-details-marker { display: none; }
-  summary::before { content: ""; flex: none; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); margin-right: 2px; }
-  details[open] > summary { border-bottom: 1px solid var(--line); }
-  details[open] > summary::before { transform: rotate(45deg); margin-top: -4px; }
-  .summary-note { margin-left: auto; color: var(--muted); font-size: 11px; font-weight: 400; }
-  #advanced-body { padding: 10px 11px; }
-  .adv-group + .adv-group { margin-top: 10px; }
-  .adv-group > summary { padding: 7px 9px; background: var(--card); font-size: 12px; font-weight: 600; }
-  .adv-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 10px 2px 2px; }
-  .field { min-width: 0; }
-  .field-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; }
-  .field label { font-size: 12px; font-weight: 500; }
-  .reset-field { padding: 0; border: 0; background: none; color: var(--accent); font-size: 11px; text-decoration: underline; }
-  .field input[type="number"], .field input[type="text"], .field select {
-    width: 100%; min-height: 31px; padding: 4px 8px; background: var(--card); border: 1px solid var(--line); border-radius: 7px;
+  summary { padding: 9px var(--inset); margin-inline: calc(-1 * var(--inset)); font-weight: var(--medium); }
+  .summary-note { margin-left: auto; color: var(--subtle); font-size: var(--caption); font-weight: normal; }
+  #advanced, .adv-group { border-bottom: 1px solid var(--line); }
+  #advanced-body { padding: 6px 0 14px 12px; }
+  #advanced-groups { margin-top: 10px; border-top: 1px solid var(--line); }
+  .adv-group > summary { color: var(--ink); }
+  .adv-fields {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+    gap: 14px 18px; padding-block: 8px 16px;
   }
-  .field select option { background: var(--card); color: var(--ink); }
-  .field [aria-invalid="true"] { border-color: var(--error) !important; }
-  .field-hint { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
-  .field-hint[data-invalid="true"] { color: var(--error); }
-  .adv-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
-  .adv-status { margin-left: auto; color: var(--muted); font-size: 12px; }
-  .adv-status[data-dirty="true"] { color: var(--warn); }
-  .session-list { list-style: none; margin: 0; padding: 3px; max-height: 176px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 9px; }
-  .session-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 34px; padding: 5px 8px; text-align: left; background: transparent; border: 1px solid transparent; }
-  .session-item:hover { background: var(--hover); }
-  .session-item[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); }
-  .session-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; }
-  .session-date { flex: none; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .empty { margin: 0; padding: 12px 10px; color: var(--muted); font-size: 12px; }
-  #detail { margin-top: 12px; padding-top: 11px; border-top: 1px solid var(--line); }
-  .target-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
-  .eyebrow { display: block; color: var(--muted); font-size: 11px; }
-  .target-id { display: block; margin-top: 1px; font-size: 12px; font-family: "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
-  .badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; background: var(--accent-bg); color: var(--accent); }
-  .badge[data-frozen="true"] { background: var(--warn-bg); color: var(--warn); }
-  .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 10px; }
-  .action-button { min-height: 34px; padding: 5px 12px; font-weight: 600; background: var(--accent); color: var(--surface); border: 1px solid var(--accent); }
-  .secondary-button { background: transparent; color: var(--ink); border-color: var(--line); }
-  .secondary-button:hover:not(:disabled) { background: var(--hover); }
-  .preset-button { min-height: 32px; padding: 4px 10px; font-size: 12px; background: transparent; border: 1px solid var(--line); }
-  .preset-button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-  .current-preset { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 11px 0 0; }
-  .stats > div { min-width: 0; padding: 6px 9px; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
-  .stats dt { color: var(--muted); font-size: 11px; }
-  .stats dd { margin: 1px 0 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-  .feedback { margin: 9px 0 0; min-height: 1.45em; color: var(--accent); font-size: 12px; overflow-wrap: anywhere; }
-  .error { margin: 8px 0 0; color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
-  @media (min-width: 480px) { .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
-  @media (max-width: 480px) { .adv-fields { grid-template-columns: minmax(0, 1fr); } .current-preset { flex-basis: 100%; margin-left: 0; } .adv-status { margin-left: 0; flex-basis: 100%; } }
-  @media (prefers-reduced-motion: reduce) { .chevron { transition: none; } }
+  .field { min-width: 0; }
+  .field-top { gap: 2px 8px; margin-bottom: 5px; }
+  .field label { font-size: var(--small); font-weight: var(--medium); }
+  .reset-field { font-size: var(--caption); padding: 3px 6px; margin-right: -6px; }
+  .field input, .field select {
+    width: 100%; min-height: 32px; padding: 6px 10px; font-size: var(--small);
+    background-color: var(--field); border: 1px solid var(--control-line); border-radius: var(--radius);
+  }
+  .field input::placeholder { color: var(--muted); }
+  .field select option { background-color: var(--field); color: var(--ink); }
+  .field :is(input, select):hover { border-color: var(--subtle); }
+  .field :is(input, select)[aria-invalid="true"] { border-color: var(--error); outline-color: var(--error); }
+  .field-hint { margin-top: 4px; color: var(--muted); font-size: var(--caption); }
+  .adv-actions, .controls-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .adv-actions { margin-top: 16px; }
+  .adv-status { margin-left: auto; }
+
+  .row-head { margin: 20px -9px 10px 0; }
+  #session-count { margin-left: 6px; font-size: var(--caption); color: var(--muted); font-weight: var(--medium); }
+  .session-list {
+    list-style: none; padding: 0; margin: 0 calc(-1 * var(--inset)); max-height: min(200px, 35dvh);
+    overflow-y: auto; scrollbar-width: thin; overscroll-behavior-y: contain;
+  }
+  .session-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; padding: 7px var(--inset); text-align: left; color: var(--muted);
+  }
+  .session-item:focus-visible { outline-offset: -2px; }
+  .session-item[aria-pressed="true"] { background-color: var(--selected); color: var(--ink); }
+  .session-id, .target-id { font: var(--small)/1.5 var(--mono); }
+  .session-date { flex: none; color: var(--subtle); font-size: var(--caption); font-variant-numeric: tabular-nums; }
+  .empty { padding-block: 14px; }
+  #detail { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .target-info { flex: 1 1 250px; min-width: 0; }
+  .target-id { display: block; margin-top: 4px; }
+  .eyebrow, .current-preset, .stats dt { color: var(--muted); font-size: var(--caption); }
+  .badge { margin-left: 10px; font-size: var(--caption); color: var(--success); }
+  .preset-row { gap: 10px; margin-block: 18px; }
+  .presets {
+    display: flex; flex-wrap: wrap; gap: 2px; padding: 2px;
+    background-color: var(--field); border: 1px solid var(--line); border-radius: var(--small-radius);
+  }
+  .preset-button {
+    flex: auto; padding: 4px 9px; border-radius: 5px;
+    color: var(--muted); font-size: var(--caption); font-weight: var(--medium);
+  }
+  .presets .preset-button[aria-pressed="true"] {
+    background-color: var(--selected); color: var(--ink); font-weight: var(--semibold);
+  }
+  .current-preset:empty { display: none; }
+  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; margin-top: 10px; }
+  .stats > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: 4px 12px; padding-block: 10px; border-bottom: 1px solid var(--line);
+  }
+  .stats dd { font-size: var(--small); font-weight: var(--medium); font-variant-numeric: tabular-nums; }
+  .totals { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .totals > div {
+    flex-direction: column; align-items: stretch; padding: 12px 14px;
+    background-color: var(--field); border: 1px solid var(--line); border-radius: var(--radius);
+  }
+  .totals dd { font-size: var(--font-heading-sm-size, 20px); line-height: 1.2; font-weight: var(--semibold); }
+  @media (max-width: 640px) {
+    main { padding: 16px 14px 32px; }
+    .bridge { padding: 10px 12px; }
+    #bridge-intro, #bridge-feedback:not(:empty) { margin-left: 0; }
+    .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 540px) {
+    .adv-status { flex-basis: 100%; }
+    .presets { flex: 1 1 100%; }
+    .preset-button { padding-inline: 6px; }
+    .target-info { flex-basis: 100%; }
+    .stats:not(.totals) { grid-template-columns: minmax(0, 1fr); }
+    .capsule { flex: 1; }
+    .capsule-text { white-space: normal; }
+  }
+  @media (max-width: 360px) {
+    .session-item { flex-direction: column; align-items: stretch; gap: 2px; }
+    .preset-button { padding-inline: 4px; }
+    .totals > div { padding: 10px; }
+    .totals dd { font-size: var(--font-text-lg-size, 16px); }
+  }
+  @media (pointer: coarse) {
+    :root { --target: 40px; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    button, summary, .bridge-track { transition: background-color .14s ease, color .14s ease; }
+    .bridge-track::before, summary::after, .capsule::after { transition: transform .14s ease; }
+  }
+  @media (forced-colors: active) {
+    .bridge-track, .bridge-track::before, .action-button { outline: 1px solid ButtonText; }
+    [aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
 </style>
 </head>
 <body>
-<main>
+<header>
+  <h1>Live Compact</h1>
   <button id="capsule" class="capsule" type="button" aria-expanded="true" aria-controls="panel">
     <span id="status-dot" class="dot" aria-hidden="true"></span>
-    <span id="capsule-text" class="capsule-text">Live Compact · 正在连接…</span>
-    <span class="chevron" aria-hidden="true">▾</span>
+    <span id="capsule-text" class="capsule-text">正在连接 AGY…</span>
   </button>
+</header>
+<main>${bridge}
   <section id="panel" class="panel" aria-label="Live Compact 会话控制面板">
     <details id="advanced" aria-label="高级设置">
       <summary><span>高级设置</span><span id="advanced-badge" class="summary-note">所有会话</span></summary>
@@ -20483,40 +20431,45 @@ function sessionPanel(viewId) {
         <p id="advanced-error" class="error" role="alert" hidden></p>
       </div>
     </details>
-    <div class="row-head" style="margin-top:12px">
-      <h1>最近会话</h1>
+    <div class="row-head">
+      <h2>最近会话<span id="session-count"></span></h2>
       <button id="refresh-sessions" class="quiet" type="button">刷新列表</button>
     </div>
-    <p class="hint">选择会话，查看用量或调整该会话的压缩策略。</p>
     <ul id="session-list" class="session-list" aria-label="最近会话列表"></ul>
     <p id="sessions-empty" class="empty">正在读取最近会话…</p>
     <section id="detail" aria-label="目标会话状态" hidden>
       <div class="target-bar">
-        <div><span class="eyebrow">当前目标会话 ID</span><code id="target-id" class="target-id"></code></div>
-        <span id="state-badge" class="badge">读取中</span>
+        <div class="target-info">
+          <span class="eyebrow">当前会话 ID</span><span id="state-badge" class="badge">读取中</span>
+          <code id="target-id" class="target-id"></code>
+        </div>
+        <div class="controls-row">
+          <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
+          <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
+        </div>
       </div>
-      <div class="controls-row">
-        <button id="freeze-toggle" class="action-button" type="button" disabled>暂停压缩</button>
-        <button id="refresh-status" class="quiet" type="button" disabled>刷新状态</button>
-      </div>
-      <div class="controls-row" role="group" aria-label="压缩策略">
-        <span class="hint" style="margin:0">压缩策略</span>
-        <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
-        <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
-        <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+      <div class="controls-row preset-row">
+        <span class="hint" id="preset-label">压缩策略</span>
+        <div class="presets" role="group" aria-labelledby="preset-label">
+          <button class="preset-button" type="button" data-preset="latest" title="latest" aria-pressed="false" disabled>自动调节</button>
+          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" aria-pressed="false" disabled>论文基准</button>
+          <button class="preset-button" type="button" data-preset="experimental" title="experimental" aria-pressed="false" disabled>实验功能</button>
+        </div>
         <span id="current-preset" class="current-preset"></span>
       </div>
-      <dl class="stats">
+      <dl class="stats totals">
         <div><dt>当前用量</dt><dd id="stat-active">—</dd></div>
         <div><dt>峰值</dt><dd id="stat-peak">—</dd></div>
         <div><dt>预计节省（token）</dt><dd id="stat-saved">—</dd></div>
         <div><dt>缓存命中率</dt><dd id="stat-cache">—</dd></div>
+      </dl>
+      <dl class="stats">
+        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
         <div><dt>入站归档</dt><dd id="stat-offloads">—</dd></div>
         <div><dt>本地小切</dt><dd id="stat-cuts">—</dd></div>
         <div><dt>阶段折叠</dt><dd id="stat-folds">—</dd></div>
         <div><dt>原生压缩</dt><dd id="stat-native">—</dd></div>
         <div><dt title="τ / offload_q">复用间隔（步） / 预计回读概率</dt><dd id="stat-policy">—</dd></div>
-        <div><dt>上下文窗口</dt><dd id="stat-window">—</dd></div>
       </dl>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
@@ -20557,6 +20510,8 @@ const ADVANCED_GROUPS = [
 ];
 const SPECS = Object.fromEntries(ADVANCED_GROUPS.flatMap(group => group.keys.map(spec => [spec[0], spec])));
 const $ = id => document.getElementById(id);
+const bridgeToggle = $("bridge-switch");
+const bridgeFeedback = $("bridge-feedback");
 const capsule = $("capsule"), capsuleText = $("capsule-text"), statusDot = $("status-dot");
 const sessionList = $("session-list"), sessionsEmpty = $("sessions-empty"), refreshSessionsButton = $("refresh-sessions");
 const detail = $("detail"), targetIdEl = $("target-id"), stateBadge = $("state-badge");
@@ -20585,8 +20540,64 @@ function request(method, params) {
   });
 }
 function callTool(args) { return request("tools/call", { name: "session_control", arguments: args }); }
+
+// A focus refresh can race with a click. Only the last request can update the
+// switch, and the host checks that the submitted revision still owns it.
+let bridgeState, bridgeGeneration = 0, bridgeSaving = false;
+async function syncBridge(change = false) {
+  if (!bridgeToggle || !connected || bridgeSaving || document.hidden) return;
+  if (change && !bridgeState) return;
+  const generation = ++bridgeGeneration;
+  const args = { viewId };
+  if (change) {
+    args.enabled = !bridgeState.enabled;
+    args.revision = bridgeState.revision;
+    bridgeSaving = true;
+    bridgeToggle.disabled = true;
+    bridgeFeedback.textContent = "正在保存…";
+  }
+  let retry = false;
+  try {
+    const result = await request("tools/call", { name: "bridge_switch", arguments: args });
+    if (generation !== bridgeGeneration) return;
+    const next = result?.structuredContent;
+    if (typeof next?.enabled !== "boolean" || typeof next.revision !== "string") throw Error("Invalid switch state");
+    bridgeState = next;
+    const label = next.enabled ? "已开启" : "已关闭";
+    bridgeToggle.setAttribute("aria-checked", String(next.enabled));
+    $("bridge-state").textContent = label;
+    $("bridge-intro").hidden = next.enabled;
+    bridgeFeedback.dataset.error = String(!!result.isError);
+    const message = next.message || "";
+    bridgeFeedback.textContent = message.startsWith(label + "。") ? message.slice(label.length + 1) : message;
+  } catch {
+    if (generation !== bridgeGeneration) return;
+    retry = change;
+    bridgeState = undefined;
+    bridgeFeedback.dataset.error = "true";
+    bridgeFeedback.textContent = retry ? "正在重新确认 Bridge 状态…" : "暂时无法读取 Bridge 状态。";
+  } finally {
+    if (generation === bridgeGeneration) {
+      bridgeSaving = false;
+      bridgeToggle.disabled = !bridgeState;
+      if (retry) void syncBridge();
+    }
+  }
+}
+bridgeToggle?.addEventListener("click", event => {
+  if (event.isTrusted) void syncBridge(true);
+});
 function theme(context) {
-  if (context?.theme === "light" || context?.theme === "dark") document.documentElement.dataset.theme = context.theme;
+  const root = document.documentElement;
+  if (context?.theme === "light" || context?.theme === "dark") root.dataset.theme = context.theme;
+  // Host context notifications can update just a subset of the theme.
+  for (const [key, value] of Object.entries(context?.styles?.variables ?? {})) {
+    if (typeof value === "string" && /^--(color|font|border-radius)-[a-z0-9-]+$/.test(key)) {
+      root.style.setProperty(key, value);
+    }
+  }
+  const fonts = context?.styles?.css?.fonts;
+  if (typeof fonts === "string" && $("host-fonts").textContent !== fonts) $("host-fonts").textContent = fonts;
 }
 function finiteNumber(value) { return typeof value === "number" && Number.isFinite(value); }
 function nonNegative(value) { return finiteNumber(value) && value >= 0; }
@@ -20885,6 +20896,7 @@ function renderSessionSelection() {
 }
 function renderSessionList() {
   refreshSessionsButton.disabled = !connected || listLoading;
+  $("session-count").textContent = sessions.length ? String(sessions.length) : "";
   sessionsEmpty.hidden = sessions.length > 0;
   sessionsEmpty.textContent = listLoading ? "正在读取最近会话…" : connected ? "暂无最近会话。" : "等待连接 AGY…";
   const signature = sessions.map(item => item.sessionId + "\n" + item.updatedAt).join("\n");
@@ -20918,7 +20930,10 @@ function renderStatus() {
   capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
   if (!selectedId) {
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
-    capsuleText.textContent = connected ? "Live Compact · 请选择目标会话" + (sessions.length ? "（" + sessions.length + " 个最近会话）" : "") : "Live Compact · 正在连接…";
+    capsuleText.textContent = connected ? "会话控制" : "正在连接 AGY…";
+    if (connected && sessions.length) capsuleText.textContent = panelOpen
+      ? "选择会话以查看用量或调整压缩策略"
+      : "最近会话（" + sessions.length + "）";
     capsule.setAttribute("aria-label", capsuleText.textContent + "，" + (panelOpen ? "收起面板" : "展开面板"));
     return;
   }
@@ -20934,7 +20949,7 @@ function renderStatus() {
     button.disabled = !connected || !usable || busy;
     button.setAttribute("aria-pressed", String(usable && statusData.preset === button.dataset.preset));
   }
-  currentPresetEl.textContent = usable ? "当前：" + policyName(statusData.preset) : "";
+  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? "当前：" + policyName(statusData.preset) : "";
   statEls.active.textContent = usable ? formatInteger(statusData.activeTokens) : "—";
   statEls.peak.textContent = usable ? formatInteger(statusData.peakTokens) : "—";
   statEls.saved.textContent = usable ? formatInteger(statusData.savedTokens) : "—";
@@ -21056,6 +21071,7 @@ window.addEventListener("message", event => {
   if (data.method === "ping" && data.id != null) send({ id: data.id, result: {} });
   else if (data.method === "ui/notifications/host-context-changed") theme(data.params);
   else if (data.method === "ui/notifications/tool-result" && connected) {
+    void syncBridge();
     const next = parsePrefs(data.params);
     if (next && prefLoaded && !prefSaving && next.revision !== prefRevision && Object.keys(draft).length === 0) {
       clearTimeout(prefTimer);
@@ -21105,11 +21121,13 @@ for (const button of presetButtons) {
   });
 }
 window.addEventListener("focus", () => {
+  void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
   if (advancedEl.open && !prefSaving && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
+  void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
   if (selectedId) void fetchStatus();
   void loadSessions(true);
@@ -21133,7 +21151,9 @@ async function initialize() {
   if (!result.hostCapabilities?.serverTools) {
     report(""); showError("当前视图无法调用 Live Compact 会话控制工具。"); renderAll(); return;
   }
-  connected = true; report("请选择要控制的会话。"); renderAll();
+  connected = true;
+  renderAll();
+  void syncBridge();
   void loadSessions(false);
   void loadPreferences();
 }
@@ -21213,85 +21233,62 @@ async function sessionPreferences(dir, revision, changes) {
 }
 
 // src/surfaces/bridge-app.ts
-var title = "Live Compact \u8BBE\u7F6E";
 var resource = {
-  uri: "ui://live-compact/settings.html",
-  name: "bridge_settings",
-  title,
+  uri: "ui://live-compact/sessions.html",
+  name: "session_panel",
+  title: "Live Compact",
   mimeType: "text/html;profile=mcp-app"
 };
-var bridgeAppTools = [
-  {
-    name: "bridge_settings",
-    title,
-    description: "\u6253\u5F00 Live Compact \u8BBE\u7F6E\u3002",
+var bridgeSwitch = {
+  name: "bridge_switch",
+  title: "Bridge",
+  description: "\u8BFB\u53D6\u6216\u66F4\u65B0 Bridge \u5F00\u5173\u3002",
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    properties: {
+      viewId: { type: "string" },
+      enabled: { type: "boolean" },
+      revision: { type: "string" }
+    },
+    required: ["viewId"],
+    additionalProperties: false
+  },
+  _meta: { ui: { visibility: ["app"] } }
+};
+function panelTool(panes) {
+  return {
+    name: resource.name,
+    title: resource.title,
+    description: "\u67E5\u770B\u5F53\u524D\u7528\u91CF\u3001\u5CF0\u503C\u548C\u9884\u8BA1\u8282\u7701\uFF0C\u7BA1\u7406\u4F1A\u8BDD\u538B\u7F29\u7B56\u7565\u4E0E\u63D2\u4EF6\u8BBE\u7F6E\u3002",
     annotations: { readOnlyHint: true, openWorldHint: false },
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     _meta: {
       ui: { resourceUri: resource.uri, visibility: ["app"] },
-      "com.google.antigravity/ui": { entrypoints: [{ type: "global", title }] }
+      "com.google.antigravity/ui": { entrypoints: panes.map((type) => ({ type, title: resource.title })) }
+    }
+  };
+}
+var sessionControl = {
+  name: "session_control",
+  title: "\u4F1A\u8BDD\u538B\u7F29",
+  description: "\u8BFB\u53D6\u4F1A\u8BDD\u7528\u91CF\u6216\u66F4\u65B0\u7528\u6237\u9009\u5B9A\u7684\u4F1A\u8BDD\u3002",
+  annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  inputSchema: {
+    type: "object",
+    required: ["viewId"],
+    additionalProperties: false,
+    properties: {
+      viewId: { type: "string" },
+      sessionId: { type: "string" },
+      action: { type: "string", enum: ["status", "freeze", "unfreeze", "preset", "preferences"] },
+      revision: { type: "string" },
+      changes: { type: "object" },
+      preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental"] }
     }
   },
-  {
-    name: "bridge_switch",
-    title: "Bridge",
-    description: "\u8BFB\u53D6\u6216\u66F4\u65B0 Bridge \u5F00\u5173\u3002",
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      properties: {
-        viewId: { type: "string" },
-        enabled: { type: "boolean" },
-        revision: { type: "string" }
-      },
-      required: ["viewId"],
-      additionalProperties: false
-    },
-    _meta: { ui: { visibility: ["app"] } }
-  }
-];
-var sessions = {
-  uri: "ui://live-compact/sessions.html",
-  name: "session_panel",
-  title: "Live Compact \u4F1A\u8BDD",
-  mimeType: resource.mimeType
+  _meta: { ui: { visibility: ["app"] } }
 };
-var sessionTools = [
-  {
-    name: sessions.name,
-    title: sessions.title,
-    description: "\u67E5\u770B\u5F53\u524D\u7528\u91CF\u5E76\u7BA1\u7406\u672C\u4F1A\u8BDD\u7684\u538B\u7F29\u7B56\u7565\u4E0E\u6682\u505C\u72B6\u6001\u3002",
-    annotations: { readOnlyHint: true, openWorldHint: false },
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    _meta: {
-      ui: { resourceUri: sessions.uri, visibility: ["app"] },
-      "com.google.antigravity/ui": { entrypoints: [
-        { type: "aux_pane", title: sessions.title },
-        { type: "global", title: sessions.title }
-      ] }
-    }
-  },
-  {
-    name: "session_control",
-    title: "\u4F1A\u8BDD\u538B\u7F29",
-    description: "\u8BFB\u53D6\u4F1A\u8BDD\u7528\u91CF\u6216\u66F4\u65B0\u7528\u6237\u9009\u5B9A\u7684\u4F1A\u8BDD\u3002",
-    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    inputSchema: {
-      type: "object",
-      required: ["viewId"],
-      additionalProperties: false,
-      properties: {
-        viewId: { type: "string" },
-        sessionId: { type: "string" },
-        action: { type: "string", enum: ["status", "freeze", "unfreeze", "preset", "preferences"] },
-        revision: { type: "string" },
-        changes: { type: "object" },
-        preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental"] }
-      }
-    },
-    _meta: { ui: { visibility: ["app"] } }
-  }
-];
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -21302,42 +21299,39 @@ var BridgeApp = class _BridgeApp {
   constructor(settings, capabilities) {
     this.settings = settings;
     const panes = _BridgeApp.entrypoints(capabilities);
-    const bridge = panes.includes("global") && canConfigureStartup(settings);
-    const panel = panes.includes("aux_pane") || panes.includes("global");
-    this.tools = [...bridge ? bridgeAppTools : [], ...panel ? sessionTools : []];
-    this.available = [...bridge ? [resource] : [], ...panel ? [sessions] : []];
+    this.hasBridge = panes.includes("global") && canConfigureStartup(settings);
+    this.tools = panes.length ? [panelTool(panes), sessionControl, ...this.hasBridge ? [bridgeSwitch] : []] : [];
   }
   viewId;
-  sessionView;
   tools;
-  available;
+  hasBridge;
   static entrypoints(capabilities) {
     if (!isObject(capabilities) || !isObject(capabilities.extensions)) return [];
     const ui = capabilities.extensions["io.modelcontextprotocol/ui"];
     const agy = capabilities.extensions["com.google.antigravity/ui"];
     if (!isObject(ui) || !isObject(agy)) return [];
     if (ui.mimeTypes !== void 0 && (!Array.isArray(ui.mimeTypes) || !ui.mimeTypes.includes(resource.mimeType))) return [];
-    return Array.isArray(agy.entrypoints) ? agy.entrypoints : [];
+    const supported = agy.entrypoints;
+    return Array.isArray(supported) ? ["global", "aux_pane"].filter((type) => supported.includes(type)) : [];
   }
   resources(method, uri) {
-    if (method === "resources/list") return { result: { resources: this.available } };
+    if (method === "resources/list") return { result: { resources: [resource] } };
     if (method === "resources/templates/list") return { result: { resourceTemplates: [] } };
     if (method !== "resources/read") return void 0;
-    const selected = this.available.find((r) => r.uri === uri);
-    if (!selected) return { error: { code: -32002, message: "Resource not found" } };
-    const text = selected === sessions ? sessionPanel(this.sessionView ??= randomUUID12()) : bridgePanel(this.viewId ??= randomUUID12());
-    return { result: { contents: [{ uri, mimeType: selected.mimeType, text }] } };
+    if (uri !== resource.uri) return { error: { code: -32002, message: "Resource not found" } };
+    const text = sessionPanel(this.viewId ??= randomUUID12(), this.hasBridge);
+    return { result: { contents: [{ uri, mimeType: resource.mimeType, text }] } };
   }
   async call(name, args, getStore) {
     if (!isObject(args)) return toolError("\u8BBE\u7F6E\u53C2\u6570\u65E0\u6548\u3002");
     if (!this.tools.some((t) => t.name === name)) return toolError("\u5F53\u524D\u89C6\u56FE\u4E0D\u53EF\u7528\u3002");
     const keys = Object.keys(args);
-    if (name === sessions.name || name === "bridge_settings") {
+    if (name === resource.name) {
       if (keys.length) return toolError("\u8BF7\u4ECE AGY \u63D2\u4EF6\u83DC\u5355\u6253\u5F00\u8BBE\u7F6E\u3002");
-      return { content: [{ type: "text", text: name === sessions.name ? sessions.title : title }] };
+      return { content: [{ type: "text", text: resource.title }] };
     }
+    if (!this.viewId || args.viewId !== this.viewId) return toolError("\u8BF7\u91CD\u65B0\u6253\u5F00 Live Compact\u3002");
     if (name === "session_control") {
-      if (!this.sessionView || args.viewId !== this.sessionView) return toolError("\u8BF7\u91CD\u65B0\u6253\u5F00\u4F1A\u8BDD\u9762\u677F\u3002");
       if (args.action === "preferences") {
         if (keys.some((key) => !["viewId", "action", "revision", "changes"].includes(key))) {
           return toolError("\u5168\u5C40\u8BBE\u7F6E\u53C2\u6570\u65E0\u6548\u3002");
@@ -21351,19 +21345,19 @@ var BridgeApp = class _BridgeApp {
       }
       const store = await getStore();
       if (keys.length === 1) {
-        return { structuredContent: { sessions: store.recentSessions() }, content: [{ type: "text", text: sessions.title }] };
+        return { structuredContent: { sessions: store.recentSessions() }, content: [{ type: "text", text: resource.title }] };
       }
       if (typeof args.sessionId !== "string" || typeof args.action !== "string" || !["status", "freeze", "unfreeze", "preset"].includes(args.action) || (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== void 0) || keys.some((key) => !["viewId", "sessionId", "action", "preset"].includes(key))) {
         return toolError("\u4F1A\u8BDD\u64CD\u4F5C\u65E0\u6548\u3002");
       }
       try {
         const state = await applySessionControl(store, loadSettings(), args.sessionId, args.action, args.preset);
-        return { structuredContent: state, content: [{ type: "text", text: sessions.title }] };
+        return { structuredContent: state, content: [{ type: "text", text: resource.title }] };
       } catch {
         return toolError("\u65E0\u6CD5\u8BFB\u53D6\u6216\u4FDD\u5B58\u8BE5\u4F1A\u8BDD\u7684\u8BBE\u7F6E\u3002");
       }
     }
-    if (name !== "bridge_switch" || !this.viewId || args.viewId !== this.viewId) {
+    if (name !== "bridge_switch" || !this.hasBridge) {
       return toolError("\u8BF7\u4ECE AGY \u63D2\u4EF6\u83DC\u5355\u91CD\u65B0\u6253\u5F00\u8BBE\u7F6E\u3002");
     }
     let change;
@@ -21877,7 +21871,7 @@ ${json}`);
       const abort = new AbortController();
       inFlight.set(msg.id, abort);
       try {
-        if (toolName === "bridge_settings" || toolName === "bridge_switch" || toolName === "session_panel" || toolName === "session_control") {
+        if (toolName === "bridge_switch" || toolName === "session_panel" || toolName === "session_control") {
           if (!app) {
             send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unknown tool" } });
             return;
@@ -22018,7 +22012,7 @@ async function runMcpServer(bridge) {
 }
 
 // src/bridge/scoped.ts
-import { spawn } from "node:child_process";
+import { spawn as spawn2 } from "node:child_process";
 import { readFileSync as readFileSync4 } from "node:fs";
 import { setTimeout as delay5 } from "node:timers/promises";
 
@@ -22242,7 +22236,7 @@ function runClient(client, argv, env, endpoint) {
   const program = resolveAgyClient(client);
   const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;
   return new Promise((resolve4, reject) => {
-    const child = spawn(program, args, {
+    const child = spawn2(program, args, {
       env,
       stdio: client === "cli" ? "inherit" : "ignore",
       windowsHide: client === "cli"
@@ -22339,6 +22333,10 @@ async function main() {
         `  agy-live-compact mcp`
       ].join("\n")
     );
+    return;
+  }
+  if (cmd === "bridge-supervise") {
+    await superviseLoginBridge(args[1], args[2]);
     return;
   }
   if (cmd === "bridge-login") {

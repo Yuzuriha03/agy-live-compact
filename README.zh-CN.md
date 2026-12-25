@@ -26,7 +26,7 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。
 
-**Bridge 默认关闭。** 在 Windows 上全局安装后，打开 AGY 桌面应用侧栏的「Live Compact 设置」，开启「Bridge」。首次开启后，请完全退出 AGY，包括后台实例，再正常启动。
+**Bridge 默认关闭。** 在 Windows 上全局安装后，打开 AGY 桌面应用侧栏的「Live Compact」，开启「Bridge」。首次开启后，请完全退出 AGY，包括后台实例，再正常启动。
 
 开启后，插件为当前 Windows 用户登记登录任务，待监听就绪后将用户级 `CLOUD_CODE_URL` 设为本地回环地址。读取该变量的其他进程也会继承此地址。已有的用户级或系统级模型地址优先。
 
@@ -54,7 +54,7 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 ## 会话控制
 
-打开「Live Compact 会话」，选择目标会话，即可查看当前用量、峰值、上下文窗口、预计节省和缓存命中率。这里选择的压缩策略仅作用于本会话。
+打开「Live Compact」，选择目标会话，即可查看当前用量、峰值、上下文窗口、预计节省和缓存命中率。这里选择的压缩策略仅作用于本会话。
 
 | 命令 | 对本会话的作用 |
 | --- | --- |

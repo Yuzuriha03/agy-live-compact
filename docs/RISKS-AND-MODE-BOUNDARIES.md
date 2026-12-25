@@ -25,7 +25,7 @@ Set the default mode with `SPINE_MODE` or `cli mode`. Explicit layer settings ov
 
 ## Bridge on Windows
 
-For a global installation, open **Live Compact settings** in the App sidebar. The **Bridge** switch starts off. Turning it on registers a standard-privilege logon task for the current user. After the listener passes its readiness check, the plugin sets the user's `CLOUD_CODE_URL` to the loopback endpoint. Other processes that read this variable can inherit the address. Existing user or machine endpoints take precedence and keep the switch off.
+For a global installation, open **Live Compact** in the App sidebar. The **Bridge** switch starts off. Turning it on registers a standard-privilege logon task for the current user. After the listener passes its readiness check, the plugin sets the user's `CLOUD_CODE_URL` to the loopback endpoint. Other processes that read this variable can inherit the address. Existing user or machine endpoints take precedence and keep the switch off.
 
 Fully quit AGY after first enabling Bridge. A background instance can reuse its original language service and endpoint even when a new window appears. Windows can start the logon task and other applications concurrently.
 
@@ -72,7 +72,7 @@ When only arrivals increase, first check `activeRequests`. If the request has fi
 
 ## Session policy
 
-Open **Live Compact sessions** in the AGY App and select the intended session. The panel reports usage, peak, context window, cache hit rate, savings and counts for each layer, native compactions, reuse interval in steps (`tau`) and estimated reread probability (`offload_q`). Cache metrics use requests reporting cache reads. Measured input includes ordinary input, cache reads and cache writes.
+Open **Live Compact** in the AGY App and select the intended session. The panel reports usage, peak, context window, cache hit rate, savings and counts for each layer, native compactions, reuse interval in steps (`tau`) and estimated reread probability (`offload_q`). Cache metrics use requests reporting cache reads. Measured input includes ordinary input, cache reads and cache writes.
 
 Use `/live-compact` on its own line in the current `lastUserInput`, or run the CLI with an exact session ID. The default command is `status`. A blank, placeholder, path-like or unknown ID is rejected.
 

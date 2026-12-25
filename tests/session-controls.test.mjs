@@ -145,8 +145,14 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
     } } });
     const tools = (await rpc("tools/list")).result.tools;
     const pane = tools.find(t => t.name === "session_panel");
+    assert.equal(pane.title, "Live Compact");
+    assert.equal(tools.filter(t => t._meta?.ui?.resourceUri).length, 1);
+    assert.deepEqual(pane._meta["com.google.antigravity/ui"].entrypoints.map(e => e.type), ["global", "aux_pane"]);
+    assert.equal((await rpc("resources/list")).result.resources.length, 1);
+    assert.ok(!tools.some(t => t.name === "bridge_switch"));
     assert.deepEqual(pane._meta.ui.visibility, ["app"]);
     const html = (await rpc("resources/read", { uri: pane._meta.ui.resourceUri })).result.contents[0].text;
+    assert.doesNotMatch(html, /role="switch"/);
     const viewId = html.match(/const viewId = "([^"]+)";/)[1];
     const call = async (args = {}, meta) => rpc("tools/call", {
       name: "session_control", arguments: { viewId, ...args }, _meta: meta,

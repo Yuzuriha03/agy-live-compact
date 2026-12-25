@@ -12,7 +12,7 @@ export interface LoginSpec {
   taskDigest?: string;
 }
 
-type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect";
+type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect" | "upgrade";
 type LoginState = "absent" | "owned" | "published" | "conflict";
 
 // The task must be able to restore the user endpoint even after an offline
@@ -119,9 +119,20 @@ for ($attempt = 0; $attempt -lt 4; $attempt++) {
   $task = Find-LoginTask
   if (!(Is-Owned $task)) { exit 0 }
   if (!$task.Enabled) { break }
-  & $spec.node --no-warnings $spec.bundle bridge-login $spec.id $spec.dir
-  if ($LASTEXITCODE -eq 0) { exit 0 }
-  Start-Sleep -Seconds 1
+  # Release the interactive task host immediately. The supervisor and its
+  # worker must not share a console with PowerShell or Windows Terminal.
+  $start = [Diagnostics.ProcessStartInfo]::new()
+  $start.FileName = $spec.node
+  $start.WorkingDirectory = $spec.dir
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $quote = [char]34
+  $start.Arguments = '--no-warnings ' + $quote + $spec.bundle + $quote + ' bridge-supervise ' + $spec.id + ' ' + $quote + $spec.dir + $quote
+  try {
+    $supervisor = [Diagnostics.Process]::Start($start)
+    $supervisor.Dispose()
+    exit 0
+  } catch { Start-Sleep -Seconds 1 }
 }
 if (Is-Owned (Find-LoginTask)) {
   # A stopped task may leave a PID record even though no process owns the
@@ -235,6 +246,21 @@ if ($operation -eq 'remove') {
 
 $state = Inspect-Login
 if ($operation -eq 'inspect') { return $state }
+if ($operation -eq 'upgrade') {
+  if ($state -ne 'published') { return $state }
+  $task = Find-LoginTask
+  if (!(Is-Owned $task)) { return 'conflict' }
+  $def = $task.Definition
+  $step = $def.Actions.Item(1)
+  if ($step.Arguments.Replace([string][char]13, '') -cne $expectedArgs.Replace([string][char]13, '')) {
+    $step.Arguments = $expectedArgs
+    # TASK_UPDATE changes only this already-owned registration.
+    $null = $folder.RegisterTaskDefinition($name, $def, 4, $sid, $null, 3)
+  }
+  $installedDigest = $null
+  if (!(Is-Owned (Find-LoginTask))) { throw 'Bridge task update did not persist' }
+  return Inspect-Login
+}
 if ($operation -eq 'install' -or $operation -eq 'resume') {
   if ($state -ne 'absent') { return 'conflict' }
   return Register-Login
