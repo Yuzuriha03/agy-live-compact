@@ -430,7 +430,7 @@ await runTest("L1 ingress archival (PostToolUse) and MCP recall: structured JSON
 
   const listedTool = responses[0].result.tools[0];
   assert.equal(listedTool.name, "context");
-  assert.deepEqual(listedTool.inputSchema.properties.action.enum, ["read", "find", "fold", "replace"]);
+  assert.deepEqual(listedTool.inputSchema.properties.action.enum, ["read", "find", "fold", "replace", "checkpoint"]);
   assert.ok(listedTool.inputSchema.properties.target);
   assert.ok(listedTool.inputSchema.properties.changes);
 

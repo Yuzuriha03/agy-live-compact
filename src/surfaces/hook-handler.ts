@@ -4,6 +4,7 @@ import { decodeToolBuffer } from "../cutter/encoding.js";
 import { readTranscriptDelta } from "../cutter/token-estimator.js";
 import { commitIngress, evaluateIngressOffload, isRecallTool } from "../economics/penro-ingress.js";
 import { evaluateHookFoldNotice, resolvePostToolResult } from "../host/hook-fold.js";
+import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { observeForkLineage } from "../host/fork-lineage.js";
 import { applySessionControl, controlCommand, effectiveSessionSettings } from "../host/session-controls.js";
@@ -135,8 +136,9 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     store.upsertSessionState(sess);
     // Only the host's current user input can issue a session command. Do not
     // scan transcripts, tool results or assistant text for control messages.
-    if (event === "pre-invocation" && typeof input.lastUserInput === "string") {
-      const match = /^\/(?:agy-live-compact:)?live-compact(?:[ \t]+([^\r\n]+))?$/.exec(input.lastUserInput.trim());
+    if (event === "pre-invocation") {
+      const match = typeof input.lastUserInput === "string" &&
+        /^\/(?:agy-live-compact:)?live-compact(?:[ \t]+([^\r\n]+))?$/.exec(input.lastUserInput.trim());
       if (match) {
         let text: string;
         try {
@@ -148,6 +150,8 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
         }
         return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
       }
+      const message = checkpointMessage(store, sess, active, input.transcriptPath);
+      if (message) return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
     }
     if (event === "stop") {
       const ev = store.evictToBudget(settings.shadowMaxBytes);

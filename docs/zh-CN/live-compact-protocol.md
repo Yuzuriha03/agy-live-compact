@@ -16,6 +16,12 @@
 
 执行 `action: "read"` 时，将 `target` 设为 `ingress:<id>`、`cut:<id>`、`fold:<id>`、`fold:<id>#L12-L40`、`fold:<id>:catalog` 或工具调用编号。`fold:index` 可列出可见检查点。编号重复时，使用当前结果返回的完整 `<toolCallId>#S<sequence>`。续读时采用 `nextOffset`（从 1 起算）和 `nextColumn`（从 0 起算）。`limit` 默认 160 行，最多 500 行。`query` 按字面子串过滤。
 
+## 保存进度
+
+收到 `<live_compact_checkpoint>` 时，使用 `action: "checkpoint"` 并填写简短的 `summary`，记录已完成工作、遗留问题和下一步。可选的 `decisions`、`constraints`、`files`、`next` 和 `archives` 都是字符串数组。只引用本会话已有的归档编号。记录须小于 12,000 字节，保存后继续任务。省略 `summary` 可读取最近进度。
+
+原生压缩后，将恢复的 `<penro_directory>` 视为历史上下文，细节通过 `read` 核对。保存进度不授予折叠权限。
+
 ## 折叠已完成阶段
 
 任务接近完成或可省略的内容很少时，跳过折叠。常规 `fold` 或 `replace` 需要请求末尾的当前 `<live_compact_notice>`。必须单独调用上下文工具。使用 `changes: [{ start_id, end_id?, text }]`，按提示顺序提交 1 至 8 个连续区间。每个区间限于同一授权块和同一类型，包含中间所有列出的条目。不得跨越用户轮次或受保护轮次。

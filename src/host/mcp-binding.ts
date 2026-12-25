@@ -74,6 +74,11 @@ export function mcpBindingFingerprint(args: Record<string, unknown> | undefined)
     if (typeof args[key] === "string") picked[key] = args[key];
   }
   if (Array.isArray(args.sections)) picked.sections = canonicalJsonValue(args.sections);
+  if (picked.action === "checkpoint") {
+    for (const key of ["decisions", "constraints", "files", "next", "archives"]) {
+      if (args[key] !== undefined) picked[key] = canonicalJsonValue(args[key]);
+    }
+  }
 
   if (Object.keys(picked).length === 0) return undefined;
   return sha256(JSON.stringify(canonicalJsonValue(picked)));

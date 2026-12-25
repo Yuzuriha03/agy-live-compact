@@ -104,6 +104,12 @@ The panel writes changed, valid fields to the global `settings.json`. Clear a fi
 
 **Enable deterministic local cuts** controls `localCut`. Use the default to inherit the mode and environment. The language selector supports 30 locales. Save the preview to keep the selected language.
 
+### Resume after native compaction
+
+The plugin uses the most recent 20 positive input increases, capped at 12,000 tokens each. It warns once per cycle, 12,000 to 24,000 tokens before a default ceiling of 450,000. A smaller policy window or CLI threshold lowers that ceiling.
+
+The model can use `checkpoint` to save a summary, decisions, constraints, files and next steps. After compaction, `PreInvocation` restores the latest progress and up to 12 local references once in the same conversation. Without a saved checkpoint, only the available references return. Freezing pauses warnings and new saves while allowing recovery of earlier progress.
+
 ## Archival and recall
 
 The adapter checks tool ownership and the complete result before archiving. `penro-ingress.js` evaluates the threshold, preview, diagnostic excerpts and savings. The default floor for a file read is 12,000 estimated tokens. Errors have a dynamic floor of at least 8,000. `ingressMinTokens` can raise the floor. A failed backup leaves the original text intact.
