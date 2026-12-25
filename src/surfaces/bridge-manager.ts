@@ -31,6 +31,7 @@ export interface BridgeHealthStatus {
   shortenedGenerations?: number;
   idleMs?: number;
   updateAvailable?: boolean;
+  liveUpgrade?: boolean;
   upstreamDigest?: string;
 }
 
@@ -82,6 +83,7 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             return;
           }
           const { localCut, ingressOffload, stageFold } = info.layers ?? {};
+          const diskDigest = bridgeBundleDigest();
           resolve({
             alive: true, port, pid: info.pid, version: info.version, instance: info.instance,
             owner: info.owner === "mcp" || info.owner === "client" || info.owner === "startup" ? info.owner : "daemon",
@@ -95,7 +97,8 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : undefined,
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : undefined,
             idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : undefined,
-            updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
+            liveUpgrade: info.liveUpgrade === true,
+            updateAvailable: !!diskDigest && typeof info.bundleDigest === "string" && info.bundleDigest !== diskDigest,
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : undefined,
             mode: typeof info.mode === "string" ? info.mode : undefined,
             layers: typeof localCut === "boolean" && typeof ingressOffload === "boolean" && typeof stageFold === "boolean"

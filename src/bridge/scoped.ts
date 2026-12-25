@@ -26,9 +26,8 @@ async function startClientBridge(
 ) {
   const address = await openClientEndpoint(scope?.port);
   const worker = startHostedBridge(settings, {
-    scoped: true, port: address.port, instance: scope?.instance, socketPath: address.socketPath,
+    scoped: true, port: address.port, instance: scope?.instance, endpoint: address,
     codeAssistUpstream, geminiApiUpstream,
-    onListening: address.onListening, onUnavailable: address.onUnavailable,
   });
   let closed: Promise<void> | undefined;
   const close = () => closed ??= address.close(worker.close());

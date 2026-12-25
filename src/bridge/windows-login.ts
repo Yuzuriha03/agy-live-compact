@@ -12,8 +12,8 @@ export interface LoginSpec {
   taskDigest?: string;
 }
 
-type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect" | "upgrade";
-type LoginState = "absent" | "owned" | "published" | "conflict";
+type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect" | "upgrade" | "retire-old";
+type LoginState = "absent" | "owned" | "published" | "conflict" | "retired" | "busy";
 
 // The task must be able to restore the user endpoint even after an offline
 // uninstall removes the entire plugin. Share the same ownership checks with
@@ -246,6 +246,49 @@ if ($operation -eq 'remove') {
 
 $state = Inspect-Login
 if ($operation -eq 'inspect') { return $state }
+if ($operation -eq 'retire-old') {
+  # One-time handoff from installations predating private worker upgrades.
+  # Only an idle child of this registration's original supervisor may exit.
+  if ($state -ne 'published') { return 'conflict' }
+  $expected = $env:AGY_BRIDGE_HANDOFF | ConvertFrom-Json
+  $file = Join-Path $spec.dir 'bridge.pid'
+  $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+  if ($record.instance -cne $spec.id -or $record.port -ne $spec.port -or
+      $record.pid -ne $expected.pid -or $record.host -ne '127.0.0.1') { return 'conflict' }
+  $child = Get-Process -Id ([int]$record.pid)
+  $null = $child.Handle
+  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$record.pid)
+  $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ParentProcessId)
+  $start = $spec.node + ' --no-warnings ' + $spec.bundle + ' '
+  $tail = ' ' + $spec.id + ' ' + $spec.dir
+  if ($worker.ExecutablePath -ine $spec.node -or $parent.ExecutablePath -ine $spec.node -or
+      $parent.CreationDate -gt $worker.CreationDate -or
+      $worker.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-login' + $tail) -or
+      $parent.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-supervise' + $tail)) { return 'conflict' }
+  $journal = [IO.File]::ReadAllText((Join-Path $spec.dir 'bridge-login.json')) | ConvertFrom-Json
+  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port) { return 'conflict' }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($spec.bundle))
+    if ([BitConverter]::ToString($hash).Replace('-', '') -ine $expected.digest) { return 'conflict' }
+  } finally { $sha.Dispose() }
+  $request = [Net.HttpWebRequest]::Create($url + '/healthz')
+  $request.Proxy = $null
+  $request.KeepAlive = $false
+  $request.Timeout = 1500
+  $response = $request.GetResponse()
+  try {
+    $reader = [IO.StreamReader]::new($response.GetResponseStream())
+    $health = $reader.ReadToEnd() | ConvertFrom-Json
+  } finally { $response.Dispose() }
+  if (!$health.ok -or $health.service -ne 'agy-live-compact-bridge' -or $health.owner -ne 'startup' -or
+      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or $health.liveUpgrade -or
+      $health.workerStartedAt -ne $expected.startedAt -or $health.bundleDigest -eq $expected.digest -or
+      $child.HasExited) { return 'conflict' }
+  if ($health.activeRequests -ne 0 -or $health.idleMs -lt 1500) { return 'busy' }
+  $child.Kill()
+  return 'retired'
+}
 if ($operation -eq 'upgrade') {
   if ($state -ne 'published') { return $state }
   $task = Find-LoginTask
@@ -288,7 +331,9 @@ export function loginTaskDigest(spec: LoginSpec) {
   return createHash("sha256").update(args.replaceAll("\r", "")).digest("hex");
 }
 
-export async function windowsLogin(action: LoginAction, spec: LoginSpec): Promise<LoginState> {
+export async function windowsLogin(
+  action: LoginAction, spec: LoginSpec, handoff?: { pid: number; startedAt: string; digest: string },
+): Promise<LoginState> {
   const systemRoot = process.env.SystemRoot;
   if (process.platform !== "win32" || !systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
     throw Error("Windows Task Scheduler is unavailable");
@@ -315,12 +360,16 @@ export async function windowsLogin(action: LoginAction, spec: LoginSpec): Promis
   const powershell = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     windowsHide: true, timeout: 12_000,
-    env: { ...process.env, AGY_LOGIN_ACTION: action, AGY_LOGIN_DIGEST: spec.taskDigest ?? "" },
+    env: {
+      ...process.env, AGY_LOGIN_ACTION: action, AGY_LOGIN_DIGEST: spec.taskDigest ?? "",
+      AGY_BRIDGE_HANDOFF: handoff ? JSON.stringify(handoff) : "",
+    },
   });
   const state = stdout.trim();
   if (state === "denied") {
     throw Object.assign(Error("Windows Task Scheduler denied registration (EACCES)"), { code: "EACCES" });
   }
-  if (state === "absent" || state === "owned" || state === "published" || state === "conflict") return state;
+  if (state === "absent" || state === "owned" || state === "published" || state === "conflict" ||
+      state === "retired" || state === "busy") return state;
   throw Error("Unexpected Windows Task Scheduler response");
 }

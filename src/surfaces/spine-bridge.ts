@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ProxyResolver, describeRoute, isLocalHost, safeOrigin, upstreamBase, type OutboundRoute } from "../bridge/proxy.js";
 import { BridgeTransport } from "../bridge/transport.js";
 import { readStartupState } from "../bridge/startup-state.js";
-import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
+import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, publishListenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
 import net from "node:net";
 import path from "node:path";
 import { TLSSocket } from "node:tls";
@@ -28,6 +28,8 @@ export interface BridgeServerOptions {
   port?: number;
   /** Private worker channel. The AGY owner holds the public loopback port. */
   socketPath?: string;
+  /** Identifies the immutable worker image, even if a newer file is already on disk. */
+  bundleDigest?: string;
   /** Hosted workers take lifecycle commands from their owner. */
   hosted?: boolean | "startup";
   host?: string;
@@ -348,7 +350,8 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     }
   }
   const leaseOwner = { pid: process.pid, instance };
-  const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : undefined;
+  const privateWorker = !!opts.socketPath && !!opts.hosted;
+  const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : undefined);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
   const leases = new Map<string, number>();
@@ -626,6 +629,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           instance,
           workerStartedAt,
           bundleDigest,
+          ...(privateWorker && { liveUpgrade: true }),
           activeRequests,
           receivedRequests,
           receivedGenerations,
@@ -786,20 +790,13 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         server.off("error", reject);
         resolve();
       };
-      if (opts.socketPath && (opts.scoped || owner === "startup")) server.listen(opts.socketPath, ready);
+      if (opts.socketPath && opts.hosted) server.listen(opts.socketPath, ready);
       else server.listen(port, host, ready);
     });
     const address = server.address();
     if (address && typeof address !== "string") listenPort = address.port;
-    if (port !== 0 && (!opts.scoped || opts.hosted)) {
-      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: workerStartedAt };
-      const pending = pidFile + "." + instance + ".tmp";
-      try {
-        fs.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
-        fs.renameSync(pending, pidFile);
-      } finally {
-        fs.rmSync(pending, { force: true });
-      }
+    if (!privateWorker && port !== 0 && (!opts.scoped || opts.hosted)) {
+      publishListenerRecord(pidFile, listenPort, host, instance, workerStartedAt);
     }
   } catch (error) {
     if (idleTimer) clearInterval(idleTimer);
@@ -823,7 +820,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
-    if (!shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
+    if (!privateWorker && !shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
     for (const [key, expiry] of leases) {
       try {
         store.releaseGatewayLease(key, expiry, instance);
@@ -842,7 +839,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     shuttingDown = true;
     // Retire our record while the port is still exclusively held. A successor
     // may publish its own record while an accepted stream is draining.
-    if (port !== 0) removeListenerRecord(pidFile, instance);
+    if (!privateWorker && port !== 0) removeListenerRecord(pidFile, instance);
     if (idleTimer) clearInterval(idleTimer);
     // Stop accepting new work first. Keep the transport, leases and usage
     // tap alive until the last accepted response finishes or time runs out.

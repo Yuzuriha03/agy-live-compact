@@ -77,6 +77,8 @@ The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/
 
 Before compaction, the plugin can prompt the model to save progress once per cycle. The next invocation restores the latest checkpoint and up to 12 references in the same conversation.
 
+Bridge checks the installed bundle's hash even when the version number stays the same. It drains active requests, verifies the new worker and switches on the same port. If the new worker crashes within 10 seconds, the host can restore the previous build from memory.
+
 ## Archives and reference
 
 Archives and `settings.json` live under `~/.gemini/compaction-spine` by default. Set `SPINE_SHADOW_DIR` to choose another location. Use `find` to locate a passage, then `read` with the returned reference and line number to verify it.

@@ -45,7 +45,9 @@ When several hosts request the same port, the operating system decides which one
 
 The host restarts a crashed or unresponsive worker with backoff. Its heartbeat runs independently of upstream responses. Recovery can interrupt a stream. Each worker starts a fresh set of traffic counters.
 
-An updated bundle loads on the next worker start.
+The host checks the installed bundle's hash, including updates that keep the version number. It retains the port, lets active requests finish and verifies a candidate on a private channel. New connections move to the candidate only after it passes. If validation fails the old worker keeps serving while the host retries. A crash within 10 seconds of takeover can restore the previous build from memory. Exiting the host releases that copy.
+
+For the first upgrade of an older Windows logon instance, the updated MCP server starts a trial worker, verifies the task, instance, process and supervisor, then waits for idle before rebinding the port. This first handoff has a short interruption. Later updates switch workers inside the running host. Check `liveUpgrade` and `updateAvailable` in `cli bridge status --json`.
 
 ## Trace one generation
 

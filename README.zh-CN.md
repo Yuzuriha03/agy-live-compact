@@ -77,6 +77,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 每个压缩周期内，插件最多提醒模型一次保存进度。原生压缩完成后，下一次调用会在原会话中恢复最近的进度和最多 12 条归档引用。
 
+即使版本号相同，Bridge 也会按入口文件的哈希识别更新。等待在途请求结束并验证新工作进程后，在原端口切换。若接管后 10 秒内异常退出，宿主可从内存恢复上一份可用代码。
+
 ## 归档与使用参考
 
 归档和 `settings.json` 默认保存在 `~/.gemini/compaction-spine`。可通过 `SPINE_SHADOW_DIR` 指定其他位置。用 `find` 检索内容，再用 `read` 按返回的引用和行号核对原文。

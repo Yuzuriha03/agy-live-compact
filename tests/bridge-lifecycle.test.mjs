@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
@@ -111,8 +112,8 @@ async function fixture(t, opts = {}) {
 
 // Replace only the OS adapter in an isolated copy. No test can register a
 // real login task or touch a real user's environment, even on Windows.
-async function loginFixture(t) {
-  const f = await fixture(t, { directory: "agy-live-compact" });
+async function loginFixture(t, upstream) {
+  const f = await fixture(t, { directory: "agy-live-compact", upstream });
   f.env.GEMINI_HOME = path.dirname(f.shadow);
   const task = path.join(f.shadow, "test-task");
   const route = path.join(f.shadow, "test-route");
@@ -548,6 +549,108 @@ test("an in-place update is tolerated and uninstall releases a live MCP working 
   assert.equal((await client.exited)[0], 0);
   assert.equal(fs.existsSync(f.pid), false);
   await assert.rejects(fetch(f.url + "/healthz"));
+});
+
+const digest = source => createHash("sha256").update(source).digest("hex");
+
+test("a same-version update waits for a stream, then switches the login worker on the same port", async t => {
+  const end = Promise.withResolvers();
+  let posts = 0;
+  const upstream = http.createServer(async (req, res) => {
+    if (req.method !== "POST") return res.end("still routed");
+    posts++;
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write("data: start\n\n");
+    await end.promise;
+    res.end("data: end\n\n");
+  });
+  const f = await loginFixture(t, "http://127.0.0.1:" + await listen(upstream));
+  t.after(() => { end.resolve(); upstream.closeAllConnections(); upstream.close(); });
+  const client = await f.start();
+  const panel = await openSettings(client);
+  const state = (await panel.call({ enabled: true, revision: (await panel.read()).revision })).result.structuredContent;
+  const endpoint = fs.readFileSync(f.route, "utf8");
+  const health = async () => (await fetch(endpoint + "/healthz", { headers: { connection: "close" } })).json();
+  const first = await health();
+  const bundle = fs.readFileSync(f.bundle, "utf8");
+  const settings = fs.readFileSync(path.join(f.shadow, "settings.json"), "utf8");
+  assert.equal(first.instance, state.revision);
+  assert.equal(first.bundleDigest, digest(bundle));
+  await client.close();
+  const stream = await fetch(endpoint + "/v1internal:streamGenerateContent?alt=sse", { method: "POST", body: "{}" });
+  const reader = stream.body.getReader();
+  assert.equal(Buffer.from((await reader.read()).value).toString(), "data: start\n\n");
+  const upgrade = bundle + "\n// same plugin version, different build\n";
+  fs.writeFileSync(f.bundle, upgrade);
+  await delay(2400);
+  assert.equal((await health()).workerStartedAt, first.workerStartedAt);
+  end.resolve();
+  let text = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    text += Buffer.from(chunk.value).toString();
+  }
+  assert.equal(text, "data: end\n\n");
+  assert.equal(posts, 1);
+  const after = await until(async () => {
+    const h = await health();
+    return h.bundleDigest === digest(upgrade) && h;
+  }, "the login worker stayed on the old bundle", 15000);
+  assert.equal(after.version, first.version);
+  assert.equal(after.pid, first.pid);
+  assert.equal(after.instance, first.instance);
+  assert.notEqual(after.workerStartedAt, first.workerStartedAt);
+  assert.equal(fs.readFileSync(f.route, "utf8"), endpoint);
+  assert.equal(fs.readFileSync(path.join(f.shadow, "settings.json"), "utf8"), settings);
+  assert.equal(await (await fetch(endpoint + "/v1internal:loadCodeAssist")).text(), "still routed");
+  const next = await f.start();
+  const view = await openSettings(next);
+  await view.call({ enabled: false, revision: state.revision });
+  await next.close();
+  await until(() => !fs.existsSync(f.pid), "worker did not stop after upgrade");
+});
+
+test("failed candidates never replace a healthy MCP worker; an early crash rolls back the exact previous bytes", async t => {
+  const f = await fixture(t);
+  const initial = fs.readFileSync(f.bundle, "utf8");
+  const client = await f.start();
+  const first = await until(f.health, "initial worker missing");
+  const snapshot = fs.readFileSync(f.pid, "utf8");
+  fs.writeFileSync(f.bundle, initial);
+  await delay(1400);
+  assert.equal((await f.health()).workerStartedAt, first.workerStartedAt);
+  fs.writeFileSync(f.bundle, "export const incomplete = ");
+  await delay(1500);
+  assert.equal(fs.readFileSync(f.pid, "utf8"), snapshot);
+  assert.equal((await f.health()).bundleDigest, digest(initial));
+
+  const observed = path.join(f.shadow, "bad-health");
+  const invalid = initial.replace('service: "agy-live-compact-bridge",',
+    'service: (testFs.writeFileSync(' + JSON.stringify(observed) + ', "bad"), "wrong"),') +
+    '\nimport testFs from "node:fs";\n';
+  fs.writeFileSync(f.bundle, invalid);
+  await until(() => fs.existsSync(observed), "candidate was not health checked");
+  assert.equal((await f.health()).workerStartedAt, first.workerStartedAt);
+  assert.equal(fs.readFileSync(f.pid, "utf8"), snapshot);
+
+  fs.writeFileSync(f.bundle, initial);
+  const marker = injectWorkerFault(f, "process.exit(17);");
+  const nextHash = digest(fs.readFileSync(f.bundle));
+  await until(async () => (await f.health())?.bundleDigest === nextHash, "new worker did not take over");
+  fs.writeFileSync(marker, "crash");
+  const rollback = await until(async () => {
+    const h = await f.health();
+    return h?.bundleDigest === digest(initial) && h;
+  }, "the previous build was not restored");
+  assert.notEqual(rollback.workerStartedAt, first.workerStartedAt);
+  assert.equal(digest(fs.readFileSync(f.bundle)), nextHash);
+  const repaired = initial + "\n// repaired build\n";
+  fs.writeFileSync(f.bundle, repaired);
+  await until(async () => (await f.health())?.bundleDigest === digest(repaired), "a subsequent update was ignored");
+  assert.deepEqual((await client.rpc("ping")).result, {});
+  await client.close();
+  assert.equal(fs.existsSync(f.pid), false);
 });
 
 test("an installed plugin tracks disable after a partial manifest at startup", async t => {
