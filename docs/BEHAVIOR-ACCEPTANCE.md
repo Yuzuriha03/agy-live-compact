@@ -10,20 +10,37 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 The core uses commit `4800a97b1953385061340ee2454c27614f13f5e6`. The Windows environment used Node.js 24.22.1, Antigravity CLI 1.6.3 and 1.6.4, App 2.43.1 and IDE 2.10.0. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
 
-**Routed launches passed on all three clients.** With `launch`, CLI, App and IDE sent shorter requests and released their listeners on exit. Normal AGY startup could leave traffic on the original route despite a running MCP server and Bridge. All 72 live fork and isolation checks passed. Two DSH meters passed 32 comparisons each. CLI subscription coverage included automatic compaction, Thunder `attach`, two folds and cross-process replay. Desktop 512K blind recall covered native compaction.
+**Native startup did not pass routing verification.** Each CLI, App and IDE MCP server started Bridge. All three clients answered with 0 generation requests recorded. There was no routed request to establish local cuts, stage folding, the Thunder path or request usage feedback. Successful compression samples below used an endpoint bound before launch.
 
-## AGY ownership and request compression
+## Native AGY installation, launch and exit
+
+AGY CLI 1.6.4 installed and enabled the plugin in an isolated profile with `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`. `disable`, `enable` and `uninstall` succeeded. The App's Plugins → Installed → Live Compact menu offered Disable and Remove. Only the installed menu was checked. Marketplace installation remains unverified.
+
+All three ordinary launches used bundle SHA-256 `8ee0566389a276f977e7acd75ffbb93d6a978b6bc2f8c6891bdea71294dafbad`. The CLI installed a local directory with `agy plugin install` in an isolated profile. App and IDE used workspace plugins with separate names and archive directories. Hooks counted events only. Each host kept its native endpoint, read three synthetic files and repeated their final markers in reverse on the next turn.
+
+| Host | Session and cleanup | Bridge uploads / successes / shortened |
+| --- | --- | --- |
+| CLI 1.6.4 | Both turns were correct. The listener was ready before turn two. Disabling released it and re-enabling bound the original port. Turn three was correct. Uninstalling the enabled plugin released the listener and the CLI exited normally. | 0 / 0 / 0 |
+| App 2.43.1 | Both turns were correct in a new session, with 5 `PreInvocation` and 3 `PostToolUse` events. Removing the test directory with the App open cleared the listener record in about 2.4 seconds. The port was then free. | 0 / 0 / 0 |
+| IDE 2.10.0 | Both turns were correct in a new session, with 5 `PreInvocation` and 3 `PostToolUse` events. Closing the window exited the IDE and freed the port. | 0 / 0 / 0 |
+
+CLI 1.6.4 rejected `cloudCodeUrl`, `cloudCodeEndpoint`, `cloud_code_endpoint`, `CLOUD_CODE_URL` and `env` under `--settings`. Strict manifest validation reported ignored endpoint and environment fields. The `env` field in `mcp_config.json` applied only to the MCP child. Built-in hooks could append steps or stop execution but lacked fields for model routing or replacement of outgoing history.
+
+## Process-local controls for developers
+
+Two `agy.exe` processes used the same isolated profile, model, project, samples, prompt and build `8ee05663`. The first launched normally and held MCP. Both turns were correct with 0 generations observed. Only the second inherited `CLOUD_CODE_URL` pointing to the first listener. It answered both turns correctly with 3 successes, 1 shortened request and an estimated 6,801 tokens saved. The listener survived the second process and stopped with the first.
 
 All three `launch` tests used SHA-256 `74043e46b2974663372dda9f0391214360636bad91d93375481a142e619b6c2a`, an isolated archive, `fusion`, three synthetic files, `minTokens=2000`, `chunkMin=400`, `keepRounds=1` and `keepRoundTokens=2000`. Only uploaded requests with complete 2xx responses counted. Sizes compare normalized UTF-8 JSON. The DSH ledger supplied estimates. Provider billing requires separate evidence.
 
 | Launch command | Live result |
 | --- | --- |
-| Direct AGY launch with workspace MCP | CLI, App and IDE listened and answered. All three recorded 0 generations. Automatic routing through the usual entry point remains unverified. |
 | `launch cli` | CLI 1.6.4 installed from an isolated profile using `agy plugin install`. Both turns were correct with 3 successes, 1 shortened and about 6,806 tokens saved. `agy plugin disable` released the listener with the CLI open. No listener record remained after uninstall and exit. |
 | `launch ide` | IDE 2.10.0 resumed the session with three file results and returned the reversed markers and `IDE_READY`. The successful request shortened by about 6,805 estimated tokens. Normal exit left no listener or active lease. |
 | `launch app` | App 2.43.1 started cold after full background exit. Turn one read the files in order. After system resume and a model list refresh, the port stayed the same and counters restarted. The shorter second turn returned the reversed markers and `APP_OK`, saving about 6,806 tokens. Closing the window left the App and listener running. Ending the idle test instance cleared the listener and all leases. |
 
-AGY managed MCP over standard input and output. MCP took over in 1.33 seconds after forced launcher termination. A stalled worker recovered at the same endpoint in 6.22 seconds. These single-machine tests also covered port conflicts, concurrent handoff, draining streams, disablement and removal. [Lifecycle](../tests/bridge-lifecycle.test.mjs) · [Proxy routing](../tests/bridge-routing.test.mjs)
+## Lifecycle and recovery
+
+An isolated build `8ee05663` used MCP over standard input and output. After a forced launcher exit, the surviving MCP process reclaimed the address in 1.37 seconds. A stalled worker recovered in 5.95 seconds on this machine. Tests also covered port conflicts, concurrent handoff, draining streams, disablement by installation path, reclaiming leases after a crash and clearing dead JSON writer locks. [Lifecycle](../tests/bridge-lifecycle.test.mjs) · [Proxy routing](../tests/bridge-routing.test.mjs) · [Storage](../tests/fork-storage.test.mjs)
 
 ## Compression and recovery with a CLI subscription
 
@@ -88,7 +105,7 @@ The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all 
 
 Integration numbers refer to the ordered output of `integration.test.mjs`. For other suites, locate the named test in the linked file. A single run may establish several conditions. [integration.test.mjs](../tests/integration.test.mjs)
 
-With `SPINE_UPSTREAM_REF_DIR` set, `npm test` passed 246 cases with zero failures, cancellations or skips. Type checking and strict validation passed. Counts include subtests and script totals. All 13,440 `midTurnSkipReason` combinations count as one test. Metering ran separately.
+The `npm test` run with `SPINE_UPSTREAM_REF_DIR` set passed 250 cases, with zero failures, cancellations or skips. Type checking and strict plugin validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Separate metering runs passed all 20 fixed samples and 32 comparisons for each of two DSH reference versions.
 
 All 10 initial Penro audit cases reproduced discrepancies. The fixes passed those cases and 4 new boundary cases. Run `node --test tests/penro-audit.test.mjs` to repeat them.
 

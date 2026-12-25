@@ -489,6 +489,7 @@ export async function handleRpcMessage(
   settings: LiveCompactSettings = loadSettings(),
 ): Promise<void> {
   const send = (payload: Record<string, unknown>) => {
+    if (!process.stdout.writable) return;
     const json = JSON.stringify(payload);
     if (framingMode === "content-length") {
       const byteLen = Buffer.byteLength(json, "utf8");
@@ -551,6 +552,7 @@ export async function handleRpcMessage(
       inFlight.set(msg.id, abort);
       try {
         const store = await getStore();
+        if (abort.signal.aborted) return;
         const metaExec = contextFromMcpMeta(msg.params?._meta);
         const exec: ToolExecutionContext = {
           ...metaExec,
@@ -605,22 +607,43 @@ export async function handleRpcMessage(
 
 export async function runMcpServer(bridge?: { signal: AbortSignal; close(): Promise<void> }): Promise<void> {
   const settings = loadSettings();
-  let storeInstance: ISpineStore | null = null;
+  let closed = false;
+  let store: Promise<ISpineStore> | undefined;
   const inFlight = new Map<string | number, AbortController>();
+  const pending = new Set<Promise<void>>();
 
-  const getStore = async (): Promise<ISpineStore> => {
-    if (!storeInstance) {
-      storeInstance = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
+  function getStore(): Promise<ISpineStore> {
+    if (closed) return Promise.reject(Error("MCP server is closing"));
+    // Fold exclusion is keyed by store identity, including concurrent first calls.
+    if (!store) {
+      store = openSpineStore(settings.shadowDir, settings.shadowMaxBytes).catch(error => {
+        store = undefined;
+        throw error;
+      });
     }
-    return storeInstance;
-  };
+    return store;
+  }
+
+  function dispatch(body: string, framing: "line" | "content-length") {
+    let message: JsonRpcRequest;
+    try {
+      message = JSON.parse(body);
+    } catch {
+      return;
+    }
+    const task = handleRpcMessage(message, getStore, framing, inFlight, settings);
+    pending.add(task);
+    const finished = () => pending.delete(task);
+    void task.then(finished, finished);
+  }
 
   let buffer = Buffer.alloc(0);
 
   process.stdin.on("data", (chunk: Buffer) => {
+    if (closed) return;
     buffer = Buffer.concat([buffer, chunk]);
 
-    while (buffer.length > 0) {
+    while (!closed && buffer.length > 0) {
       const headerProbe = buffer.subarray(0, Math.min(32, buffer.length)).toString("ascii");
       if (headerProbe.toLowerCase().startsWith("content-length:")) {
         const sepIdx = buffer.indexOf("\r\n\r\n");
@@ -632,54 +655,43 @@ export async function runMcpServer(bridge?: { signal: AbortSignal; close(): Prom
         if (buffer.length < totalFrameLen) break;
         const jsonBody = buffer.subarray(sepIdx + 4, totalFrameLen).toString("utf8");
         buffer = buffer.subarray(totalFrameLen);
-        try {
-          const parsed = JSON.parse(jsonBody) as JsonRpcRequest;
-          void handleRpcMessage(parsed, getStore, "content-length", inFlight, settings);
-        } catch {
-          // Ignore malformed frame
-        }
+        dispatch(jsonBody, "content-length");
       } else {
         const nlIdx = buffer.indexOf(0x0a);
         if (nlIdx === -1) break;
         const line = buffer.subarray(0, nlIdx).toString("utf8").trim();
         buffer = buffer.subarray(nlIdx + 1);
         if (!line) continue;
-        try {
-          const parsed = JSON.parse(line) as JsonRpcRequest;
-          void handleRpcMessage(parsed, getStore, "line", inFlight, settings);
-        } catch {
-          // Ignore non-JSON lines
-        }
+        dispatch(line, "line");
       }
     }
   });
 
-  let closed = false;
+  async function closeStore() {
+    // Cancelled tools may still be unwinding a fold or waiting for the first open.
+    await Promise.allSettled(pending);
+    (await store)?.close();
+  }
+
   const cleanup = async () => {
     if (closed) return;
     closed = true;
     process.stdin.pause();
     for (const controller of inFlight.values()) controller.abort();
     inFlight.clear();
-    let exitCode = 0;
-    try {
-      storeInstance?.close();
-    } catch {
-      exitCode = 1;
-    }
-    storeInstance = null;
-    try {
-      await bridge?.close();
-    } catch {
-      exitCode = 1;
-    }
-    process.exit(exitCode);
+    const results = await Promise.allSettled([
+      closeStore(),
+      Promise.resolve().then(() => bridge?.close()),
+    ]);
+    process.exit(results.some(result => result.status === "rejected") ? 1 : 0);
   };
 
   bridge?.signal.addEventListener("abort", cleanup, { once: true });
   process.stdin.on("end", cleanup);
   process.stdin.on("close", cleanup);
   process.stdin.on("error", cleanup);
+  process.stdout.on("error", cleanup);
+  process.stdout.on("close", cleanup);
   process.on("SIGINT", cleanup);
   process.on("SIGTERM", cleanup);
   if (bridge?.signal.aborted) await cleanup();

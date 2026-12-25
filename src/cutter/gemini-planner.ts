@@ -637,7 +637,8 @@ export function applyGeminiLocalCuts(
   store: ISpineStore,
   urlPath = "",
   nowMs = Date.now(),
-  onGatewayLease?: (session: string, until: number) => void
+  onGatewayLease?: (session: string, until: number) => void,
+  leaseOwner?: { pid: number; instance: string },
 ): LocalCutOutcome {
   const env = extractProtocolEnvelope(payload, urlPath);
   const origContents = env.contents;
@@ -693,7 +694,7 @@ export function applyGeminiLocalCuts(
       skipReason: "session-empty",
     };
   }
-  const sess = store.touchGatewayLease(conversationKey, 600_000, settings.mode);
+  const sess = store.touchGatewayLease(conversationKey, 600_000, settings.mode, leaseOwner);
   onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
 
   // Hydrate upstream `PolicyController` + `SessionEstimators` upfront so persistent `firstStepPrefixCommit`

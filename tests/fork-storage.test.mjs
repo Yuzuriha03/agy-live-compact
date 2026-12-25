@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -86,7 +87,57 @@ function grantFor(blob, ownerId, step) {
   };
 }
 
+test("json: a crashed writer's lock can be reclaimed without losing previously committed data", async t => {
+  await withTempDir(t, async dir => {
+    const store = await jsonModule.openSpineStore(dir, 2_000_000);
+    try {
+      const text = "saved before writer exit";
+      saveBlob(store, "parent", "ingress:archived", text);
+      const exited = spawnSync(process.execPath, ["--version"], { windowsHide: true });
+      assert.equal(exited.status, 0);
+      const lock = store.dbPath + ".lock";
+      fs.mkdirSync(lock);
+      fs.writeFileSync(path.join(lock, `owner-${exited.pid}-${randomUUID()}`), "");
+
+      const session = store.touchGatewayLease("next", 60_000);
+      assert.equal(store.getSessionState("next").gatewayActiveUntil, session.gatewayActiveUntil);
+      assert.equal(store.getScopedBlob("ingress:archived", "parent", false)?.rawText, text);
+      assert.equal(fs.readdirSync(dir).some(name => name.includes(".lock")), false);
+    } finally {
+      store.close();
+    }
+  });
+});
+
 for (const backend of backends) {
+  test(`${backend.name}: stale session snapshots and previous owners cannot alter a live Bridge lease`, async t => {
+    await withTempDir(t, async dir => {
+      const oldProcess = spawnSync(process.execPath, ["--version"], { windowsHide: true });
+      assert.equal(oldProcess.status, 0);
+      const live = { pid: process.pid, instance: "live" };
+      const dead = { pid: oldProcess.pid, instance: "closed" };
+      const store = await backend.open(dir, 2_000_000);
+      try {
+        const snapshot = store.getSessionState("active");
+        const session = store.touchGatewayLease("active", 600_000, "fusion", live);
+        store.upsertSessionState(snapshot);
+        store.releaseGatewayLease("active", session.gatewayActiveUntil, dead.instance);
+        assert.equal(store.getSessionState("active").gatewayActiveUntil, session.gatewayActiveUntil);
+        store.touchGatewayLease("abrupt", 600_000, "fusion", dead);
+        const legacy = store.touchGatewayLease("legacy", 600_000);
+        const next = await backend.open(dir, 2_000_000);
+        try {
+          assert.equal(next.getSessionState("abrupt").gatewayActiveUntil, 0);
+          assert.equal(next.getSessionState("legacy").gatewayActiveUntil, legacy.gatewayActiveUntil);
+          assert.equal(next.getSessionState("active").gatewayActiveUntil, session.gatewayActiveUntil);
+          next.releaseGatewayLease("active", session.gatewayActiveUntil, live.instance);
+          store.upsertSessionState(session);
+          assert.equal(next.getSessionState("active").gatewayActiveUntil, 0);
+        } finally { next.close(); }
+      } finally { store.close(); }
+    });
+  });
+
   test(`${backend.name}: lineage persistence is immutable, idempotent, independent of aliases and strict scope`, async (t) => {
     await withTempDir(t, async (dir) => {
       const store = await backend.open(dir, 2_000_000);

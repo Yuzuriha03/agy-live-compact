@@ -328,6 +328,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : undefined);
 
   const instance = opts.instance ?? randomUUID();
+  const leaseOwner = { pid: process.pid, instance };
   const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : undefined;
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
@@ -663,7 +664,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           const parsed = JSON.parse(decodedBuf.toString("utf8")) as DualProtocolGeminiPayload;
           // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
-          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease);
+          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
           forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
           retrySummary = outcome.retrySummary;
           bodyWasRewritten = true;
@@ -753,10 +754,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
-    if (port !== 0) removeListenerRecord(pidFile, instance);
+    if (!shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
     for (const [key, expiry] of leases) {
       try {
-        store.releaseGatewayLease(key, expiry);
+        store.releaseGatewayLease(key, expiry, instance);
       } catch {
         // If storage is unavailable the existing TTL still bounds the lease.
       }
@@ -770,6 +771,9 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   bridgeServer.closeAll = (graceMs = 0) => {
     if (closing) return closing;
     shuttingDown = true;
+    // Retire our record while the port is still exclusively held. A successor
+    // may publish its own record while an accepted stream is draining.
+    if (port !== 0) removeListenerRecord(pidFile, instance);
     if (idleTimer) clearInterval(idleTimer);
     // Stop accepting new work first. Keep the transport, leases and usage
     // tap alive until the last accepted response finishes or time runs out.

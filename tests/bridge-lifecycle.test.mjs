@@ -31,7 +31,7 @@ async function until(probe, label, ms = 12000) {
 
 async function fixture(t, opts = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "AGY host "));
-  const plugin = opts.installed ? path.join(base, "config", "plugins", "agy-live-compact") : path.join(base, "plugin");
+  const plugin = opts.directory ? path.join(base, "config", "plugins", opts.directory) : path.join(base, "plugin");
   const shadow = path.join(base, "data");
   const manifest = path.join(plugin, "plugin.json");
   const bundle = path.join(plugin, "dist", "agy-live-compact.mjs");
@@ -313,7 +313,7 @@ test("an in-place update is tolerated and uninstall releases a live MCP working 
 });
 
 test("AGY's plugin switch releases an installed Bridge even if stdio stays open", async t => {
-  const f = await fixture(t, { installed: true });
+  const f = await fixture(t, { directory: "agy-live-compact" });
   const config = path.resolve(f.plugin, "..", "..", "config.json");
   const host = await f.start();
   const first = await until(f.health, "listener missing");
@@ -334,6 +334,19 @@ test("AGY's plugin switch releases an installed Bridge even if stdio stays open"
   const next = await f.start();
   assert.notEqual((await until(f.health, "re-enable did not start Bridge")).instance, first.instance);
   await next.close();
+});
+
+test("AGY uses the installation directory to disable a Marketplace plugin", async t => {
+  const directory = "-1880191";
+  const f = await fixture(t, { directory });
+  const config = path.resolve(f.plugin, "..", "..", "config.json");
+  fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } }));
+  const host = await f.start();
+  await until(f.health, "installation was disabled by a different plugin");
+  fs.writeFileSync(config, JSON.stringify({ plugins: { [directory]: { enabled: false } } }));
+  await until(() => host.child.exitCode !== null, "directory-specific switch ignored");
+  assert.equal((await host.exited)[0], 0);
+  assert.ok(!fs.existsSync(f.pid));
 });
 
 test("MCP shutdown drains the accepted stream and removes only its own listener", async t => {
@@ -473,4 +486,16 @@ test("actual forwarded bodies, completed replies and shorter uploads have separa
   assert.equal(await activeLeases(), 1);
   await host.close();
   assert.equal(await activeLeases(), 0);
+
+  const next = await f.start();
+  await until(f.health, "second owner missing");
+  assert.equal((await post([first])).status, 200);
+  assert.equal(await activeLeases(), 1);
+  next.child.kill("SIGKILL");
+  await next.exited;
+  assert.equal(await activeLeases(), 0, "after abrupt host exit, the next store open must release the lease");
+  const last = await f.start();
+  assert.equal((await until(f.health, "new host did not replace stale PID")).pid, last.child.pid);
+  await last.close();
+  assert.ok(!fs.existsSync(f.pid));
 });
