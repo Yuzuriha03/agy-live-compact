@@ -1,4 +1,6 @@
 declare module "dsh:planner" {
+  export function reserveStep(session: { id: string }, phase: "mid-turn" | "turn-end", seq: number):
+    { committed: boolean; finish(): void } | null;
   type Todo = { index: number; open: boolean };
   export function visibleTodoUpdates(session: unknown, nodes: number[]): Todo[];
   export function protectedTodoIndex(updates: Todo[], start: number, end: number): number;

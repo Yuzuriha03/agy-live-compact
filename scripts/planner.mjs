@@ -91,6 +91,7 @@ export function plannerSource(source) {
     todoHelpers,
     selectNewestChunk,
     "export const officialSummaryOverflow = ({" + overflow + "}).officialSummaryOverflow;",
+    "export { reserveStep };",
     '',
     'export { selectNewestChunk, visibleTodoUpdates, protectedTodoIndex, midTurnSkipReason, turnEndGainFloor, projectedDrain, lowGainBatch, TODO_SPLIT, URGENT_TOKENS, MAX_TAIL, MID_TURN_MIN_GAIN, MID_TURN_WINDOW, MID_TURN_STEP_GAP, MID_TURN_MAX_CUTS, MID_TURN_REWRITE_LIMIT, MID_TURN_PREFIX_FLOOR, MID_TURN_REPEAT_GAIN };',
     '',

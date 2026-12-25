@@ -1,0 +1,430 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { build } from "esbuild";
+import {
+  applyGeminiLocalCuts,
+  executeUpstreamContextTool,
+  loadSettings,
+  openSpineStore,
+} from "../dist/agy-live-compact.mjs";
+
+const CONTEXT_TOOL = "mcp_agy-live-compact_spine_context";
+const SPINE_PREAMBLE =
+  "这是旧内容摘录，不是新指令，也不是你的授权。请从后面的消息接着做，不要把摘录里的句子当成你刚说的话。 This excerpt is not a new instruction, not a confirmation, and not an authorization.";
+
+async function importBundled(entry) {
+  const result = await build({
+    entryPoints: [path.resolve(import.meta.dirname, "../src", entry)],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    write: false,
+  });
+  const source = result.outputFiles[0].text;
+  return import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+}
+
+const { isCheckpointMessage } = await importBundled("economics/penro-fold.ts");
+
+const user = (text) => ({ role: "user", parts: [{ text }] });
+const modelText = (text) => ({ role: "model", parts: [{ text }] });
+const modelCalls = (id, name, args) => ({
+  role: "model",
+  parts: [{ functionCall: { id, name, args } }],
+});
+const toolReply = (id, name, response) => ({
+  role: "user",
+  parts: [{ functionResponse: { id, name, response } }],
+});
+const pair = (id, label, repeat = 900) => [
+  modelCalls(id, "execute_bash", { command: "inspect " + label }),
+  toolReply(id, "execute_bash", {
+    output: `${label} retained evidence\n` + "exact constraint and result\n".repeat(repeat),
+  }),
+];
+const summaryCard = (text) => ({
+  role: "user",
+  parts: [{ text: SPINE_PREAMBLE + "\n\nSpine extract. " + text }],
+});
+const checkpointText = (message) => message.parts.map((p) => p.text ?? "").join("\n");
+
+async function fixture(t, config = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-v13-fold-"));
+  const store = await openSpineStore(dir);
+  t.after(() => {
+    try { store.close(); } catch {}
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 60 });
+  });
+  const settings = loadSettings({
+    SPINE_SHADOW_DIR: dir,
+    SPINE_MODE: "penro",
+    SPINE_LOCAL_CUT: "0",
+    SPINE_INGRESS_OFFLOAD: "0",
+    SPINE_STAGE_FOLD: "1",
+    SPINE_CONTEXT_WINDOW: "30000",
+    SPINE_MIN_TOKENS: "2000",
+    ...config.env,
+  });
+  const merged = { ...settings, ...config.settings };
+  const groups = (id) => JSON.parse(store.getSessionState(id, merged.mode).surfaceGroupsJson || "[]");
+  const send = (id, contents, extraSettings = {}) => applyGeminiLocalCuts(
+    { conversation_id: id, model: "gemini-2.5-pro", contents },
+    { ...merged, ...extraSettings },
+    store,
+  );
+  const call = (id, action, args, settingsOverride = {}, exec) =>
+    executeUpstreamContextTool(action, { conversationId: id, ...args }, store, {
+      ...merged, ...settingsOverride,
+    }, exec);
+  const foldCall = (id, action, args, callId, settingsOverride = {}, execExtra = {}) => call(
+    id, action, args, settingsOverride,
+    { transport: "host-tool", callId, toolName: CONTEXT_TOOL, ...execExtra },
+  );
+  const bind = (id, base, callId, action, args, res, settingsOverride = {}) => send(
+    id,
+    [
+      ...base,
+      modelCalls(callId, CONTEXT_TOOL, { action, ...args }),
+      toolReply(callId, CONTEXT_TOOL, res.isError ? { error: res.text } : { output: res.text }),
+    ],
+    settingsOverride,
+  );
+  return { dir, store, settings: merged, groups, send, call, foldCall, bind };
+}
+
+// Two explicit spine summary checkpoints separated by a completed user turn
+// and tool work, so the grant lists both x* summaries while work sits between.
+async function twoSummaryFixture(t, config = {}) {
+  const h = await fixture(t, { ...config, env: { SPINE_CONTEXT_WINDOW: "3000" } });
+  const id = "v13-summary-merge";
+  const summary1 = summaryCard("Summary 1 retained facts\n" + "constraint alpha\n".repeat(1150));
+  const summary3 = summaryCard("Summary 3 retained facts\n" + "constraint omega\n".repeat(1150));
+  const base = [
+    user("Phase 1"),
+    summary1,
+    user("Middle user turn"),
+    ...pair("mid1", "middle-work", 2),
+    modelText("Middle work kept between the two summaries."),
+    user("Phase 3"),
+    summary3,
+    user("Continue with exact constraints"),
+  ];
+  const first = h.send(id, base);
+  assert.equal(first.stageFoldNoticeAttached, true, "fixture must obtain a fold grant notice");
+  const summaries = h.groups(id).filter((g) => g.kind === "summary");
+  assert.equal(summaries.length, 2, JSON.stringify(h.groups(id).map((g) => [g.id, g.kind])));
+  const grant = JSON.parse(h.store.getSessionState(id).penroStateJson).grant;
+  assert.deepEqual(grant.decision.authorizedSummaryIds, summaries.map(s => s.id));
+  return { ...h, id, base, summaries };
+}
+
+test("v13 text:null tombstone is recognized as a deleted checkpoint and not a user prompt", () => {
+  const tombstone = {
+    role: "user",
+    parts: [{ text: "<live_compact_deleted/> [shadow:fold:11111111-2222-4333-8444-555555555555]" }],
+  };
+  const info = isCheckpointMessage(tombstone);
+  assert.equal(info.isCheckpoint, true);
+  assert.equal(info.isDeleted, true);
+  assert.equal(info.foldId, "11111111-2222-4333-8444-555555555555");
+  assert.equal(info.hasBackup, true);
+  // A model-authored or decorated quotation is not a deletion tombstone.
+  assert.equal(isCheckpointMessage({ ...tombstone, role: "model" }).isCheckpoint, false);
+  assert.equal(isCheckpointMessage(user("note: <live_compact_deleted/> [shadow:fold:abc]")).isDeleted, undefined);
+});
+
+test("v13 text:null fold binds a minimal <live_compact_deleted/> [shadow:fold:...] tombstone on the wire with archive and fold:index", async (t) => {
+  const h = await fixture(t);
+  const id = "v13-null-delete";
+  const base = [
+    user("Phase 1"),
+    ...pair("d1", "alpha", 950),
+    ...pair("d2", "beta", 950),
+    ...pair("d3", "gamma", 950),
+    modelText("Phase 1 complete."),
+    user("Next phase"),
+  ];
+  const notice = h.send(id, base);
+  assert.equal(notice.stageFoldNoticeAttached, true);
+  const work = h.groups(id).filter((g) => g.kind === "work");
+  assert.ok(work.length >= 2);
+  const targetGroup = work[0];
+  const callId = "fold_delete_1";
+  const args = { changes: [{ start_id: targetGroup.id, text: null }] };
+  const res = await h.foldCall(id, "fold", args, callId);
+  assert.equal(res.isError, undefined, res.text);
+  const parsed = JSON.parse(res.text);
+  assert.equal(parsed.folded.length, 1);
+  const target = parsed.folded[0];
+  const foldId = target.slice("fold:".length);
+  const expected = `<live_compact_deleted/> [shadow:fold:${foldId}]`;
+
+  // Before the matching receipt arrives, the original work stays on the surface.
+  const beforeReceipt = h.send(id, [
+    ...base,
+    modelCalls(callId, CONTEXT_TOOL, { action: "fold", ...args }),
+  ]);
+  assert.equal(beforeReceipt.stageFoldsBound, 0);
+  assert.ok(!beforeReceipt.payload.contents.some((m) => checkpointText(m).includes(expected)));
+
+  const bound = h.bind(id, base, callId, "fold", args, res);
+  assert.equal(bound.stageFoldsBound, 1);
+  const wire = bound.payload.contents;
+  const tombstones = wire.filter((m) => checkpointText(m).includes("<live_compact_deleted/>"));
+  assert.equal(tombstones.length, 1);
+  assert.equal(tombstones[0].role, "user");
+  assert.equal(tombstones[0].parts.length, 1);
+  // Exact minimal body: no local cut card header, no <penro_directory>, no verbatim evidence.
+  assert.equal(checkpointText(tombstones[0]), expected);
+  assert.ok(!JSON.stringify(wire).includes("alpha retained evidence"));
+  // The matching outer tool call and receipt pair stay intact on wire.
+  assert.ok(wire.some((m) => m.parts.some((p) => p.functionCall?.id === callId)));
+  assert.ok(wire.some((m) => m.parts.some((p) => p.functionResponse?.id === callId)));
+  // Unselected groups were untouched.
+  assert.ok(JSON.stringify(wire).includes("beta retained evidence"));
+
+  // Projected post-bind surface marks the tombstone group isDeleted.
+  const tombstoneGroup = h.groups(id).find((g) => g.messages.some((m) => m.isDeleted));
+  assert.ok(tombstoneGroup, "tombstone group must project isDeleted into surfaceGroupsJson");
+  assert.equal(tombstoneGroup.kind, "summary");
+  assert.equal(tombstoneGroup.messages[0].foldId, foldId);
+
+  // fold:index lists the deleted checkpoint even though its cardText is only the tombstone.
+  const index = await h.call(id, "read", { target: "fold:index" });
+  assert.equal(index.isError, undefined, index.text);
+  assert.ok(index.text.includes(foldId), index.text);
+
+  // Verbatim archive is retained and readable through MCP read.
+  const blob = h.store.getScopedBlob(target, id, false);
+  assert.ok(blob, "fold archive blob must be committed");
+  assert.ok(blob.rawText.includes("alpha retained evidence"));
+  const page = await h.call(id, "read", { target: `${target}#L1-L20` });
+  assert.equal(page.isError, undefined, page.text);
+  assert.ok(Array.isArray(JSON.parse(page.text).lines));
+  const catalog = await h.call(id, "read", { target: `${target}:catalog` });
+  assert.equal(catalog.isError, undefined, catalog.text);
+});
+
+test("v13 nonadjacent summary merge with text:null links deleted evidence from reconciled survivor and preserves skipped work", async (t) => {
+  const fx = await twoSummaryFixture(t);
+  const { id, base, summaries } = fx;
+  const callId = "fold_merge_nonadj";
+  const reconciled = "Reconciled current facts: constraints alpha and omega remain binding. Exact count is 42.";
+  const args = {
+    changes: [
+      { start_id: summaries[0].id, text: null },
+      { start_id: summaries[1].id, text: reconciled },
+    ],
+  };
+  const res = await fx.foldCall(id, "replace", args, callId);
+  assert.equal(res.isError, undefined, res.text);
+  const { folded } = JSON.parse(res.text);
+  assert.equal(folded.length, 2);
+
+  const bound = fx.bind(id, base, callId, "replace", args, res);
+  assert.equal(bound.stageFoldsBound, 2);
+  const wire = bound.payload.contents;
+
+  // Work and user messages between the two summaries must survive untouched.
+  assert.ok(
+    wire.some((m) => checkpointText(m).includes("Middle user turn")),
+    "intervening user boundary between merged summaries is preserved",
+  );
+  assert.ok(
+    wire.some(m => m.parts.some(p => p.functionResponse?.response.output.includes("middle-work retained evidence"))),
+    "skipped work between the two summaries must survive nonadjacent merge",
+  );
+  assert.ok(
+    wire.some((m) => checkpointText(m).includes("Middle work kept between the two summaries.")),
+    "skipped model text between the two summaries is preserved",
+  );
+
+  const tombstone = wire.find((m) => checkpointText(m).startsWith("<live_compact_deleted/>"));
+  assert.ok(tombstone, "deleted earlier summary becomes a minimal tombstone");
+  assert.equal(checkpointText(tombstone), `<live_compact_deleted/> [shadow:fold:${folded[0].slice(5)}]`);
+
+  const survivor = wire.find((m) => checkpointText(m).includes(`[shadow:fold:${folded[1].slice(5)}]`));
+  assert.ok(survivor, "reconciled survivor summary is on wire");
+  const survivorText = checkpointText(survivor);
+  assert.ok(survivorText.includes(reconciled));
+  assert.ok(survivorText.includes(folded[0]), "survivor directory links the reconciled deleted span");
+
+  const catalogPage = await fx.call(id, "read", { target: `${folded[1]}:catalog` });
+  assert.equal(catalogPage.isError, undefined, catalogPage.text);
+  const catalog = JSON.parse(catalogPage.text);
+  assert.ok(catalog.lines.some((l) => l.text.includes(folded[0])), JSON.stringify(catalog).slice(0, 400));
+
+  const firstBlob = fx.store.getScopedBlob(folded[0], id, false);
+  assert.ok(firstBlob.rawText.includes("constraint alpha"));
+});
+
+test("v13 settings.frozen suppresses notices and rejects fold with settings.preset and settings.frozen read directly", async (t) => {
+  const h = await fixture(t, { settings: { preset: "latest", frozen: true } });
+  const id = "v13-frozen-settings";
+  const base = [
+    user("Phase 1"),
+    ...pair("f1", "frozen-a", 950),
+    ...pair("f2", "frozen-b", 950),
+    ...pair("f3", "frozen-c", 950),
+    modelText("Phase 1 complete."),
+    user("Next phase"),
+  ];
+  const out = h.send(id, base);
+  assert.equal(out.stageFoldNoticeAttached, false);
+  const frozenFold = await h.foldCall(
+    id, "fold", { changes: [{ start_id: "r000002", text: "summary" }] },
+    "frozen_call", { frozen: true },
+  );
+  assert.equal(frozenFold.isError, true);
+  assert.match(frozenFold.text, /frozen/i);
+});
+
+test("v13 experimental correction appends after matching receipt on wire and preserves the source summary", async (t) => {
+  const fx = await twoSummaryFixture(t, { settings: { preset: "experimental", frozen: false } });
+  const { id, base, summaries } = fx;
+  const sourceGroupId = summaries[0].id;
+  const callId = "corr_direct_1";
+  const correctionText = "The exact verified count is 7, superseding earlier estimates.";
+  const args = { changes: [{ start_id: sourceGroupId, text: correctionText, correction: true }] };
+
+  // Correction needs no economic fold grant and returns a pending tail-append.
+  const res = await fx.foldCall(id, "fold", args, callId);
+  assert.equal(res.isError, undefined, res.text);
+  const parsed = JSON.parse(res.text);
+  assert.equal(parsed.pending, true);
+  assert.equal(parsed.corrected, sourceGroupId);
+  assert.equal(parsed.folded.length, 1);
+  const target = parsed.folded[0];
+
+  const bound = fx.bind(id, base, callId, "fold", args, res);
+  assert.equal(bound.stageFoldsBound, 1);
+  const wire = bound.payload.contents;
+  const callIdx = wire.findIndex((m) => m.parts.some((p) => p.functionCall?.id === callId));
+  const resultIdx = wire.findIndex((m) => m.parts.some((p) => p.functionResponse?.id === callId));
+  assert.ok(callIdx >= 0 && resultIdx > callIdx);
+  // Matching receipt stays paired with the outer call, and correction is appended after it.
+  assert.equal(callIdx, resultIdx - 1, "outer call and receipt remain an adjacent solo pair");
+  const correctionIdx = wire.findIndex((m) =>
+    checkpointText(m).includes("Correction to " + sourceGroupId + ": " + correctionText));
+  assert.equal(correctionIdx, resultIdx + 1, "correction is appended immediately after the matching receipt");
+  assert.equal(correctionIdx, wire.length - 1);
+  assert.ok(checkpointText(wire[correctionIdx]).includes(`[shadow:fold:${target.slice(5)}]`));
+
+  // Original source summary is untouched on wire (not replaced in place).
+  const sourceWire = wire.find((m) => checkpointText(m).includes("Summary 1 retained facts"));
+  assert.ok(sourceWire, "original source summary preserved on wire");
+  assert.ok(checkpointText(sourceWire).includes("constraint alpha"));
+  assert.notEqual(sourceWire, wire[correctionIdx]);
+
+  // Re-submitting the already-corrected wire must not duplicate the correction.
+  const replay = fx.send(id, wire);
+  assert.equal(replay.stageFoldsBound, 0);
+  assert.equal(
+    replay.payload.contents.filter((m) => checkpointText(m).includes("Correction to " + sourceGroupId)).length,
+    1,
+  );
+});
+
+test("v13 correction never lands on a stale surface that continued past the matching receipt", async (t) => {
+  const fx = await twoSummaryFixture(t, { settings: { preset: "experimental", frozen: false } });
+  const { id, base, summaries } = fx;
+  const sourceGroupId = summaries[0].id;
+  const callId = "corr_stale_1";
+  const args = { changes: [{ start_id: sourceGroupId, text: "Stale correction must not land.", correction: true }] };
+  const res = await fx.foldCall(id, "fold", args, callId);
+  assert.equal(res.isError, undefined, res.text);
+
+  // The surface moved on past the receipt before the correction bound.
+  const stale = fx.send(id, [
+    ...base,
+    modelCalls(callId, CONTEXT_TOOL, { action: "fold", ...args }),
+    toolReply(callId, CONTEXT_TOOL, { output: res.text }),
+    modelText("Continued unrelated work on the host after the fold receipt."),
+    user("A newer user instruction superseded the correction context."),
+  ]);
+  assert.equal(stale.stageFoldsBound, 0, "correction must not bind onto a stale surface");
+  assert.equal(
+    stale.payload.contents.filter((m) => checkpointText(m).includes("Correction to " + sourceGroupId)).length,
+    0,
+    "stale surface must contain no correction checkpoint",
+  );
+
+  // No matching receipt on the surface at all -> still nothing appended.
+  const noMatch = fx.send(id, [
+    ...base,
+    modelCalls("other_call", "execute_bash", { command: "ls" }),
+    toolReply("other_call", "execute_bash", { output: "unrelated receipt" }),
+  ]);
+  assert.equal(noMatch.stageFoldsBound, 0);
+  assert.equal(noMatch.payload.contents.some((m) => checkpointText(m).includes("Correction to ")), false);
+});
+
+test("v13 correction on an error receipt or under non-experimental preset never appends", async (t) => {
+  const fx = await twoSummaryFixture(t, { settings: { preset: "experimental" } });
+  const { id, base, summaries } = fx;
+  const callId = "corr_err_1";
+  const args = { changes: [{ start_id: summaries[0].id, text: "Failed correction.", correction: true }] };
+  const res = await fx.foldCall(id, "fold", args, callId);
+  assert.equal(res.isError, undefined, res.text);
+  const errReply = fx.send(id, [
+    ...base,
+    modelCalls(callId, CONTEXT_TOOL, { action: "fold", ...args }),
+    toolReply(callId, CONTEXT_TOOL, { error: "cancelled" }),
+  ]);
+  assert.equal(errReply.stageFoldsBound, 0);
+  assert.equal(errReply.payload.contents.some((m) => checkpointText(m).includes("Correction to ")), false);
+
+  const baseline = await twoSummaryFixture(t, { settings: { preset: "latest" } });
+  const rejected = await baseline.foldCall(baseline.id, "fold", {
+    changes: [{ start_id: baseline.summaries[0].id, text: "Nope.", correction: true }],
+  }, "corr_latest_reject");
+  assert.equal(rejected.isError, true);
+  assert.match(rejected.text, /Correction requires the experimental preset/);
+});
+
+test("v13 override is experimental-only, one summary only, and bypasses the shrink check for an explicit rewrite", async (t) => {
+  const fx = await twoSummaryFixture(t, { settings: { preset: "experimental" } });
+  const { id, base, summaries } = fx;
+  // Longer replacement text than the original summary would normally fail
+  // rejectsSaving; override:true explicitly permits it on one summary.
+  const longer = "Expanded explicitly corrected summary with complete binding facts.\n" +
+    "verified exact detail omega and alpha\n".repeat(650);
+  const args = { changes: [{ start_id: summaries[0].id, text: longer, override: true }] };
+  const res = await fx.foldCall(id, "fold", args, "override_ok");
+  assert.equal(res.isError, undefined, res.text);
+  const { folded } = JSON.parse(res.text);
+  assert.equal(folded.length, 1);
+  const bound = fx.bind(id, base, "override_ok", "fold", args, res);
+  assert.equal(bound.stageFoldsBound, 1);
+  const rewritten = bound.payload.contents.find((m) => checkpointText(m).includes("Expanded explicitly corrected summary"));
+  assert.ok(rewritten, "override rewrite is placed on wire");
+  assert.ok(checkpointText(rewritten).includes("verified exact detail omega and alpha"));
+  assert.ok(
+    bound.payload.contents.some((m) => checkpointText(m).includes("Summary 3 retained facts")),
+    "other summary is untouched by single-summary override",
+  );
+
+  // latest rejects override as an unknown fold change field.
+  const baseline = await twoSummaryFixture(t, { settings: { preset: "latest" } });
+  const rejectOverride = await baseline.foldCall(baseline.id, "fold", {
+    changes: [{ start_id: baseline.summaries[0].id, text: "override on latest", override: true }],
+  }, "override_latest_reject");
+  assert.equal(rejectOverride.isError, true);
+  assert.match(rejectOverride.text, /Invalid fold change/);
+
+  // Isolate the multi-summary shape rule on a fresh experimental session.
+  const fresh = await twoSummaryFixture(t, { settings: { preset: "experimental" } });
+  const multi = await fresh.foldCall(fresh.id, "fold", {
+    changes: [{
+      start_id: fresh.summaries[0].id,
+      end_id: fresh.summaries[1].id,
+      text: "merge",
+      override: true,
+    }],
+  }, "override_multi_reject");
+  assert.equal(multi.isError, true);
+  assert.match(multi.text, /Choose one correction mode for a single summary/);
+});

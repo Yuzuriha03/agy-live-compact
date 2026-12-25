@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { resolveSpineHome } from "../config/settings.js";
+import { createHash } from "node:crypto";
 import type { ForkGrant, ForkLineage, ISpineStore } from "../storage/shadow-db.js";
 import type { SerializedSurfaceGroup, ShadowBlobRecord } from "../types.js";
 import { parseArchiveTargetSpec, readUpstreamArchivePage, type ReadArguments } from "./read.js";
@@ -26,13 +26,15 @@ interface VerifiedInherited {
 
 const vaultScope = new AsyncLocalStorage<VaultScope>();
 
+const sha256Hex = (text: string) => createHash("sha256").update(text).digest("hex");
+
 export function runWithFoldVaultScope<T>(scope: Omit<VaultScope, "staged">, fn: () => T) {
   const full: VaultScope = { ...scope, staged: [] };
   const value = vaultScope.run(full, fn);
   return { value, staged: full.staged };
 }
 
-export const shadowDirectory = resolveSpineHome;
+export { shadowDirectory } from "./ingress-vault.js";
 
 function denied(): never {
   throw Error("Unknown or unavailable session archive");
@@ -166,6 +168,11 @@ function readFoldIndex(scope: VaultScope): string {
       const message = messages[index]!;
       const target = checkpointTarget(message);
       if (!target || listed.has(target.refId)) continue;
+      if (message.isDeleted && scope.store.getScopedBlob(target.refId, scope.conversationId, false)) {
+        listed.add(target.refId);
+        rows.push(group.id + " " + group.title + " → " + target.rowTarget);
+        continue;
+      }
       if (index === 0 && cards.has(message.text) && scope.store.getScopedBlob(target.refId, scope.conversationId, false)) {
         listed.add(target.refId);
         rows.push(group.id + " " + group.title + " → " + target.rowTarget);
@@ -253,9 +260,20 @@ export function archiveBatch(
 ) {
   const scope = vaultScope.getStore();
   if (!scope || scope.conversationId !== agent.session.id) denied();
-  const batch = items.map(({ target, text, extra }) => {
-    if (!text.isWellFormed() || text.includes("\0")) denied();
-    return { refId: target, conversationId: scope.conversationId, rawText: text, meta: extra };
+  const seen = new Set<string>();
+  const batch: PendingVaultWrite[] = items.map(({ target, text, extra }) => {
+    if (!target || target.endsWith(":catalog") || seen.has(target) || scope.staged.some(w => w.refId === target)) denied();
+    seen.add(target);
+    if (typeof text !== "string" || !text.isWellFormed() || text.includes("\0")) denied();
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) denied();
+    const meta: Record<string, unknown> = {
+      ...extra,
+      sid: scope.conversationId,
+      target,
+      sha256: sha256Hex(text),
+      bytes: Buffer.byteLength(text),
+    };
+    return { refId: target, conversationId: scope.conversationId, rawText: text, meta };
   });
   verify();
   scope.staged.push(...batch);
@@ -266,10 +284,18 @@ export function loadArchive(session: { id: string } | string, target: string) {
   const scope = vaultScope.getStore();
   if (!scope || scope.conversationId !== id) denied();
   const pending = scope.staged.find(write => write.refId === target);
-  if (pending) return { record: pending.meta, text: pending.rawText };
+  if (pending) return verifyLoaded(pending.meta, pending.rawText);
   const blob = scope.store.getScopedBlob(target, id, false);
   if (!blob) denied();
-  return { record: JSON.parse(blob.metaJson), text: blob.rawText };
+  return verifyLoaded(JSON.parse(blob.metaJson), blob.rawText);
+}
+
+// New archives carry sid/target/sha256/bytes (upstream penro-vault.js commit
+// record). Verify those fields when present so older host blobs stay readable.
+function verifyLoaded(record: Record<string, unknown>, text: string) {
+  if (typeof record.sha256 === "string" && record.sha256 !== sha256Hex(text)) denied();
+  if (typeof record.bytes === "number" && record.bytes !== Buffer.byteLength(text)) denied();
+  return { record, text };
 }
 
 export function readArchive(session: { id: string }, args: ReadArguments) {

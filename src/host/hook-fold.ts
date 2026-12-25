@@ -484,7 +484,7 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
 } {
   const { transcriptPath, input, settings, sess, model } = params;
   const cleanOutput = params.outputResult;
-  if (!settings.stageFold || settings.standDown) {
+  if (!settings.stageFold || settings.standDown || settings.frozen) {
     return { text: cleanOutput, attachedNotice: false };
   }
   if (sess.gatewayActiveUntil > Date.now()) {

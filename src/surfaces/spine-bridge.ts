@@ -14,6 +14,8 @@ import { DEFAULT_CODE_ASSIST, ensureSecureSpineDir, loadSettings } from "../conf
 import { applyGeminiLocalCuts, type LocalCutOutcome } from "../cutter/gemini-planner.js";
 import { officialSummaryOverflow } from "dsh:planner";
 import { observeUsage } from "../upstream/penro-economics.js";
+import { observePrompt } from "../upstream/penro-controls.js";
+import { effectiveSessionSettings } from "../host/session-controls.js";
 import {
   hydratePenroRuntime,
   observeProviderUsage,
@@ -189,8 +191,9 @@ function recordObservation(
   context: GenerationContext,
   observation: ReturnType<typeof inspectGeneration>,
 ): void {
-  const { conversationKey, activeModel, settings, requestFingerprint, checkpointId } = context;
+  const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
   try {
+    const settings = effectiveSessionSettings(context.settings, conversationKey);
     const sess = store.getSessionState(conversationKey, settings.mode);
     const penro = hydratePenroRuntime(
       settings,
@@ -211,20 +214,21 @@ function recordObservation(
     if (observation.observedCache) penro.observedCache = true;
     if (penro.grant && observation.calls > 1) penro.grant.parallel = true;
     const { usage } = observation;
-    if (process.env.SPINE_OBSERVE_CUTS === "1") {
-      const { cacheRead, cacheWrite, reportedTotal } = observation;
-      // Gemini promptTokenCount already includes cached prompt tokens.
-      const usageEvent = usage ? {
-        type: "assistant/message",
-        data: {
-          message: { source: { provider: context.provider, model: activeModel } },
-          usage: {
-            inputTokens: usage.promptTokens - (cacheRead ?? 0) - (cacheWrite ?? 0),
-            outputTokens: usage.outputTokens, totalTokens: reportedTotal,
-            cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
-          },
+    const { cacheRead, cacheWrite, reportedTotal } = observation;
+    // Gemini's prompt total includes its cache reads and writes.
+    const usageEvent = usage ? {
+      type: "assistant/message",
+      data: {
+        message: { source: { provider: context.provider, model: activeModel } },
+        usage: {
+          inputTokens: usage.promptTokens - (cacheRead ?? 0) - (cacheWrite ?? 0),
+          outputTokens: usage.outputTokens, totalTokens: reportedTotal,
+          cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
         },
-      } : { type: "assistant/attempt" };
+      },
+    } : { type: "assistant/attempt" };
+    observePrompt(penro.state ??= {}, usageEvent);
+    if (process.env.SPINE_OBSERVE_CUTS === "1") {
       observeUsage(penro.cutUsage ??= {}, {
         shadowDir: settings.shadowDir, surface: { contentGeneration: requestFingerprint },
       }, usageEvent);
@@ -310,7 +314,7 @@ function failRequest(res: http.ServerResponse, code: string) {
  * Dual-Protocol Local Loopback Bridge (`127.0.0.1:18765`):
  * 1. Google Subscription (`Code Assist v1internal`):
  *    - Intercepts ONLY `POST /v1internal:streamGenerateContent` & `/v1internal:generateContent` (`payload.request.contents`)
- *      to apply `dsh-live-compact` v1.2.4 `localCut` + `stageFold` replacement + ephemeral `<live_compact_notice>`,
+ *      to apply `dsh-live-compact` `localCut` + `stageFold` replacement + ephemeral `<live_compact_notice>`,
  *      and passively taps response `usageMetadata` with zero streaming buffering delay.
  *    - Passes through control-plane bodies and preserves origin authorization.
  *    - Only the direct built-in origin can switch to its fallback before HTTP submission.
@@ -728,9 +732,11 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
           const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
-          forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
-          retrySummary = outcome.retrySummary;
-          bodyWasRewritten = true;
+          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "stand-down") {
+            forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
+            retrySummary = curSettings.maxOverflowRetries === 0 ? undefined : outcome.retrySummary;
+            bodyWasRewritten = true;
+          }
           if (outcome.checkpointId || (!outcome.thunderMode && outcome.requestFingerprint)) {
             usageTapContext = {
               provider: isCodeAssistRoute(reqUrl) ? "code-assist" : "gemini",

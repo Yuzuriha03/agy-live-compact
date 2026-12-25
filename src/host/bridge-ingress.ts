@@ -2,6 +2,7 @@ import {
   canReplayStoredPreview, commitIngress, evaluateIngressOffload, extractToolResultEnvelope, isRecallTool,
 } from "../economics/penro-ingress.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "../economics/penro-estimators.js";
+import { effectiveSessionSettings } from "./session-controls.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { GeminiContent, LiveCompactSettings, SessionRuntimeState } from "../types.js";
 
@@ -46,7 +47,8 @@ export function applyBridgeIngress(
   store: ISpineStore,
   runtime: PenroRuntimeController
 ): void {
-  if (settings.standDown || !settings.ingressOffload) return;
+  const activeSettings = effectiveSessionSettings(settings, sess.conversationId);
+  if (activeSettings.standDown || activeSettings.frozen || !activeSettings.ingressOffload) return;
 
   // New ingress is admitted only on the final completed tool step: the
   // trailing run of user messages containing only functionResponses. Once a
@@ -116,7 +118,7 @@ export function applyBridgeIngress(
       // If Hook already archived this exact result on the same turn, just adopt
       // its preview instead of re-running measured EV or mutating stats.
       const pending = hydratePenroRuntime(
-        settings, runtime.model, runtime.contextWindow, undefined, serializePenroRuntime(runtime)
+        activeSettings, runtime.model, runtime.contextWindow, undefined, serializePenroRuntime(runtime)
       );
       const input = {
         callId: result.id,
@@ -125,7 +127,7 @@ export function applyBridgeIngress(
         rawText,
         explicitIsError: envelope.isError,
         ...(envelope.value ? { resultValue: envelope.value } : {}),
-        settings,
+        settings: activeSettings,
         sessionState: sess,
         runtime: pending,
       };

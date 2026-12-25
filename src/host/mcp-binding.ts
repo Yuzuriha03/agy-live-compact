@@ -64,7 +64,7 @@ export function mcpBindingFingerprint(args: Record<string, unknown> | undefined)
     picked.changes = args.changes.map(change => {
       if (!isRecord(change)) return canonicalJsonValue(change);
       const row: Record<string, unknown> = {};
-      for (const key of ["start_id", "end_id", "text"] as const) {
+      for (const key of ["start_id", "end_id", "text", "correction", "override"] as const) {
         if (change[key] !== undefined) row[key] = canonicalJsonValue(change[key]);
       }
       return row;

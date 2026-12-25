@@ -486,7 +486,8 @@ function makeSoloCallHarness({ outerParts, tailResults = [], priorEvents = [], p
   const nodes = events.filter((e) => !nonSurfaceTypes.has(e.type)).map((e) => e.seq);
   const session = {
     id: "solo-harness",
-    seq: events.length,
+    // DSH v1.3 scans [0, seq) for dispatches. This fixture numbers events from 1.
+    seq: events.length + 1,
     surface: { nodes, contentGeneration: 0 },
     eventAt: (seq) => map.get(seq),
     deriveEventMessage: (e) => e.data.message,

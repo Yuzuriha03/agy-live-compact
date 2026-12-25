@@ -19,6 +19,7 @@ import { parseArchiveTargetSpec } from "../host/read.js";
 import { executeFold, findGroups } from "../host/penro-session.js";
 import { readArchive, runWithFoldVaultScope } from "../host/fold-vault.js";
 import { resolveMcpBinding } from "../host/mcp-binding.js";
+import { effectiveSessionSettings } from "../host/session-controls.js";
 import { inheritedMatches } from "../host/fork-search.js";
 import {
   contextFromMcpMeta,
@@ -29,7 +30,7 @@ import {
   type ToolExecutionContext,
 } from "../host/tool-lifecycle.js";
 import { validId } from "../upstream/penro-ids.js";
-import { BridgeApp, bridgeAppTools } from "./bridge-app.js";
+import { BridgeApp } from "./bridge-app.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -39,15 +40,16 @@ interface JsonRpcRequest {
 }
 
 /**
- * Schema aligned verbatim with upstream `penro-host.js` lines 12–36 (`action: "read" | "find" | "fold" | "replace"`,
- * `target`, `offset`, `limit`, `query`, `column`, `queries`, `changes: [{ start_id, end_id?, text }]`),
+ * Schema aligned with upstream v1.3 `penro-host.js` (`action: "read" | "find" | "fold" | "replace"`,
+ * `target`, `offset`, `limit`, `query`, `column`, `queries`,
+ * `changes: [{ start_id, end_id?, text: string | null, correction?, override? }]`),
  * plus backward-compatible aliases (`ref`, `toolCallId`, and Hook-only mode `stageTitle`/`summary`/`sections`).
  */
 const MCP_TOOLS = [
   {
     name: "context",
     description:
-      `Read exact lines from Live Compact Shadow archives (action='read', target='ingress:<id>'|'cut:<id>'|'fold:<id>'|'fold:<id>#L1-L80'|'fold:<id>:catalog'|'<toolCallId>', optional offset/limit/query/column), search completed context groups and archives (action='find', queries=[...], 1–8 literal queries), or fold completed multi-stage history ranges (action='fold'|'replace', changes=[{start_id, end_id?, text}], 1–${MAX_FOLD_CHANGES} changes) ONLY when a <live_compact_notice> is present.`,
+      `Read exact lines from Live Compact Shadow archives (action='read', target='ingress:<id>'|'cut:<id>'|'fold:<id>'|'fold:<id>#L1-L80'|'fold:<id>:catalog'|'<toolCallId>', optional offset/limit/query/column), search completed context groups and archives (action='find', queries=[...], 1–8 literal queries), or fold completed multi-stage history ranges (action='fold'|'replace', changes=[{start_id, end_id?, text}], 1–${MAX_FOLD_CHANGES} changes) ONLY when a <live_compact_notice> is present. Call alone. Use text:null to archive and delete a span. To merge non-adjacent summaries, delete the earlier summary and supply reconciled text for the later span in the same call. Only a single experimental append-only factual correction (correction:true) may proceed without a notice.`,
     inputSchema: {
       type: "object",
       required: ["action"],
@@ -95,14 +97,25 @@ const MCP_TOOLS = [
           minItems: 1,
           maxItems: MAX_FOLD_CHANGES,
           description:
-            "[action='fold' | 'replace'] 1–8 contiguous range replacements referencing r* (work) or x* (summary) group IDs from <live_compact_notice>.",
+            "[action='fold' | 'replace'] 1–8 listed range changes referencing r* (work) or x* (summary) group IDs from <live_compact_notice>.",
           items: {
             type: "object",
             required: ["start_id", "text"],
             properties: {
               start_id: { type: "string" },
               end_id: { type: "string" },
-              text: { type: "string" },
+              text: {
+                anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
+                description: "Replacement summary text, or null to archive and delete the span (replace with a minimal tombstone).",
+              },
+              correction: {
+                type: "boolean",
+                description: "Experimental only. Append a factual correction to one summary at the tail.",
+              },
+              override: {
+                type: "boolean",
+                description: "Experimental only. Allow a non-shrinking in-place rewrite of a summary.",
+              },
             },
           },
         },
@@ -219,11 +232,13 @@ export async function executeUpstreamContextTool(
     return { isError: true, text: "Unknown or unavailable session archive" };
   }
 
-  const sess = store.getSessionState(activeConv, settings.mode);
+  // Apply per-session freeze/preset overrides only after canonical session binding.
+  const sessionSettings = effectiveSessionSettings(settings, activeConv);
+  const sess = store.getSessionState(activeConv, sessionSettings.mode);
   const penro = hydratePenroRuntime(
-    settings,
+    sessionSettings,
     undefined,
-    settings.contextWindow,
+    sessionSettings.contextWindow,
     undefined,
     sess.penroStateJson
   );
@@ -243,12 +258,17 @@ export async function executeUpstreamContextTool(
       const spec = parseArchiveTargetSpec(target);
       // Let the native reader reject malformed limits and offsets instead of
       // silently converting them to a request for the first page.
+      // Forward only read arguments; never pass unrelated fields to the reader.
+      const readArgs: { target: string; [key: string]: unknown } = { target: spec.normalized };
+      for (const key of ["offset", "limit", "query", "column"] as const) {
+        if (args[key] !== undefined) readArgs[key] = args[key];
+      }
       const { value: page } = runWithFoldVaultScope({ store, conversationId: activeConv }, () =>
-        readArchive({ id: activeConv }, { ...args, target: spec.normalized })
+        readArchive({ id: activeConv }, readArgs)
       );
 
-      recordRecallFeedback(penro, spec.normalized);
-      const refreshedSess = store.getSessionState(activeConv, settings.mode);
+      if (spec.key !== "fold:index") recordRecallFeedback(penro, spec.normalized);
+      const refreshedSess = store.getSessionState(activeConv, sessionSettings.mode);
       refreshedSess.recallCount++;
       refreshedSess.penroStateJson = serializePenroRuntime(penro);
       store.upsertSessionState(refreshedSess);
@@ -297,14 +317,14 @@ export async function executeUpstreamContextTool(
     if (isToolCallSealed(penro, exec) || hasToolExecutionConflict(exec)) {
       return { isError: true, text: FOLD_SOLO_ERROR };
     }
-    let matches: Awaited<ReturnType<typeof findGroups>>;
+    let found: Awaited<ReturnType<typeof findGroups>>;
     try {
-      matches = await findGroups(penro, groups, settings, activeConv, stringQueries, exec);
+      found = await findGroups(penro, groups, sessionSettings, activeConv, stringQueries, exec);
     } catch (err) {
       if (exec?.aborted || exec?.signal?.aborted || (err as { name?: string })?.name === "AbortError") {
         return { isError: true, text: "This operation was aborted" };
       }
-      throw err;
+      return { isError: true, text: err instanceof Error ? err.message : "Search failed" };
     }
     if (exec?.aborted || exec?.signal?.aborted) {
       return { isError: true, text: "This operation was aborted" };
@@ -312,7 +332,7 @@ export async function executeUpstreamContextTool(
     if (penro.grant?.retryStepFp) {
       // Only write retry bookkeeping onto unchanged state so a concurrent fold
       // commit (grant consumption or sealed outer IDs) is never overwritten.
-      const fresh = store.getSessionState(activeConv, settings.mode);
+      const fresh = store.getSessionState(activeConv, sessionSettings.mode);
       if (fresh.penroStateJson === sess.penroStateJson) {
         store.upsertSessionState({ ...fresh, penroStateJson: serializePenroRuntime(penro) });
       }
@@ -323,7 +343,8 @@ export async function executeUpstreamContextTool(
 
     return {
       text: JSON.stringify({
-        matches,
+        matches: found.matches,
+        ...(found.truncated ? { truncated: true, ...(found.hint ? { hint: found.hint } : {}) } : {}),
         ...(archiveMatches.length > 0 ? { archiveMatches } : {}),
       }),
     };
@@ -331,10 +352,13 @@ export async function executeUpstreamContextTool(
 
   // ==================== ACTION: FOLD / REPLACE (`penro-fold.js` lines 465–695) ====================
   if (action === "fold" || action === "replace") {
+    if (sessionSettings.frozen) {
+      return { isError: true, text: "Live Compact is frozen for this session" };
+    }
     if (penro.appendOnly || settings.appendOnlyReasoningGuard === "on") {
       return { isError: true, text: "Append-only reasoning guard" };
     }
-    if (!settings.stageFold) {
+    if (!sessionSettings.stageFold) {
       return { isError: true, text: "Unsupported action" };
     }
 
@@ -368,22 +392,31 @@ export async function executeUpstreamContextTool(
         const bridge = sess.gatewayActiveUntil > Date.now();
         // The native controller mutates estimates as it completes a fold. Keep
         // them local until the archives, grant and pending replacement commit.
-        const next = hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, expected);
+        const next = hydratePenroRuntime(sessionSettings, undefined, sessionSettings.contextWindow, undefined, expected);
         let validated = false;
         try {
-          const { plans, staged } = await executeFold(action, args.changes, next, groups, settings, activeConv, store, exec);
+          const { plans, staged, correction } = await executeFold(
+            action, args.changes, next, groups, sessionSettings, activeConv, store, exec
+          );
           validated = true;
           if (flight.concurrent) throw Error(FOLD_SOLO_ERROR);
           next.grant = null;
           next.lastOutputTokens = undefined;
-          const pending = bridge ? {
-            foldId: plans[0]!.compactionId,
+          const receiptCallId = exec?.callId?.trim();
+          const planRows = (correction ? [correction] : plans).map(plan => ({ ...plan, receiptCallId }));
+          const foldId = correction?.compactionId ?? plans[0]?.compactionId;
+          // Queue host-surface edits only when the Bridge can observe and bind
+          // the matching fold receipt. Hook-only folds remain archive-only.
+          const pending = bridge && foldId ? {
+            foldId,
             conversationId: activeConv,
-            stageTitle: plans.map(p => p.startId + ".." + p.endId).join(", "),
-            summary: plans.map(p => p.target).join(", "),
+            stageTitle: correction
+              ? `correction:${correction.sourceId}`
+              : plans.map(p => p.startId + ".." + p.endId).join(", "),
+            summary: planRows.map(plan => plan.target).join(", "),
             directoryXml: "",
             userSectionsJson: "[]",
-            plansJson: JSON.stringify(plans.map(plan => ({ ...plan, receiptCallId: exec?.callId?.trim() }))),
+            plansJson: JSON.stringify(planRows),
             bound: false,
             createdAt: Date.now(),
           } : undefined;
@@ -393,16 +426,34 @@ export async function executeUpstreamContextTool(
             kind: "fold" as const,
             toolName: "live_compact_context:fold",
             rawText: entry.rawText,
-            meta: { ...entry.meta, startId: plans[index]!.startId, endId: plans[index]!.endId },
+            meta: {
+              ...entry.meta,
+              startId: plans[index]?.startId ?? correction?.startId,
+              endId: plans[index]?.endId ?? correction?.endId,
+            },
           }));
           // Last synchronous guards before the atomic SQLite commit.
           throwIfExecutionAborted(exec);
-          const current = store.getSessionState(activeConv, settings.mode);
+          const currentSettings = effectiveSessionSettings(settings, activeConv);
+          if (currentSettings.frozen || currentSettings.preset !== sessionSettings.preset) {
+            throw Error("Live Compact session settings changed");
+          }
+          const current = store.getSessionState(activeConv, sessionSettings.mode);
           store.commitFold({
-            ...current, archiveCount: current.archiveCount + plans.length, consecutiveFoldFailures: 0,
+            ...current, archiveCount: current.archiveCount + staged.length, consecutiveFoldFailures: 0,
             foldRetryNotBeforeMs: 0, lastFoldTokensEst: current.totalTokensEst,
             penroStateJson: serializePenroRuntime(next),
           }, expected, blobs, pending);
+          if (correction) {
+            return {
+              text: JSON.stringify({
+                corrected: correction.sourceId,
+                folded: [correction.target],
+                pending: true,
+                ...(!bridge && { appliedToHost: false, directory: correction.checkpointText }),
+              }),
+            };
+          }
           return {
             text: JSON.stringify({
               folded: plans.map(p => p.target),
@@ -411,7 +462,7 @@ export async function executeUpstreamContextTool(
           };
         } catch (err) {
           const aborted = exec?.aborted || exec?.signal?.aborted || (err as { name?: string })?.name === "AbortError";
-          const fresh = store.getSessionState(activeConv, settings.mode);
+          const fresh = store.getSessionState(activeConv, sessionSettings.mode);
           if (!aborted && !flight.concurrent && fresh.penroStateJson === expected) {
             // Rejected validations retain only the permitted retry. A SQLite
             // refusal happens after the DSH commit was staged in memory.
@@ -528,8 +579,9 @@ export async function handleRpcMessage(
       const clientVersion =
         typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : "2024-11-05";
       bridgeApps.delete(inFlight);
-      const supportsApp = BridgeApp.supported(msg.params?.capabilities, settings);
-      if (supportsApp) bridgeApps.set(inFlight, new BridgeApp(settings));
+      const views = new BridgeApp(settings, msg.params?.capabilities);
+      const supportsApp = views.tools.length > 0;
+      if (supportsApp) bridgeApps.set(inFlight, views);
       send({
         jsonrpc: "2.0",
         id: msg.id,
@@ -566,7 +618,7 @@ export async function handleRpcMessage(
       send({
         jsonrpc: "2.0",
         id: msg.id,
-        result: { tools: app ? [...MCP_TOOLS, ...bridgeAppTools] : MCP_TOOLS },
+        result: { tools: app ? [...MCP_TOOLS, ...app.tools] : MCP_TOOLS },
       });
       return;
     }
@@ -577,12 +629,13 @@ export async function handleRpcMessage(
       const abort = new AbortController();
       inFlight.set(msg.id, abort);
       try {
-        if (toolName === "bridge_settings" || toolName === "bridge_switch") {
+        if (toolName === "bridge_settings" || toolName === "bridge_switch" ||
+            toolName === "session_panel" || toolName === "session_control") {
           if (!app) {
             send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unknown tool" } });
             return;
           }
-          const result = await app.call(toolName, msg.params?.arguments ?? {});
+          const result = await app.call(toolName, msg.params?.arguments ?? {}, getStore);
           if (!abort.signal.aborted) send({ jsonrpc: "2.0", id: msg.id, result });
           return;
         }
@@ -607,7 +660,7 @@ export async function handleRpcMessage(
         const actionArg = toolName === "context" || toolName === "live_compact_context"
           ? String(args.action ?? "")
           : toolName;
-        const res = await executeUpstreamContextTool(actionArg, args, store, settings, exec, msg.params?._meta ?? {});
+        const res = await executeUpstreamContextTool(actionArg, args, store, loadSettings(), exec, msg.params?._meta ?? {});
         if (abort.signal.aborted) return;
         send({
           jsonrpc: "2.0",

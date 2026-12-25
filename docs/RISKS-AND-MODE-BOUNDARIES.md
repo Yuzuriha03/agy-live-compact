@@ -1,10 +1,10 @@
-# Configuration and recovery · agy-live-compact v1.2.4
+# Configuration and recovery · agy-live-compact v1.3.0
 
 [Chinese edition](./RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [Installation](../README.md) · [Verification results](BEHAVIOR-ACCEPTANCE.md)
 
 ## Where each operation takes effect
 
-The adapter uses [DSH Live Compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6). The [manifest](../src/upstream/source.json) pins 18 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
+The adapter uses [DSH Live Compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73). The [manifest](../src/upstream/source.json) pins 21 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
 
 | Operation | Hook and MCP | When a request passes through Bridge |
 | --- | --- | --- |
@@ -70,6 +70,36 @@ When only arrivals increase, first check `activeRequests`. If the request has fi
 
 `alive` reports listener availability. If uploads rise but successes do not, check for errors or interrupted streams. If successes rise but shortened requests do not, check the active layers, history length, reasoning protection and fold receipts. Use provider usage data to measure tokens and cache reads.
 
+## Session policy
+
+Open **Live Compact sessions** in the AGY App and select the intended session. The panel reports usage, peak, context window, cache hit rate, savings and counts for each layer, native compactions, reuse interval in steps (`tau`) and estimated reread probability (`offload_q`). Cache metrics use requests reporting cache reads. Measured input includes ordinary input, cache reads and cache writes.
+
+Use `/live-compact` on its own line in the current `lastUserInput`, or run the CLI with an exact session ID. The default command is `status`. A blank, placeholder, path-like or unknown ID is rejected.
+
+```text
+node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|unfreeze|preset latest|vnext|paper-v1|experimental] --json
+```
+
+`freeze` pauses new ingress archival, local cuts, fold notices and fold submissions. Existing cards and summaries, `read`, `find` and native compaction stay available. Use `unfreeze` to lift the pause. Session changes are rejected while another engine has taken over (`standDown`).
+
+| Policy | Cost and active work | Folding and search |
+| --- | --- | --- |
+| Automatic (`latest`, default, alias `vnext`) | `lambda` defaults to 2 for Flash-class models and 1 for standard models. `activeWorkHysteresis` defaults to 2 and accepts positive multipliers. | Eligible summary merges can share a net saving. At 20 matches `find` returns the first 20 with `truncated: true` and a hint to narrow the query. |
+| Paper baseline (`paper-v1`) | Fixes `lambda` at 1 and the multiplier at 2. | Checks net savings per span. More than 20 matches cause an error. |
+| Experimental (`experimental`) | Uses the automatic defaults. | Adds correction and override. Tracks archives by compression interval, decays past misses and lets quiet turns restore the reuse interval. Search truncates at 20. |
+
+A successful page read of a known ingress archive calls `recordReread`. Other successful content reads can register an archive miss. Failed reads, missing sources and listing `fold:index` leave the feedback unchanged.
+
+### Advanced settings
+
+The panel writes changed, valid fields to the global `settings.json`. Clear a field or reset it to inherit the environment or default value. A session policy takes precedence over `penroPreset`.
+
+| Group | Fields |
+| --- | --- |
+| Ingress and stage folding | `ingressOffload`, `ingressMinTokens`, `stageFold`, `penroPreset`, `activeWorkHysteresis`, `foldConservatism` |
+| Cut limits and cooldown | `chunkMin`, `chunkMax`, `turnEndMinGain`, `keepRoundTokens`, `bigGate`, `cooldownMs` |
+| Compaction and retries | `thresholdRatio`, `headroomTokens`, `retainTokens`, `maxOverflowRetries` |
+
 ## Archival and recall
 
 The adapter checks tool ownership and the complete result before archiving. `penro-ingress.js` evaluates the threshold, preview, diagnostic excerpts and savings. The default floor for a file read is 12,000 estimated tokens. Errors have a dynamic floor of at least 8,000. `ingressMinTokens` can raise the floor. A failed backup leaves the original text intact.
@@ -102,11 +132,18 @@ Run `cli stats --review` to inspect committed batches. Set `SPINE_OBSERVE_CUTS=1
 
 The upstream `PenroSessionController` checks eligibility, authorizes ranges, builds directories and manages retries. A current `<live_compact_notice>` lists the allowed blocks. Call `mcp_agy-live-compact_spine_context` alone with `fold` or `replace`. Supply 1–8 changes in listed order. Use `start_id` and optional `end_id` for a contiguous range in one block. Keep intervening entries of the same kind. Respect user messages and protected boundaries.
 
+- **Delete a span.** `text: null` archives the original first and leaves `<live_compact_deleted/>` and a `[shadow:fold:<id>]` pointer. The span still needs deletion permission.
+- **Merge separated summaries.** In one call, delete the earlier summary and place the combined text in the later span. Leave intervening work intact. Source links follow the surviving directory. Automatic and Experimental can combine savings when every affected span contains summaries only.
+- **Correct a fact.** With `experimental`, read the evidence first. Submit one change with `correction: true` for one completed summary. This is the only exception to the notice requirement. Use the same ID for both ends or omit `end_id`. The text must be plain, nonempty, at most 32,000 characters and free of `<penro_directory>` tags. An isolated successful receipt permits an appended correction. The original summary stays intact. Bridge must still bind the receipt and digest before replay.
+- **Rewrite in place.** With `experimental`, `override: true` permits one authorized summary to stay the same size or grow. It waives the minimum saving for that change. It still requires a notice and a valid backup. Choose either correction or override. A `pending: true` receipt alone only shows that a change is waiting.
+
 ## Native summaries and the Thunder path
 
 AGY controls the model, schedule and general retries. On the default summary path, the adapter backs up the original history. Above 82% of the summary window it extracts facts and clues from both ends to shorten the input locally. When the original estimate exceeds 64,000 tokens and the upstream explicitly reports context overflow, a request still at its original length can be shortened and retried once.
 
-DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
+`maxOverflowRetries` accepts 1 (default) or 0 to disable that retry. The adapter uses `thresholdRatio` for pressure estimates and the summary input threshold. `headroomTokens` reserves space and `retainTokens` controls the recent text kept during shortening. The panel leaves `forceCurrentModel` and `compactionRetries` to the host.
+
+DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
 
 - `attach` includes the full history when the shared prefix covers at least 90% of the previous text and the model permits it.
 - `send-less` includes the task, extracted facts and remaining prose if the previous prefix is missing or the match is below 90%. `SPINE_THUNDER_MODEL` defaults to `flash`. With `27b`, a prefix over 80,000 tokens also selects this path.

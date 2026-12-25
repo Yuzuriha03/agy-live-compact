@@ -52,9 +52,11 @@ export function processExists(pid: number) {
   }
 }
 
-export async function withProfileLock<T>(dir: string, work: () => Promise<T>, waitMs = 0): Promise<T> {
+export async function withProfileLock<T>(
+  dir: string, work: () => Promise<T>, waitMs = 0, name: "bridge-wiring.lock" | "session-controls.lock" = "bridge-wiring.lock",
+): Promise<T> {
   if (!ensureSecureSpineDir(dir)) throw Error("Bridge configuration directory unavailable");
-  const lock = path.join(dir, "bridge-wiring.lock");
+  const lock = path.join(dir, name);
   const owner = String(process.pid);
   const deadline = Date.now() + waitMs;
   for (;;) {

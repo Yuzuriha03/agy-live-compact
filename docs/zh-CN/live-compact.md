@@ -1,0 +1,19 @@
+# 会话命令
+
+[英文版](../../skills/live-compact/SKILL.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
+
+使用本次调用的钩子返回状态。用用户的语言报告本会话的压缩策略、暂停状态和所需统计。暂停期间仍可检索和回读归档。
+| 命令 | 作用 |
+| --- | --- |
+| `/live-compact status` | 查看本会话的压缩与缓存统计。 |
+| `/live-compact freeze` | 暂停压缩。 |
+| `/live-compact unfreeze` | 解除暂停，已启用时恢复压缩。 |
+| `/live-compact preset latest` | 使用自动调节，`vnext` 是别名。 |
+| `/live-compact preset paper-v1` | 使用论文基准。 |
+| `/live-compact preset experimental` | 启用实验功能，允许纠正和显式改写摘要。 |
+
+宿主没有返回钩子结果时，只能对已核实的当前会话执行用户明确要求的命令。将 `<entry>` 换成 `~/.gemini/config/plugins/agy-live-compact/dist/agy-live-compact.mjs`。编号未知时，请用户在「Live Compact 会话」选择会话。不得根据更新时间猜测目标。
+
+```text
+node --no-warnings <entry> cli session <conversation-id> <command> --json
+```

@@ -1,5 +1,6 @@
 import { loadSettings, saveModeSetting } from "../config/settings.js";
 import { economics } from "../upstream/penro-economics.js";
+import { applySessionControl, controlCommand } from "../host/session-controls.js";
 import { reviewCutBatches } from "../upstream/shadow.js";
 import { decodeToolBuffer } from "../cutter/encoding.js";
 import { ENGINE_VERSION, openSpineStore } from "../storage/shadow-db.js";
@@ -132,6 +133,14 @@ export async function runCliCommand(args: string[]): Promise<void> {
 
   const store = await openSpineStore(settings.shadowDir, settings.shadowMaxBytes);
   try {
+    if (sub === "session") {
+      const [id, ...words] = args.slice(1).filter(word => word !== "--json");
+      if (!id) throw Error("An explicit AGY conversation ID is required");
+      const { action, preset } = controlCommand(words.join(" "));
+      const state = await applySessionControl(store, settings, id, action, preset);
+      console.log(JSON.stringify(state, null, asJson ? undefined : 2));
+      return;
+    }
     if (sub === "stats") {
       const stats = store.getStats(settings);
       const bridge = await probeBridgeHealth(settings.gatewayPort, undefined, settings.shadowDir);
@@ -270,7 +279,7 @@ export async function runCliCommand(args: string[]): Promise<void> {
       return;
     }
 
-    console.error(`Unknown cli subcommand "${sub}". Supported: bridge status | stats | economics | doctor | mode | search | gc | teardown`);
+    console.error(`Unknown cli subcommand "${sub}". Supported: bridge status | stats | session | economics | doctor | mode | search | gc | teardown`);
     process.exit(1);
   } finally {
     store.close();

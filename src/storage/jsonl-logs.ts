@@ -5,18 +5,47 @@ import { ensureSecureSpineDir } from "../config/settings.js";
 const ONE_MIB = 1_048_576;
 
 /**
- * Appends structured JSONL audit records under Shadow root matching dsh-live-compact v1.2.0:
+ * Appends structured JSONL audit records under Shadow root matching dsh-live-compact v1.3.0:
  * - `spine-cuts.jsonl` (capped at 1 MiB of recent per-cut records)
  * - `spine-decisions.jsonl` (capped at 1 MiB of cut/skip decisions & subReasons)
  * - `spine-maintenance.jsonl` (capped at 1 MiB of turn-end maintenance events)
+ *
+ * v1.3.0 also records the first Shadow security fuse as a single
+ * `{ phase: "shadow-fuse", stage, code }` decision row (upstream #144/#145).
+ * That row is written through a direct append that does not re-enter the
+ * secured-directory gate which just failed.
  */
-function appendBoundedJsonl(shadowDir: string, fileName: string, record: Record<string, unknown>, capBytes = ONE_MIB): void {
+export type ShadowFuseStage = "system-root" | "whoami" | "dir-acl" | "file-acl";
+export type ShadowFuseCode = "EACCES" | "EPERM" | "ENOENT" | "ETIMEDOUT" | "EINVAL" | "EIO" | "ESHADOWACCESS";
+
+const SHADOW_FUSE_STAGES: readonly ShadowFuseStage[] = ["system-root", "whoami", "dir-acl", "file-acl"];
+const SHADOW_FUSE_CODES: readonly ShadowFuseCode[] = ["EACCES", "EPERM", "ENOENT", "ETIMEDOUT", "EINVAL", "EIO", "ESHADOWACCESS"];
+
+export interface SpineShadowFuseDiagnostic {
+  stage: ShadowFuseStage;
+  code: ShadowFuseCode;
+}
+
+// Mirror upstream shadow-fuse sanitization: only known stages/codes persist,
+// and never exception messages, command output, paths or account IDs.
+function sanitizeShadowFuseDiagnostic(entry: SpineShadowFuseDiagnostic): SpineShadowFuseDiagnostic {
+  return {
+    stage: SHADOW_FUSE_STAGES.includes(entry.stage) ? entry.stage : "dir-acl",
+    code: SHADOW_FUSE_CODES.includes(entry.code) ? entry.code : "ESHADOWACCESS",
+  };
+}
+
+function appendBoundedJsonlDirect(
+  shadowDir: string,
+  fileName: string,
+  record: Record<string, unknown>,
+  capBytes = ONE_MIB
+): boolean {
   try {
-    if (!ensureSecureSpineDir(shadowDir)) return;
     const filePath = path.join(shadowDir, fileName);
-    if (fs.existsSync(filePath) && fs.lstatSync(filePath).isSymbolicLink()) {
-      return;
-    }
+    if (!fs.lstatSync(shadowDir).isDirectory()) return false;
+    const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
+    if (existing && (!existing.isFile() || existing.nlink !== 1)) return false;
     const line = JSON.stringify({ ts: new Date().toISOString(), ...record }) + "\n";
     fs.appendFileSync(filePath, line, { encoding: "utf8", mode: 0o600 });
 
@@ -32,6 +61,17 @@ function appendBoundedJsonl(shadowDir: string, fileName: string, record: Record<
       fs.writeFileSync(tmp, trimmed, { encoding: "utf8", mode: 0o600 });
       fs.renameSync(tmp, filePath);
     }
+    return true;
+  } catch {
+    // Non-blocking audit log write
+    return false;
+  }
+}
+
+function appendBoundedJsonl(shadowDir: string, fileName: string, record: Record<string, unknown>, capBytes = ONE_MIB): void {
+  try {
+    if (!ensureSecureSpineDir(shadowDir)) return;
+    appendBoundedJsonlDirect(shadowDir, fileName, record, capBytes);
   } catch {
     // Non-blocking audit log write
   }
@@ -60,6 +100,7 @@ export function logSpineDecisionJsonl(
     result: "committed" | "skipped";
     reason: string;
     subReason?: string;
+    stepEndSeq?: number;
     trigger?: "mid-turn" | "turn-end";
     tokensBefore?: number;
     tokensAfter?: number;
@@ -104,4 +145,26 @@ export function writeSpineStatsSnapshot(shadowDir: string, stats: unknown): void
   } catch {
     // Non-blocking snapshot write
   }
+}
+
+/**
+ * Record the first Shadow access fuse, matching upstream v1.3.0
+ * (`shadow.js` `tripFuse` -> `appendDecision`):
+ * `- { v: 1, ts, phase: "shadow-fuse", stage, code }` in `spine-decisions.jsonl`.
+ *
+ * The write deliberately bypasses `ensureSecureSpineDir`: the fuse trips
+ * because securing the directory failed, and re-entering the gate would
+ * suppress the only diagnostic. Returns false when the row could not be
+ * persisted so callers can surface the upstream `process.emitWarning`
+ * fallback. Exactly-once semantics belong to the caller (the circuit
+ * breaker in settings.ts), mirroring upstream's fuse state transition.
+ */
+export function logSpineShadowFuseJsonl(shadowDir: string, entry: SpineShadowFuseDiagnostic): boolean {
+  const { stage, code } = sanitizeShadowFuseDiagnostic(entry);
+  return appendBoundedJsonlDirect(
+    shadowDir,
+    "spine-decisions.jsonl",
+    { v: 1, phase: "shadow-fuse", stage, code },
+    ONE_MIB
+  );
 }

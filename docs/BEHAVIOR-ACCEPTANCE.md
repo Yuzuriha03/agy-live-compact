@@ -1,4 +1,4 @@
-# Verification results · agy-live-compact v1.2.4
+# Verification results · agy-live-compact v1.3.0
 
 [Chinese edition](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
@@ -8,7 +8,23 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 ## Test environment and build
 
-The core uses commit `4800a97b1953385061340ee2454c27614f13f5e6`. The Windows environment used Node.js 24.22.1, Antigravity CLI 1.6.3 and 1.6.4, App 2.43.1 and IDE 2.10.0. [dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
+The core uses commit `7d8e09b1b94831970fd31526c86d8ad23a591e73`. The Windows environment used Node.js 24.22.1, AGY App 2.43.1 and CLI 1.6.4. The App represented desktop clients in this run. [dsh-live-compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73)
+
+## Session controls on live requests
+
+On 2026-12-25, `agy plugin install` installed four skills, one rule, one hook group and an MCP server in an isolated profile. The test harness ran the installed Bridge and set the address only for test processes. The App recovered from a connection reset while loading models. Both clients read the same three synthetic files, returned `HOST1 HOST2 HOST3` and recalled `HOST3 HOST2 HOST1` while frozen.
+
+| Scenario | Result |
+| --- | --- |
+| App session panel | The panel listed recent sessions and three advanced settings groups. The CLI confirmed the selected `experimental` policy and freeze state. All 4 generations succeeded and 0 requests shortened. |
+| App `/live-compact unfreeze` | The next 2 generations succeeded with smaller requests. The ledger added 1 cut worth an estimated 6,789 tokens. The panel showed about 30.1K current, 49K peak and a 69.6% cache hit rate. |
+| CLI `cli session` | Selected `paper-v1`, froze, resumed and checked status. All three turns answered correctly, ending with `HOST2 RECOVERED`. Of 4 successes, 1 request shortened after resuming. The ledger estimated 6,789 tokens saved. |
+
+The App ran build `991e6036`. A later fix cleared stale panel feedback after an external unfreeze. The CLI and full regression suite used `ede6373a11ba652feb078249a47ca5e7c15c4fd21d4c79237ad522d8ba854150`. Shortening compares normalized JSON bytes on successful requests. A cut counts once at commit and can shorten later requests on replay.
+
+The local suite covered byte-for-byte forwarding while frozen, recall and usage after resuming, session isolation, conflicting settings drafts, cross-process controls, backup before deletion, separated summary merges, corrections and overrides, failed reads, read-only PTC thresholds and JSON layout recovery. [Session controls](../tests/session-controls.test.mjs) · [Stage folding](../tests/v13-fold.test.mjs) · [Reads and feedback](../tests/v13-reads.test.mjs) · [Settings and diagnostics](../tests/v13-settings.test.mjs)
+
+## Windows sign-in and lifecycle baseline for v1.2.4
 
 On 2026-12-25 the Windows App and CLI both sent shorter requests. An isolated `agy plugin install` used build `b468f8bd44444d14344eacde687d51fd8f1a7a3b009ac7f4861af4c48b11db7e`. The settings panel offered one Bridge switch, initially off, with guidance on its first use.
 
@@ -172,25 +188,24 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-The build checks the Git blob IDs of 18 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
+The build checks the Git blob IDs of 21 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
 
 ### Upstream reference tests
 
-Each isolated reference host ran the same upstream tag's v1.2.4 regressions, Penro policy, economics, three-layer fusion and nested tool lifecycle tests. Counts are reported per host. [Upstream tests](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/package.json)
+An isolated checkout ran the same 8 original v1.3.0 Penro test files on both reference hosts. [Upstream tests](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/package.json)
 
-| Reference host | Additional coverage | Passed | Failed | Skipped |
-| --- | --- | ---: | ---: | ---: |
-| DSH 0.2.0-rc.2 | Cooldown, diagnostics, mid-turn cuts, excerpts, post-compaction skips, settings UI and integration | 323 | 0 | 3 |
-| DSH 0.3.0-rc.5 | First-step prefix optimization, #98, #104 | 288 | 0 | 0 |
-| DSH 0.4.0-alpha.1 | First-step prefix optimization, #98, #104 | 289 | 0 | 0 |
+| Reference host | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| DSH 0.2.0-rc.2 | 193 | 0 | 3 |
+| DSH 0.4.0-alpha.1 | 196 | 0 | 0 |
 
-The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all three. AGY uses its own session and archive mechanisms.
+Three skipped tests on 0.2 required V4 fork data. All passed on 0.4. AGY uses its own session and archive mechanisms.
 
 ### Adapter regression coverage
 
 Integration numbers refer to the ordered output of `integration.test.mjs`. For other suites, locate the named test in the linked file. A single run may establish several conditions. [integration.test.mjs](../tests/integration.test.mjs)
 
-The `npm test` run with `SPINE_UPSTREAM_REF_DIR` set passed 258 cases, with zero failures, cancellations or skips. Type checking and strict plugin validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Separate metering runs passed all 20 fixed samples and 32 comparisons for each of two DSH reference versions.
+An earlier `npm test` run with `SPINE_UPSTREAM_REF_DIR` set passed 288 cases, with zero failures, cancellations or skips. Type checking and strict plugin validation passed. Counts include subtests and script totals. The 13,440 `midTurnSkipReason` combinations count as one test. Separate metering runs passed all 20 fixed samples and 32 comparisons for each of two DSH reference versions.
 
 All 10 initial Penro audit cases reproduced discrepancies. The fixes passed those cases and 4 new boundary cases. Run `node --test tests/penro-audit.test.mjs` to repeat them.
 
@@ -386,7 +401,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.2.4 checkout with dependencies and test/helpers/runtime.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.0 checkout with dependencies and test/helpers/runtime.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

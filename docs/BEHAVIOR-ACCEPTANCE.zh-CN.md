@@ -1,4 +1,4 @@
-# agy-live-compact v1.2.4 验收记录
+# agy-live-compact v1.3.0 验收记录
 
 [英文版](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -8,7 +8,23 @@
 
 ## 验收环境与构建
 
-内核固定到提交 `4800a97b1953385061340ee2454c27614f13f5e6`。实测环境为 Windows、Node.js 24.22.1、Antigravity 命令行 1.6.3 和 1.6.4、桌面应用 2.43.1 和开发环境 2.10.0。[dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
+内核固定到提交 `7d8e09b1b94831970fd31526c86d8ad23a591e73`。Windows 上使用 Node.js 24.22.1、AGY 桌面应用 2.43.1 和命令行 1.6.4。桌面端以桌面应用为验收对象。[dsh-live-compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73)
+
+## 会话控制与实际请求
+
+2026-12-25，通过 `agy plugin install` 在独立配置中安装了四项技能、一条规则、一组钩子和一个 MCP 服务。两端均使用本地测试程序启动已安装包内的 Bridge，仅给测试进程设置模型地址。桌面应用首次加载模型时遇到一次上游连接重置，恢复后在同一窗口完成测试。两端使用同一组三份合成文件，第一轮返回 `HOST1 HOST2 HOST3`，第二轮在冻结状态下返回 `HOST3 HOST2 HOST1`。
+
+| 场景 | 结果 |
+| --- | --- |
+| 桌面应用的「Live Compact 会话」 | 面板列出最近会话和三组高级设置。选中测试会话，切换到 `experimental` 并冻结，命令行读回相同的预设和冻结状态。此时 4 次生成成功，缩短 0 次。 |
+| 桌面应用的 `/live-compact unfreeze` | 原会话恢复压缩，后续 2 次生成成功且请求均缩短。小切账本只新增 1 条，估算节省 6,789 个词元。面板显示当前约 30.1K、峰值约 49K、缓存命中率 69.6%。 |
+| 命令行的 `cli session` | 切换至 `paper-v1`，冻结、解除冻结并查询状态。三轮回答正确，最后一轮为 `HOST2 RECOVERED`。4 次生成成功，其中解除冻结后的 1 次实际缩短，账本估算节省 6,789 个词元。 |
+
+桌面应用实测构建为 `991e6036`，随后修正了外部解除冻结后面板底部仍显示上次操作提示的问题。命令行及完整回归使用构建 `ede6373a11ba652feb078249a47ca5e7c15c4fd21d4c79237ad522d8ba854150`。缩短次数按成功发包的规范化 JSON 字节数比较。小切节省量只在提交时记账，重放同一次小切也能缩短后续请求。
+
+本地回归覆盖冻结时逐字节转发、恢复后回读和用量反馈、不同会话隔离、设置草稿冲突、跨进程控制、先归档后省略、非相邻摘要合并、实验预设的纠正与覆盖、读取失败过滤、PTC 纯读阈值和 JSON 排版恢复。[会话控制](../tests/session-controls.test.mjs) · [阶段折叠](../tests/v13-fold.test.mjs) · [读取与反馈](../tests/v13-reads.test.mjs) · [设置与诊断](../tests/v13-settings.test.mjs)
+
+## v1.2.4 Windows 登录及插件生命周期基线
 
 **Windows 上的 AGY 桌面应用和命令行均已实际缩短模型请求。** 2026-12-25 使用构建 `b468f8bd44444d14344eacde687d51fd8f1a7a3b009ac7f4861af4c48b11db7e`，通过 `agy plugin install` 安装到隔离配置。桌面应用侧栏的「Live Compact 设置」 只提供一个 Bridge 开关，首次打开显示引导，默认关闭。
 
@@ -172,25 +188,24 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-按[来源清单](../src/upstream/source.json)核对 18 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
+按[来源清单](../src/upstream/source.json)核对 21 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
 
 ### 上游原生参考测试
 
-在独立目录运行对应标签的原始测试。每行包含相同的 v1.2.4 专项回归、Penro 策略、经济性、三层融合及嵌套工具生命周期测试。不同宿主复用同一批用例，计数按宿主分别报告。[上游测试定义](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/4800a97b1953385061340ee2454c27614f13f5e6/package.json)
+在独立目录中运行 v1.3.0 的 8 个原始 Penro 测试文件。相同用例在两个参考宿主上分别执行。[上游测试定义](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/package.json)
 
-| 参考宿主 | 附加用例 | 通过 | 失败 | 跳过 |
-| --- | --- | ---: | ---: | ---: |
-| DSH 0.2.0-rc.2 | 冷却、诊断、轮中小切、摘录、让位、设置界面与集成 | 323 | 0 | 3 |
-| DSH 0.3.0-rc.5 | 首轮前缀优化、#98、#104 | 288 | 0 | 0 |
-| DSH 0.4.0-alpha.1 | 首轮前缀优化、#98、#104 | 289 | 0 | 0 |
+| 参考宿主 | 通过 | 失败 | 跳过 |
+| --- | ---: | ---: | ---: |
+| DSH 0.2.0-rc.2 | 193 | 0 | 3 |
+| DSH 0.4.0-alpha.1 | 196 | 0 | 0 |
 
-0.2 宿主跳过的三项要求 V4 分叉数据，0.3 和 0.4 参考宿主均已执行通过。AGY 使用自身的会话与归档机制。
+0.2 宿主跳过的三项要求 V4 分叉数据，0.4 参考宿主已全部执行通过。AGY 使用自身的会话与归档机制。
 
 ### 适配器验收
 
 每个勾选项后面的文件或编号可以定位测试。下文“集成”对应 [integration.test.mjs](../tests/integration.test.mjs) 的输出编号。其他测试按文件中的测试名定位。一次运行可能验证多条条件。
 
-设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，258 项通过，失败、取消及跳过均为零。类型检查和插件严格校验通过。计数包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。单独运行计量差分，固定样本通过 20 项，两个版本的 DSH 参考计量器各通过 32 项。
+较早的一轮验收中，设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，288 项通过，失败、取消及跳过均为零。类型检查和插件严格校验通过。计数包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。单独运行计量差分，固定样本通过 20 项，两个版本的 DSH 参考计量器各通过 32 项。
 
 首次运行的 10 个 Penro 审计用例均复现了偏差。修复后原用例及新增的 4 个边界用例全部通过。可单独运行 `node --test tests/penro-audit.test.mjs` 核对。
 
@@ -386,7 +401,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.2.4 源码目录，安装好依赖并确认其中有 test/helpers/runtime.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.0 源码目录，安装好依赖并确认其中有 test/helpers/runtime.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

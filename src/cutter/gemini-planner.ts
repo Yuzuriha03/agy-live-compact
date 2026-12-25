@@ -3,10 +3,11 @@
 import crypto from "node:crypto";
 import { sha256Hex } from "./encoding.js";
 import { resolveAndBindConversationKey } from "../host/conversation.js";
+import { effectiveSessionSettings } from "../host/session-controls.js";
 import { measureHeader, surfaceTokens, usageAdjustment } from "../host/request-meter.js";
 import {
   hydratePenroRuntime,
-  observeAssistantStep,
+  observeAssistantSteps,
   observeNativeCompaction,
   observeNewUserTurn,
   rebasePenroSurface,
@@ -16,6 +17,7 @@ import { validArchiveId } from "../upstream/penro-ids.js";
 import {
   midTurnSkipReason as upstreamMidTurnSkipReason,
   selectNewestChunk as upstreamSelectNewestChunk,
+  reserveStep,
   lowGainBatch,
   projectedDrain,
   turnEndGainFloor,
@@ -285,8 +287,9 @@ function bindPendingStageFoldsInWorking(
   working: GeminiContent[],
   conversationKey: string,
   store: ISpineStore,
-  shadowDir: string
+  settings: LiveCompactSettings
 ): number {
+  const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
   if (unbound.length === 0) return 0;
 
@@ -304,6 +307,7 @@ function bindPendingStageFoldsInWorking(
     const receiptCallId = plans[0]?.receiptCallId;
     let reply: GeminiPart["functionResponse"];
     let foldCallIdx = -1;
+    let replyIdx = -1;
     for (let i = working.length - 1; i >= 1; i--) {
       const m = working[i]!;
       if (!hasFunctionResponse(m)) continue;
@@ -315,6 +319,7 @@ function bindPendingStageFoldsInWorking(
       });
       if (hit?.functionResponse) {
         reply = hit.functionResponse;
+        replyIdx = i;
         let previous = i - 1;
         while (previous >= 0 && working[previous]!.parts.every(p => p.functionResponse)) previous--;
         if (working[previous]?.role === "model" && hasFunctionCall(working[previous]!)) foldCallIdx = previous;
@@ -355,6 +360,13 @@ function bindPendingStageFoldsInWorking(
     }
 
     if (plans.length > 0) {
+      const correction = plans.some(plan => plan.append);
+      if (correction && (settings.preset !== "experimental" || plans.length !== 1 ||
+          replyIdx !== working.length - 1 || foldCallIdx + 1 !== replyIdx ||
+          working[replyIdx]!.parts.filter(p => p.functionResponse).length !== 1)) {
+        store.markStageFoldBound(pending.foldId);
+        continue;
+      }
       // A v321 pending fold has no verifiable interior. Keep its archive
       // readable, and require a fresh grant before changing this surface.
       const fps = working.map(fingerprintContent);
@@ -368,8 +380,10 @@ function bindPendingStageFoldsInWorking(
 
       if (located.some(({ sIdx, eIdx }, i) =>
         sIdx < 0 || eIdx >= (located[i - 1]?.sIdx ?? foldCallIdx) ||
+        (correction && (sIdx !== eIdx || !isCheckpointMessage(working[sIdx]!).isCheckpoint)) ||
         working.slice(sIdx, eIdx + 1).some(isRealUserPrompt)
       )) {
+        if (correction) store.markStageFoldBound(pending.foldId);
         logSpineDecisionJsonl(shadowDir, {
           conversationKey,
           phase: "stage-fold",
@@ -379,47 +393,55 @@ function bindPendingStageFoldsInWorking(
         continue;
       }
       const cutRecsToRecord: Array<SpineCutRecord> = [];
+      const next = working.slice();
 
       for (const { pl, sIdx, eIdx } of located) {
-        const span = working.slice(sIdx, eIdx + 1);
+        // Bind corrections to the whole range from the original summary to
+        // the successful receipt so a rollback or edit invalidates replay.
+        const end = correction ? replyIdx : eIdx;
+        const span = working.slice(sIdx, end + 1);
         const replacement = buildReplacementMessages(span, pl.checkpointText);
-        const beforeTok = span.reduce((s, m) => s + estimateContentTokens(m), 0);
+        const beforeTok = correction ? 0 : span.reduce((s, m) => s + estimateContentTokens(m), 0);
         const afterTok = replacement.reduce((s, m) => s + estimateContentTokens(m), 0);
-        const suffixTok = working.slice(eIdx + 1).reduce((s, m) => s + estimateContentTokens(m), 0);
-        const cutId = `fold_${pl.compactionId}_${computeCutSpanHash(span).slice(0, 8)}`;
+        const suffixTok = next.slice(end + 1).reduce((s, m) => s + estimateContentTokens(m), 0);
+        const cutSpanHash = computeCutSpanHash(span);
+        const cutId = `fold_${pl.compactionId}_${correction ? "append_" : ""}${cutSpanHash.slice(0, 8)}`;
 
         const cutRec: SpineCutRecord = {
           cutId,
           conversationKey,
           startMsgFp: pl.startMsgFp,
-          endMsgFp: pl.endMsgFp,
-          cutSpanHash: computeCutSpanHash(span),
+          endMsgFp: fps[end]!,
+          cutSpanHash,
           cardText: pl.checkpointText,
           pointerOnly: false,
           savedTokens: Math.max(0, beforeTok - afterTok),
           rewriteTokens: afterTok + suffixTok,
           triggerType: "stage-fold",
-          stepEndSeq: eIdx,
+          stepEndSeq: end,
           createdAt: Date.now(),
         };
         // stage-fold cuts never participate in edge-only cut replay. Their archive is
         // already saved under fold:<target> by MCP, so record the cut ledger entry only
         // after all spans have been verified on the surface.
-        working.splice(sIdx, eIdx - sIdx + 1, ...replacement);
+        if (correction) next.splice(end + 1, 0, ...replacement);
+        else next.splice(sIdx, end - sIdx + 1, ...replacement);
+        cutRecsToRecord.push(cutRec);
+      }
+      store.bindStageFold(pending.foldId, cutRecsToRecord);
+      working.splice(0, working.length, ...next);
+      for (const cutRec of cutRecsToRecord) {
         logSpineCutJsonl(shadowDir, {
-          cutId,
+          cutId: cutRec.cutId,
           conversationKey,
           trigger: "stage-fold",
-          stepEndSeq: eIdx,
+          stepEndSeq: cutRec.stepEndSeq,
           pointerOnly: false,
           saved: cutRec.savedTokens,
           rewrite: cutRec.rewriteTokens,
         });
-        cutRecsToRecord.push(cutRec);
         boundCount++;
       }
-
-      store.bindStageFold(pending.foldId, cutRecsToRecord);
     }
   }
 
@@ -664,6 +686,10 @@ export function applyGeminiLocalCuts(
   const { header, tokens: headerTokens } = measureHeader(payload, activeModel);
   if (settings.standDown) {
     const tok = headerTokens + surfaceTokens(origContents);
+    logSpineDecisionJsonl(settings.shadowDir, {
+      conversationKey: "stand-down", phase: "cut-skip", result: "skipped",
+      reason: "stand-down", tokensBefore: tok,
+    });
     return {
       payload,
       conversationKey: "stand-down",
@@ -679,6 +705,18 @@ export function applyGeminiLocalCuts(
   }
 
   const conversationKey = resolveAndBindConversationKey(payload, origContents, store);
+  settings = effectiveSessionSettings(settings, conversationKey);
+  if (settings.frozen) {
+    const tokens = headerTokens + surfaceTokens(origContents);
+    logSpineDecisionJsonl(settings.shadowDir, {
+      conversationKey, phase: "cut-skip", trigger: hasFunctionResponse(origContents.at(-1)!) ? "mid-turn" : "turn-end",
+      result: "skipped", reason: "frozen", tokensBefore: tokens,
+    });
+    return {
+      payload, conversationKey, activeModel, replayedCuts: 0, newCuts: 0, stageFoldsBound: 0,
+      stageFoldNoticeAttached: false, beforeTokens: tokens, afterTokens: tokens, skipReason: "frozen",
+    };
+  }
   if (conversationKey === "session-empty") {
     const tok = headerTokens + surfaceTokens(origContents);
     return {
@@ -723,7 +761,7 @@ export function applyGeminiLocalCuts(
     if (detection.kind !== "native-compaction") return { ...outcome, skipReason: "native-summary-unsupported" };
     const summary = prepareThunder(payload, { detection, prefix: penro.meteredRequest?.thunderPrefix });
     const historyTokens = surfaceTokens(detection.history);
-    const preSlim = historyTokens > Math.floor(contextWindow * 0.82);
+    const preSlim = historyTokens > Math.floor(contextWindow * (settings.summaryTriggerRatio ?? 0.82));
     if (summary.mode === "passthrough" && !preSlim && historyTokens <= 64_000) return outcome;
 
     // Both paths require a verified, immutable original before substituting a card.
@@ -739,8 +777,26 @@ export function applyGeminiLocalCuts(
         // An explicit overflow can reveal a lower effective limit than the
         // catalog window. Keep the single retry below the rejected input.
         const limit = preSlim ? contextWindow : Math.min(contextWindow, historyTokens);
-        const history = compactSummaryHistory(detection.history, limit);
-        const contents = [history, ...detection.tail];
+        // Keep whole recent turns within the original half-window budget.
+        // A late tool receipt may cross a user interruption.
+        const retain = Math.min(Math.floor(limit / 4),
+          settings.retainRatio ? Math.floor(limit * settings.retainRatio) : settings.retainTokens);
+        let keepFrom = detection.history.length;
+        let suffixTokens = 0;
+        for (let i = detection.history.length - 1; i > 0; i--) {
+          const message = detection.history[i]!;
+          suffixTokens += estimateContentTokens(message);
+          if (suffixTokens > retain) break;
+          if (isRealUserPrompt(message)) keepFrom = i;
+        }
+        if (keepFrom < detection.history.length) {
+          const view = createGeminiDshSession(detection.history, conversationKey);
+          const boundary = view.events.find(event => event.workingIndex === keepFrom);
+          if (!boundary || view.session._indexEventBeforeUnbalanced(boundary.seq)) keepFrom = detection.history.length;
+        }
+        const kept = detection.history.slice(keepFrom);
+        const history = compactSummaryHistory(detection.history.slice(0, keepFrom), limit - 2 * surfaceTokens(kept));
+        const contents = [history, ...kept, ...detection.tail];
         const afterTokens = headerTokens + surfaceTokens(contents);
         if (afterTokens >= beforeTokens) return outcome;
         return {
@@ -828,6 +884,8 @@ export function applyGeminiLocalCuts(
   const wireFingerprint = sha256Hex(header + prefix);
   const baseTokens = headerTokens + usageAdjustment(penro, header, fingerprints, working);
   const beforeTokens = baseTokens + surfaceTokens(working);
+  const telemetry = penro.state ??= {};
+  telemetry.peakTokens = Math.max(telemetry.peakTokens ?? 0, beforeTokens);
   if (penro.wireFingerprint !== wireFingerprint) sess.stepCountEst += 1;
   penro.wireFingerprint = wireFingerprint;
   // Detect new genuine user turn -> resets 48-step mid-turn budget & notifies `PolicyController.onUserTurn()`
@@ -851,18 +909,7 @@ export function applyGeminiLocalCuts(
 
   // Two distinct steps may have the same text. Compare ordered positions,
   // not set membership, so an HTTP resend cannot count the prefix again.
-  const modelFps: string[] = [];
-  for (let i = 0; i < working.length; i++) {
-    const msg = working[i]!;
-    if (msg.role === "model" && !hasFunctionResponse(msg) && !isCheckpointMessage(msg).isCheckpoint) {
-      const mfp = fingerprints[i]!;
-      if (penro.observedModelFps[modelFps.length] !== mfp) {
-        observeAssistantStep(penro, msg.parts ?? [], settings.shadowDir);
-      }
-      modelFps.push(mfp);
-    }
-  }
-  penro.observedModelFps = modelFps;
+  observeAssistantSteps(penro, working, fingerprints, settings.shadowDir);
 
   // Register new offloads after the turn change expires earlier requests.
   applyBridgeIngress(working, sess, settings, store, penro);
@@ -894,14 +941,24 @@ export function applyGeminiLocalCuts(
     if (startIdx === -1 || endIdx === -1) continue;
     const targetSpan = working.slice(startIdx, endIdx + 1);
     const replacement = buildReplacementMessages(targetSpan, cut.cardText);
-    working.splice(startIdx, endIdx - startIdx + 1, ...replacement);
+    if (cut.triggerType === "stage-fold" && cut.cutId.includes("_append_")) {
+      // A prior wire projection may carry an ephemeral notice on the
+      // correction itself. Its durable fold identity still matches.
+      const following = working[endIdx + 1];
+      const original = isCheckpointMessage(replacement[0]!);
+      if (!following || !original.foldId || isCheckpointMessage(following).foldId !== original.foldId) {
+        working.splice(endIdx + 1, 0, ...replacement);
+      }
+    } else {
+      working.splice(startIdx, endIdx - startIdx + 1, ...replacement);
+    }
     replayedCuts++;
   }
 
   // Step 2: Bind any newly committed `mcp_agy-live-compact_spine_context` `fold` / `replace` plans
   const preFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);
   const stageFoldsBound = !guard && settings.stageFold
-    ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings.shadowDir)
+    ? bindPendingStageFoldsInWorking(working, conversationKey, store, settings)
     : 0;
   if (stageFoldsBound > 0) {
     const postFoldBindTokens = working.reduce((s, m) => s + estimateContentTokens(m), 0);
@@ -997,9 +1054,14 @@ export function applyGeminiLocalCuts(
     };
   };
 
-  if (guard) return finalizeAndMaybeAttachFoldNotice(0, "append-only");
-  if (!settings.localCut) {
-    return finalizeAndMaybeAttachFoldNotice(0, "local-cut-disabled");
+  if (guard || !settings.localCut) {
+    const reason = guard ? "append-only" : "local-cut-disabled";
+    logSpineDecisionJsonl(settings.shadowDir, {
+      conversationKey, phase: "cut-skip", result: "skipped", reason,
+      trigger: hasFunctionResponse(working.at(-1)!) ? "mid-turn" : "turn-end",
+      stepEndSeq: sess.stepCountEst, tokensBefore: currentTokens,
+    });
+    return finalizeAndMaybeAttachFoldNotice(0, reason);
   }
 
   if (sess.skipNextCutForOfficialCompaction) {
@@ -1051,7 +1113,7 @@ export function applyGeminiLocalCuts(
     return finalizeAndMaybeAttachFoldNotice(0, "above-big-gate");
   }
 
-  const commitChunkToSurface = (
+  const writeChunk = (
     chunk: EvaluatedGeminiChunk,
     trigger: "mid-turn" | "turn-end"
   ): { ok: boolean; saved: number; rewrite: number; reason?: string } => {
@@ -1164,6 +1226,31 @@ export function applyGeminiLocalCuts(
     });
 
     return { ok: true, saved, rewrite };
+  };
+
+  // DSH reserves one step per phase across engines. All windows of a single
+  // drain belong to that same step. A refused write releases its reservation.
+  const commitChunkToSurface = (chunk: EvaluatedGeminiChunk, trigger: "mid-turn" | "turn-end") => {
+    const skip = (reason: string) => {
+      logSpineDecisionJsonl(settings.shadowDir, {
+        conversationKey, phase: "cut-skip", result: "skipped", trigger, reason,
+        stepEndSeq: sess.stepCountEst, tokensBefore: currentTokens,
+      });
+      return { ok: false, saved: 0, rewrite: 0, reason };
+    };
+    if (effectiveSessionSettings(settings, conversationKey).frozen) return skip("frozen");
+    const first = cutNotes.length === 0;
+    if (first && sess.lastCutStep === sess.stepCountEst) return skip("step-already-committed");
+    const reservation = first ? reserveStep({ id: store.dbPath + "\0" + conversationKey }, trigger, sess.stepCountEst) : null;
+    if (first && !reservation) return skip("step-already-committed");
+    try {
+      const result = writeChunk(chunk, trigger);
+      if (!result.ok) return skip(result.reason ?? "shadow-backup-failed");
+      if (reservation) reservation.committed = true;
+      return result;
+    } finally {
+      reservation?.finish();
+    }
   };
 
   // ==================== MID-TURN LOCAL CUT ====================
