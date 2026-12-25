@@ -6,6 +6,23 @@ import os from "node:os";
 import path from "node:path";
 import { BRIDGE_DRAIN_MS } from "./lifecycle.js";
 
+export function privateWorkerChannel() {
+  const directory = process.platform === "win32" ? undefined : mkdtempSync(path.join(os.tmpdir(), "agy-"));
+  const socketPath = directory ? path.join(directory, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID();
+  return {
+    socketPath,
+    remove() {
+      if (!directory) return;
+      try {
+        if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket()) rmSync(socketPath, { force: true });
+        rmdirSync(directory);
+      } catch {
+        // No recursive removal if an unexpected file was placed in the directory.
+      }
+    },
+  };
+}
+
 async function reserveLoopback(server: net.Server, port: number) {
   // Bind the actual listener directly in the dynamic range. A handoff must
   // either acquire the original address or leave ownership to the other client.
@@ -29,16 +46,14 @@ async function reserveLoopback(server: net.Server, port: number) {
  * sent data to a worker can wait for a replacement.
  */
 export async function openClientEndpoint(port = 0) {
-  const directory = process.platform === "win32" ? undefined : mkdtempSync(path.join(os.tmpdir(), "agy-"));
-  const socketPath = directory ? path.join(directory, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID();
+  let socketPath: string | undefined;
   const pending = new Set<net.Socket>();
   const peers = new Map<net.Socket, net.Socket>();
   const sockets = new Set<net.Socket>();
-  let available = false;
   let closing: Promise<void> | undefined;
 
   function attach(client: net.Socket) {
-    if (client.destroyed || peers.has(client)) return;
+    if (!socketPath || client.destroyed || peers.has(client)) return;
     const worker = net.connect(socketPath);
     peers.set(client, worker);
     worker.once("error", () => {
@@ -81,30 +96,10 @@ export async function openClientEndpoint(port = 0) {
     });
     client.setTimeout(12_000, () => client.destroy());
     pending.add(client);
-    if (available) attach(client);
+    attach(client);
   });
 
-  function removeSocket() {
-    if (!directory) return;
-    if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket()) rmSync(socketPath, { force: true });
-  }
-
-  function removeDirectory() {
-    if (!directory) return;
-    try {
-      rmdirSync(directory);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    }
-  }
-
-  let reservedPort: number;
-  try {
-    reservedPort = await reserveLoopback(server, port);
-  } catch (error) {
-    removeDirectory();
-    throw error;
-  }
+  const reservedPort = await reserveLoopback(server, port);
 
   async function drain(workerClosed: Promise<void>) {
     const stopped = new Promise<void>(resolve => server.close(() => resolve()));
@@ -118,27 +113,28 @@ export async function openClientEndpoint(port = 0) {
       if (worker.status === "rejected") throw worker.reason;
     } finally {
       clearTimeout(timer);
-      removeSocket();
-      removeDirectory();
     }
   }
 
   return {
     port: reservedPort,
-    socketPath,
-    onListening() {
+    onListening(file: string) {
       if (closing) return;
-      available = true;
-      for (const client of pending) attach(client);
+      socketPath = file;
+      for (const client of pending) {
+        peers.get(client)?.destroy();
+        peers.delete(client);
+        attach(client);
+      }
     },
-    onUnavailable() {
-      available = false;
+    onUnavailable(file: string) {
+      if (file !== socketPath) return;
+      socketPath = undefined;
       if (closing) return;
       for (const client of pending) {
         peers.get(client)?.destroy();
         peers.delete(client);
       }
-      removeSocket();
     },
     close(workerClosed: Promise<void>) {
       return closing ??= drain(workerClosed);

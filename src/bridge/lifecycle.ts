@@ -19,6 +19,17 @@ export function listenerRecord(dir: string, clientPort?: number) {
   return path.join(dir, clientPort ? `bridge-client-${clientPort}.pid` : "bridge.pid");
 }
 
+export function publishListenerRecord(file: string, port: number, host: string, instance: string, startedAt: string) {
+  const record = { pid: process.pid, port, host, instance, startedAt };
+  const pending = file + "." + instance + ".tmp";
+  try {
+    fs.writeFileSync(pending, JSON.stringify(record) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+    fs.renameSync(pending, file);
+  } finally {
+    fs.rmSync(pending, { force: true });
+  }
+}
+
 export function removeListenerRecord(file: string, instance: string) {
   try {
     const info = JSON.parse(fs.readFileSync(file, "utf8"));

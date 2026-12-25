@@ -1,15 +1,19 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import http from "node:http";
 import { createServer } from "node:net";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parentPort, Worker, workerData } from "node:worker_threads";
 import { openSpineStore } from "../storage/shadow-db.js";
-import { startSpineBridge } from "../surfaces/spine-bridge.js";
+import { startSpineBridge, type BridgeServerOptions } from "../surfaces/spine-bridge.js";
 import type { LiveCompactSettings } from "../types.js";
-import { BRIDGE_DRAIN_MS, listenerRecord, processExists, removeListenerRecord } from "./lifecycle.js";
+import { BRIDGE_DRAIN_MS, listenerRecord, processExists, publishListenerRecord, removeListenerRecord } from "./lifecycle.js";
+import { openClientEndpoint, privateWorkerChannel } from "./endpoint.js";
+
+type PublicEndpoint = Awaited<ReturnType<typeof openClientEndpoint>>;
 
 interface HostedOptions {
   owner?: "startup";
@@ -18,10 +22,8 @@ interface HostedOptions {
   codeAssistUpstream?: string;
   geminiApiUpstream?: string;
   scoped?: boolean;
-  socketPath?: string;
+  endpoint?: PublicEndpoint;
   instance?: string;
-  onListening?: () => void;
-  onUnavailable?: () => void;
 }
 
 interface Endpoint {
@@ -179,11 +181,13 @@ async function waitForOwnerRelease(dir: string, port: number, signal: AbortSigna
 export async function runBridgeWorker(): Promise<void> {
   const channel = parentPort;
   if (!channel) throw Error("Bridge worker requires its host");
-  const { options } = workerData as { options: HostedOptions & Endpoint };
+  const { options } = workerData as { options: BridgeServerOptions & Endpoint & { owner?: "startup" } };
   const { owner, ...bridgeOptions } = options;
   const stop = new AbortController();
   const { signal } = stop;
-  channel.once("message", () => stop.abort());
+  channel.on("message", command => {
+    if (command === "close") stop.abort();
+  });
   channel.once("close", () => stop.abort());
   const pulse = setInterval(() => channel.postMessage("heartbeat"), 1000);
   try {
@@ -191,6 +195,11 @@ export async function runBridgeWorker(): Promise<void> {
       ...bridgeOptions,
       hosted: owner ?? true,
       onLease: (key, until) => channel.postMessage({ key, until }),
+    });
+    // An update drains established streams without the uninstall deadline.
+    // The owner routes new sockets to the replacement before sending retire.
+    channel.on("message", command => {
+      if (command === "retire") server.close();
     });
     try {
       const address = server.address();
@@ -229,142 +238,299 @@ async function recoverLeases(settings: LiveCompactSettings, leases: Map<string, 
   }
 }
 
-async function watchWorker(
-  settings: LiveCompactSettings,
-  options: HostedOptions & Endpoint,
-  stop: AbortController,
-  onReady: (endpoint: Endpoint) => void,
-  onUnavailable?: () => void,
-) {
-  const { signal } = stop;
-  const leases = new Map<string, number>();
-  const worker = new Worker(new URL(import.meta.url), {
-    workerData: { role: "agy-live-compact-bridge", options },
-    // Do not replay launcher preloads or inherit an eval-only --input-type.
-    execArgv: ["--no-warnings"],
-    stdout: true,
-    stderr: true,
+interface BridgeBuild {
+  digest: string;
+  source: Buffer;
+}
+
+function installedBuild(): BridgeBuild {
+  const source = readFileSync(new URL(import.meta.url));
+  return { source, digest: createHash("sha256").update(source).digest("hex") };
+}
+
+function installationStamp() {
+  try {
+    const stat = lstatSync(new URL(import.meta.url), { bigint: true });
+    if (stat.isFile() && stat.size > 0) return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  } catch {
+    // An updater can temporarily remove the entry while swapping directories.
+  }
+}
+
+// Probe the candidate over its own private pipe, before publishing any PID
+// record or routing the first public connection to it.
+async function workerHealth(socketPath: string, instance: string, digest: string, owner: string) {
+  const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+    http.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(1500) }, resolve)
+      .once("error", reject);
   });
+  let body = "";
+  for await (const chunk of response) {
+    body += chunk;
+    if (body.length > 16384) throw Error("Invalid Bridge health response");
+  }
+  const status = JSON.parse(body);
+  if (response.statusCode !== 200 || status.ok !== true || status.service !== "agy-live-compact-bridge" ||
+      status.pid !== process.pid || status.instance !== instance || status.owner !== owner ||
+      status.bundleDigest !== digest || status.liveUpgrade !== true || !Number.isFinite(Date.parse(status.workerStartedAt)) ||
+      !Number.isSafeInteger(status.activeRequests) || status.activeRequests < 0) {
+    throw Error("Unexpected Bridge worker");
+  }
+  return { startedAt: String(status.workerStartedAt), busy: status.activeRequests > 0 };
+}
+
+type Binding = Omit<HostedOptions, "endpoint" | "watchInstallation"> & Endpoint;
+
+function launchWorker(
+  settings: LiveCompactSettings, binding: Binding, address: PublicEndpoint | undefined,
+  build: BridgeBuild, signal: AbortSignal,
+) {
+  const channel = privateWorkerChannel();
+  const { socketPath } = channel;
+  const { instance, port } = binding;
+  const owner = binding.owner ?? (binding.scoped ? "client" : "mcp");
+  const leases = new Map<string, number>();
+  const listening = Promise.withResolvers<void>();
+  // Run exactly the bytes we hashed. Retain the previous image in memory so
+  // rollback and crash recovery also work while dist is only partially written.
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
+      workerData: { role: "agy-live-compact-bridge", options: { ...binding, socketPath, bundleDigest: build.digest } },
+      execArgv: ["--no-warnings"],
+      stdout: true,
+      stderr: true,
+    });
+  } catch (error) {
+    channel.remove();
+    throw error;
+  }
   worker.stdout.resume();
   worker.stderr.resume();
-  worker.on("error", () => {
-    // The exit event follows an uncaught worker error, after its sockets close.
-  });
+  worker.on("error", () => { /* Exit below owns cleanup, including a failed import. */ });
   const terminate = () => { void worker.terminate().catch(() => {}); };
-  // Allow for SQLite's 5s busy wait and initialization. A responsive event
-  // loop alone cannot establish that the listener finished starting.
-  let listening = false;
-  let deadline = setTimeout(terminate, 10_000);
-  function heartbeat() {
-    if (signal.aborted || drained) return;
-    clearTimeout(deadline);
-    deadline = setTimeout(terminate, 5000);
-  }
-  let lastSweep = Date.now();
+  let bound = false;
   let drained = false;
+  let exited = false;
+  let deadline = setTimeout(terminate, 10_000);
+  let lastSweep = Date.now();
   const close = () => {
-    if (drained) return;
+    if (drained || exited) return;
     clearTimeout(deadline);
     deadline = setTimeout(terminate, BRIDGE_DRAIN_MS + 1000);
     worker.postMessage("close");
   };
   signal.addEventListener("abort", close, { once: true });
-  const handleMessage = (event: WorkerEvent) => {
+  worker.on("message", (event: WorkerEvent) => {
     if (event === "drained") {
       drained = true;
-      // The server has released its resources. A stray transport handle
-      // must not keep a retired thread alive or delay its replacement.
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1000);
     } else if (event === "heartbeat") {
-      if (!listening) return;
-      // Heartbeats track the event loop, independent of long-lived SSE traffic.
-      heartbeat();
+      if (!bound || signal.aborted || drained) return;
+      clearTimeout(deadline);
+      deadline = setTimeout(terminate, 5000);
       const now = Date.now();
       if (now - lastSweep >= 60_000) {
-        for (const [key, until] of leases) if (until <= now) leases.delete(key);
+        for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
         lastSweep = now;
       }
     } else if ("port" in event) {
-      if (signal.aborted || drained) return;
-      listening = true;
-      heartbeat();
-      onReady(event);
+      if (event.port !== port || event.instance !== instance) return terminate();
+      bound = true;
+      listening.resolve();
     } else {
       leases.set(event.key, event.until);
     }
-  };
-  worker.on("message", handleMessage);
-  try {
-    await new Promise<void>(resolve => worker.once("exit", () => resolve()));
-  } finally {
+  });
+  const finished = new Promise<void>(resolve => worker.once("exit", () => {
+    exited = true;
     clearTimeout(deadline);
-    worker.off("message", handleMessage);
     signal.removeEventListener("abort", close);
-    try {
-      onUnavailable?.();
-    } finally {
-      if (!drained) {
-        removeListenerRecord(listenerRecord(settings.shadowDir, options.scoped ? options.port : undefined), options.instance);
-        if (leases.size) await recoverLeases(settings, leases, options.instance);
-      }
-    }
+    listening.reject(Error("Bridge worker failed to bind"));
+    address?.onUnavailable(socketPath);
+    channel.remove();
+    resolve();
+  })).then(async () => {
+    if (!drained && leases.size) await recoverLeases(settings, leases, instance).catch(() => {});
+  });
+  const health = () => workerHealth(socketPath, instance, build.digest, owner);
+  return {
+    build, socketPath, instance, finished, health,
+    ready: listening.promise.then(health),
+    get exited() { return exited; },
+    retire: () => worker.postMessage("retire"),
+    terminate,
+  };
+}
+
+type HostedWorker = ReturnType<typeof launchWorker>;
+
+// Older sign-in owners cannot stage an upgrade themselves. A new MCP host
+// must first prove the replacement can start with this profile and port.
+export async function verifyInstalledWorker(settings: LiveCompactSettings, port: number, instance: string, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const build = installedBuild();
+  const worker = launchWorker(settings, { owner: "startup", port, instance }, undefined, build, signal);
+  try {
+    await worker.ready;
+    signal.throwIfAborted();
+    await worker.health();
+    return build.digest;
+  } finally {
+    worker.terminate();
+    await worker.finished;
   }
 }
 
 export function startHostedBridge(settings: LiveCompactSettings, options: HostedOptions = {}) {
   const stop = new AbortController();
   const { signal } = stop;
-  const { onListening, onUnavailable, watchInstallation, ...serverOptions } = options;
-  const binding = {
+  const { endpoint, watchInstallation, ...serverOptions } = options;
+  const binding: Binding = {
     ...serverOptions,
     scoped: options.scoped ?? false,
-    port: options.port ?? (options.scoped ? 0 : settings.gatewayPort),
+    port: endpoint?.port ?? options.port ?? settings.gatewayPort,
     instance: options.instance ?? randomUUID(),
   };
   const ready = Promise.withResolvers<Endpoint>();
-  // MCP may close while still waiting for another host to relinquish the port.
   void ready.promise.catch(() => {});
-  signal.addEventListener("abort", () => ready.reject(signal.reason), { once: true });
-  let bound = false;
-  function onReady(endpoint: Endpoint) {
-    if (endpoint.instance !== binding.instance || (binding.port !== 0 && endpoint.port !== binding.port)) {
-      stop.abort(Error("Unexpected Bridge endpoint"));
-      return;
-    }
-    binding.port = endpoint.port;
-    try {
-      onListening?.();
-    } catch {
-      stop.abort(Error("Bridge endpoint registration failed"));
-      return;
-    }
-    bound = true;
-    ready.resolve(endpoint);
+  const pidFile = listenerRecord(settings.shadowDir, binding.scoped ? binding.port : undefined);
+  let active: HostedWorker | undefined;
+  const workers = new Set<HostedWorker>();
+  signal.addEventListener("abort", () => {
+    ready.reject(signal.reason);
+    if (active) removeListenerRecord(pidFile, active.instance);
+  }, { once: true });
+
+  function launch(address: PublicEndpoint, build: BridgeBuild) {
+    signal.throwIfAborted();
+    const worker = launchWorker(settings, binding, address, build, signal);
+    workers.add(worker);
+    void worker.finished.then(() => {
+      workers.delete(worker);
+      if (active === worker) removeListenerRecord(pidFile, worker.instance);
+    });
+    return worker;
   }
-  async function supervise() {
+
+  function activate(address: PublicEndpoint, worker: HostedWorker, startedAt: string) {
+    signal.throwIfAborted();
+    if (worker.exited) throw Error("Bridge worker stopped during startup");
+    publishListenerRecord(pidFile, binding.port, "127.0.0.1", worker.instance, startedAt);
+    const previous = active;
+    active = worker;
+    address.onListening(worker.socketPath);
+    previous?.retire();
+    ready.resolve({ port: binding.port, instance: worker.instance });
+  }
+
+  async function serve(address: PublicEndpoint) {
+    let good: BridgeBuild | undefined;
+    let previous: BridgeBuild | undefined;
+    let retryAt = 0;
+    let retryDelay = 5000;
+    let activatedAt = 0;
+    let stamp: string | undefined;
     let backoff = 150;
+    const wait = (ms: number) => delay(ms, undefined, { signal }).catch(() => {});
+    function deferUpgrade(failedStamp: string | undefined) {
+      stamp = failedStamp;
+      retryAt = performance.now() + retryDelay;
+      retryDelay = Math.min(300_000, retryDelay * 2);
+    }
     while (!signal.aborted) {
-      if (!binding.socketPath && !binding.scoped && binding.port !== 0) {
+      if (!active || active.exited) {
+        if (active) {
+          await active.finished;
+          if (previous && performance.now() - activatedAt < 10_000) {
+            deferUpgrade(stamp);
+            good = previous;
+          }
+          previous = undefined;
+          active = undefined;
+          if (!endpoint) binding.instance = randomUUID();
+          await wait(backoff);
+        }
+        if (signal.aborted) return;
+        let worker: HostedWorker | undefined;
+        try {
+          worker = launch(address, good ?? installedBuild());
+          const status = await worker.ready;
+          activate(address, worker, status.startedAt);
+          good = worker.build;
+          activatedAt = performance.now();
+          backoff = 150;
+        } catch {
+          worker?.terminate();
+          if (!good && endpoint) throw Error("Bridge startup failed");
+          await wait(backoff);
+          backoff = Math.min(3000, backoff * 2);
+        }
+        continue;
+      }
+
+      const running = active;
+      await wait(500);
+      if (running.exited || signal.aborted) continue;
+      if (previous && performance.now() - activatedAt >= 10_000) {
+        previous = undefined;
+        retryDelay = 5000;
+      }
+      const changed = installationStamp();
+      if (!changed || (changed === stamp && (!retryAt || performance.now() < retryAt))) continue;
+      await wait(350);
+      if (signal.aborted || running.exited || installationStamp() !== changed || isPluginDisabled()) continue;
+      let candidate: HostedWorker | undefined;
+      try {
+        const build = installedBuild();
+        if (build.digest === running.build.digest) {
+          stamp = changed;
+          retryAt = 0;
+          continue;
+        }
+        if ((await running.health()).busy) continue;
+        candidate = launch(address, build);
+        await candidate.ready;
+        // A quick second check catches workers that fail immediately after bind.
+        await wait(250);
+        if (signal.aborted || running.exited || installationStamp() !== changed || isPluginDisabled()) continue;
+        const status = await candidate.health();
+        if ((await running.health()).busy || installationStamp() !== changed) continue;
+        activate(address, candidate, status.startedAt);
+        previous = running.build;
+        good = candidate.build;
+        activatedAt = performance.now();
+        retryAt = 0;
+        stamp = changed;
+      } catch {
+        deferUpgrade(changed);
+      } finally {
+        if (candidate && candidate !== active) candidate.terminate();
+      }
+    }
+  }
+
+  async function supervise() {
+    let address = endpoint;
+    try {
+      while (!signal.aborted && !address) {
         await waitForOwnerRelease(settings.shadowDir, binding.port, signal);
         if (signal.aborted) return;
+        try {
+          address = await openClientEndpoint(binding.port);
+        } catch {
+          // Another AGY process acquired the port first.
+          await delay(400, undefined, { signal }).catch(() => {});
+        }
       }
-      const started = Date.now();
-      try {
-        await watchWorker(settings, binding, stop, onReady, onUnavailable);
-      } catch {
-        // Construction or recovery failures must leave MCP available.
-      }
-      if (signal.aborted) return;
-      if ((binding.scoped || binding.socketPath) && !bound) {
-        stop.abort(Error("Scoped Bridge failed to start"));
-        return;
-      }
-      // An owner retaining the public socket keeps its identity across worker restarts.
-      if (!binding.scoped && !binding.socketPath) binding.instance = randomUUID();
-      if (Date.now() - started > 10_000) backoff = 150;
-      await delay(backoff, undefined, { signal }).catch(() => {});
-      backoff = Math.min(3000, backoff * 2);
+      if (address) await serve(address);
+    } catch (error) {
+      stop.abort(error);
+    } finally {
+      const stopped = Promise.all([...workers].map(worker => worker.finished)).then(() => {});
+      if (!endpoint && address) await address.close(stopped);
+      else await stopped;
     }
   }
   if (!binding.scoped && watchInstallation !== false) watchPluginRemoval(stop);

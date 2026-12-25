@@ -9,8 +9,8 @@ import { probeBridgeHealth } from "../surfaces/bridge-manager.js";
 import type { LiveCompactSettings } from "../types.js";
 import type { I18nKey } from "../i18n/en.js";
 import { openClientEndpoint } from "./endpoint.js";
-import { isPluginDisabled, startHostedBridge, watchPluginRemoval } from "./host.js";
-import { clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
+import { isPluginDisabled, startHostedBridge, verifyInstalledWorker, watchPluginRemoval } from "./host.js";
+import { bridgeBundleDigest, clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
 import { readStartupState, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
 import { loginTaskDigest, windowsLogin } from "./windows-login.js";
 
@@ -128,11 +128,12 @@ async function inspectRegistration(state: StartupRecord) {
   return result;
 }
 
-async function waitForListener(state: StartupRecord, timeout: number) {
+async function waitForListener(state: StartupRecord, timeout: number, replacingPid?: number) {
   const deadline = Date.now() + timeout;
   do {
     if (!installed(state.bundle) || isPluginDisabled()) break;
-    if (await listening(state)) return;
+    const health = await ownedListener(state);
+    if (health && (!replacingPid || (health.pid !== replacingPid && health.liveUpgrade && !health.updateAvailable))) return;
     await delay(120);
   } while (Date.now() < deadline);
   throw Error("Bridge unavailable");
@@ -256,6 +257,34 @@ function liveClients(state: StartupRecord) {
   return live;
 }
 
+// Only pre-upgrade sign-in owners need an MCP-assisted handoff. New owners
+// supervise changes themselves, including while Antigravity is closed.
+async function adoptPreviousBridge(settings: LiveCompactSettings, state: StartupRecord, signal: AbortSignal) {
+  const { dir, port, id } = state;
+  const digest = await verifyInstalledWorker(settings, port, id, signal);
+  while (!signal.aborted) {
+    const current = ownState(dir);
+    if (current?.phase !== "on" || current.id !== id || current.port !== port || isPluginDisabled()) return;
+    const live = await ownedListener(current);
+    if (!live?.updateAvailable || live.liveUpgrade || !live.pid || !live.workerStartedAt) return;
+    if (live.activeRequests === 0 && (live.idleMs ?? 0) >= 1500) {
+      const handoff = { pid: live.pid, startedAt: live.workerStartedAt, digest };
+      const result = await withProfileLock(dir, async () => {
+        if (signal.aborted || isPluginDisabled() || digest !== bridgeBundleDigest()) return;
+        const latest = ownState(dir);
+        if (latest?.phase !== "on" || latest.id !== id || latest.port !== port) return;
+        return windowsLogin("retire-old", latest, handoff);
+      }, 20_000);
+      if (result === "retired") {
+        await waitForListener(current, launchTimeout, handoff.pid);
+        return;
+      }
+      if (result !== "busy") return;
+    }
+    await delay(1000, undefined, { signal });
+  }
+}
+
 /** A configured global installation uses one owner across App restarts. */
 export function startupCompanion(settings: LiveCompactSettings) {
   if (!canConfigureStartup(settings)) return;
@@ -267,7 +296,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
     const state = ownState(dir);
     if (!state || state.phase === "off") return;
     trackClient(state);
-    await withProfileLock(dir, async () => {
+    const legacy = await withProfileLock(dir, async () => {
       let current = ownState(dir);
       if (current?.id !== state.id || current.phase === "off" || stop.signal.aborted ||
           isPluginDisabled() || !installed(state.bundle)) return;
@@ -275,11 +304,14 @@ export function startupCompanion(settings: LiveCompactSettings) {
       if (current.phase === "paused") {
         await enable(dir, current);
       } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
-        if (!await listening(current)) await windowsLogin("run", current);
+        const existing = await ownedListener(current);
+        if (!existing) await windowsLogin("run", current);
+        else if (existing.updateAvailable && !existing.liveUpgrade) return current;
       } else if (current.phase !== "off") {
         await restore(current);
       }
     }, 20_000);
+    if (legacy) await adoptPreviousBridge(settings, legacy, stop.signal);
   }
   const connected = connect().catch(() => {});
   return { signal: stop.signal, close() { stop.abort(); return connected; } };
@@ -361,8 +393,7 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
     const settings = loadSettings(process.env, true);
     worker = startHostedBridge(settings, {
       owner: "startup", watchInstallation: false, instance: state.id,
-      port: state.port, socketPath: address.socketPath,
-      onListening: address.onListening, onUnavailable: address.onUnavailable,
+      port: state.port, endpoint: address,
     });
     await Promise.race([worker.ready, delay(launchTimeout, undefined, { signal, ref: false })
       .then(() => { throw Error("Bridge startup timed out"); })]);

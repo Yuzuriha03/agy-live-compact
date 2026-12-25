@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/index.ts
-import fs19 from "node:fs";
+import fs18 from "node:fs";
 import os7 from "node:os";
 import path18 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
@@ -5336,6 +5336,16 @@ function clientScope() {
 }
 function listenerRecord(dir, clientPort) {
   return path4.join(dir, clientPort ? `bridge-client-${clientPort}.pid` : "bridge.pid");
+}
+function publishListenerRecord(file, port, host, instance, startedAt) {
+  const record2 = { pid: process.pid, port, host, instance, startedAt };
+  const pending = file + "." + instance + ".tmp";
+  try {
+    fs4.writeFileSync(pending, JSON.stringify(record2) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
+    fs4.renameSync(pending, file);
+  } finally {
+    fs4.rmSync(pending, { force: true });
+  }
 }
 function removeListenerRecord(file, instance) {
   try {
@@ -16612,6 +16622,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             return;
           }
           const { localCut, ingressOffload, stageFold } = info.layers ?? {};
+          const diskDigest = bridgeBundleDigest();
           resolve4({
             alive: true,
             port,
@@ -16627,7 +16638,8 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : void 0,
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : void 0,
             idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : void 0,
-            updateAvailable: !process.env.SPINE_SCOPED_BRIDGE && info.bundleDigest !== bridgeBundleDigest(),
+            liveUpgrade: info.liveUpgrade === true,
+            updateAvailable: !!diskDigest && typeof info.bundleDigest === "string" && info.bundleDigest !== diskDigest,
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : void 0,
             mode: typeof info.mode === "string" ? info.mode : void 0,
             layers: typeof localCut === "boolean" && typeof ingressOffload === "boolean" && typeof stageFold === "boolean" ? { localCut, ingressOffload, stageFold } : void 0,
@@ -18681,7 +18693,7 @@ import { randomUUID as randomUUID12 } from "node:crypto";
 // src/bridge/startup.ts
 import { randomUUID as randomUUID10 } from "node:crypto";
 import { spawn } from "node:child_process";
-import fs17 from "node:fs";
+import fs16 from "node:fs";
 import os6 from "node:os";
 import path15 from "node:path";
 import { setTimeout as delay4 } from "node:timers/promises";
@@ -18693,6 +18705,21 @@ import { lstatSync as lstatSync3, mkdtempSync, rmSync, rmdirSync } from "node:fs
 import net2 from "node:net";
 import os5 from "node:os";
 import path13 from "node:path";
+function privateWorkerChannel() {
+  const directory3 = process.platform === "win32" ? void 0 : mkdtempSync(path13.join(os5.tmpdir(), "agy-"));
+  const socketPath = directory3 ? path13.join(directory3, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID7();
+  return {
+    socketPath,
+    remove() {
+      if (!directory3) return;
+      try {
+        if (lstatSync3(socketPath, { throwIfNoEntry: false })?.isSocket()) rmSync(socketPath, { force: true });
+        rmdirSync(directory3);
+      } catch {
+      }
+    }
+  };
+}
 async function reserveLoopback(server, port) {
   for (let attempt = 0; ; attempt++) {
     const candidate = port === 0 ? randomInt(49152, 65536) : port;
@@ -18708,15 +18735,13 @@ async function reserveLoopback(server, port) {
   }
 }
 async function openClientEndpoint(port = 0) {
-  const directory3 = process.platform === "win32" ? void 0 : mkdtempSync(path13.join(os5.tmpdir(), "agy-"));
-  const socketPath = directory3 ? path13.join(directory3, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID7();
+  let socketPath;
   const pending = /* @__PURE__ */ new Set();
   const peers = /* @__PURE__ */ new Map();
   const sockets = /* @__PURE__ */ new Set();
-  let available2 = false;
   let closing;
   function attach(client) {
-    if (client.destroyed || peers.has(client)) return;
+    if (!socketPath || client.destroyed || peers.has(client)) return;
     const worker = net2.connect(socketPath);
     peers.set(client, worker);
     worker.once("error", () => {
@@ -18755,27 +18780,9 @@ async function openClientEndpoint(port = 0) {
     });
     client.setTimeout(12e3, () => client.destroy());
     pending.add(client);
-    if (available2) attach(client);
+    attach(client);
   });
-  function removeSocket() {
-    if (!directory3) return;
-    if (lstatSync3(socketPath, { throwIfNoEntry: false })?.isSocket()) rmSync(socketPath, { force: true });
-  }
-  function removeDirectory() {
-    if (!directory3) return;
-    try {
-      rmdirSync(directory3);
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  let reservedPort;
-  try {
-    reservedPort = await reserveLoopback(server, port);
-  } catch (error) {
-    removeDirectory();
-    throw error;
-  }
+  const reservedPort = await reserveLoopback(server, port);
   async function drain(workerClosed) {
     const stopped = new Promise((resolve4) => server.close(() => resolve4()));
     for (const client of pending) client.destroy();
@@ -18787,26 +18794,27 @@ async function openClientEndpoint(port = 0) {
       if (worker.status === "rejected") throw worker.reason;
     } finally {
       clearTimeout(timer);
-      removeSocket();
-      removeDirectory();
     }
   }
   return {
     port: reservedPort,
-    socketPath,
-    onListening() {
+    onListening(file) {
       if (closing) return;
-      available2 = true;
-      for (const client of pending) attach(client);
+      socketPath = file;
+      for (const client of pending) {
+        peers.get(client)?.destroy();
+        peers.delete(client);
+        attach(client);
+      }
     },
-    onUnavailable() {
-      available2 = false;
+    onUnavailable(file) {
+      if (file !== socketPath) return;
+      socketPath = void 0;
       if (closing) return;
       for (const client of pending) {
         peers.get(client)?.destroy();
         peers.delete(client);
       }
-      removeSocket();
     },
     close(workerClosed) {
       return closing ??= drain(workerClosed);
@@ -18815,9 +18823,10 @@ async function openClientEndpoint(port = 0) {
 }
 
 // src/bridge/host.ts
-import { randomUUID as randomUUID9 } from "node:crypto";
+import { createHash as createHash8, randomUUID as randomUUID9 } from "node:crypto";
 import { once as once2 } from "node:events";
 import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync3, realpathSync as realpathSync4 } from "node:fs";
+import http5 from "node:http";
 import { createServer } from "node:net";
 import { basename as basename3, dirname as dirname2, join as join3, relative, resolve as resolve3 } from "node:path";
 import { setTimeout as delay3 } from "node:timers/promises";
@@ -18825,7 +18834,6 @@ import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parentPort, Worker, workerData as workerData2 } from "node:worker_threads";
 
 // src/surfaces/spine-bridge.ts
-import fs16 from "node:fs";
 import http4 from "node:http";
 import { createHash as createHash7, randomUUID as randomUUID8 } from "node:crypto";
 
@@ -19352,7 +19360,8 @@ async function startSpineBridge(opts = {}) {
     }
   }
   const leaseOwner = { pid: process.pid, instance };
-  const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : void 0;
+  const privateWorker = !!opts.socketPath && !!opts.hosted;
+  const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : void 0);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
   const leases = /* @__PURE__ */ new Map();
@@ -19609,6 +19618,7 @@ async function startSpineBridge(opts = {}) {
           instance,
           workerStartedAt,
           bundleDigest,
+          ...privateWorker && { liveUpgrade: true },
           activeRequests,
           receivedRequests,
           receivedGenerations,
@@ -19768,20 +19778,13 @@ async function startSpineBridge(opts = {}) {
         server.off("error", reject);
         resolve4();
       };
-      if (opts.socketPath && (opts.scoped || owner === "startup")) server.listen(opts.socketPath, ready);
+      if (opts.socketPath && opts.hosted) server.listen(opts.socketPath, ready);
       else server.listen(port, host, ready);
     });
     const address = server.address();
     if (address && typeof address !== "string") listenPort = address.port;
-    if (port !== 0 && (!opts.scoped || opts.hosted)) {
-      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: workerStartedAt };
-      const pending = pidFile + "." + instance + ".tmp";
-      try {
-        fs16.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
-        fs16.renameSync(pending, pidFile);
-      } finally {
-        fs16.rmSync(pending, { force: true });
-      }
+    if (!privateWorker && port !== 0 && (!opts.scoped || opts.hosted)) {
+      publishListenerRecord(pidFile, listenPort, host, instance, workerStartedAt);
     }
   } catch (error) {
     if (idleTimer) clearInterval(idleTimer);
@@ -19803,7 +19806,7 @@ async function startSpineBridge(opts = {}) {
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
-    if (!shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
+    if (!privateWorker && !shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
     for (const [key, expiry] of leases) {
       try {
         store.releaseGatewayLease(key, expiry, instance);
@@ -19818,7 +19821,7 @@ async function startSpineBridge(opts = {}) {
   bridgeServer.closeAll = (graceMs = 0) => {
     if (closing) return closing;
     shuttingDown = true;
-    if (port !== 0) removeListenerRecord(pidFile, instance);
+    if (!privateWorker && port !== 0) removeListenerRecord(pidFile, instance);
     if (idleTimer) clearInterval(idleTimer);
     closing = new Promise((resolve4) => {
       const abortRemaining = () => {
@@ -19974,7 +19977,9 @@ async function runBridgeWorker() {
   const { owner, ...bridgeOptions } = options;
   const stop = new AbortController();
   const { signal } = stop;
-  channel.once("message", () => stop.abort());
+  channel.on("message", (command) => {
+    if (command === "close") stop.abort();
+  });
   channel.once("close", () => stop.abort());
   const pulse = setInterval(() => channel.postMessage("heartbeat"), 1e3);
   try {
@@ -19982,6 +19987,9 @@ async function runBridgeWorker() {
       ...bridgeOptions,
       hosted: owner ?? true,
       onLease: (key, until) => channel.postMessage({ key, until })
+    });
+    channel.on("message", (command) => {
+      if (command === "retire") server.close();
     });
     try {
       const address = server.address();
@@ -20015,16 +20023,51 @@ async function recoverLeases(settings, leases, instance) {
     store.close();
   }
 }
-async function watchWorker(settings, options, stop, onReady, onUnavailable) {
-  const { signal } = stop;
-  const leases = /* @__PURE__ */ new Map();
-  const worker = new Worker(new URL(import.meta.url), {
-    workerData: { role: "agy-live-compact-bridge", options },
-    // Do not replay launcher preloads or inherit an eval-only --input-type.
-    execArgv: ["--no-warnings"],
-    stdout: true,
-    stderr: true
+function installedBuild() {
+  const source = readFileSync3(new URL(import.meta.url));
+  return { source, digest: createHash8("sha256").update(source).digest("hex") };
+}
+function installationStamp() {
+  try {
+    const stat = lstatSync4(new URL(import.meta.url), { bigint: true });
+    if (stat.isFile() && stat.size > 0) return [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  } catch {
+  }
+}
+async function workerHealth(socketPath, instance, digest, owner) {
+  const response = await new Promise((resolve4, reject) => {
+    http5.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(1500) }, resolve4).once("error", reject);
   });
+  let body = "";
+  for await (const chunk of response) {
+    body += chunk;
+    if (body.length > 16384) throw Error("Invalid Bridge health response");
+  }
+  const status = JSON.parse(body);
+  if (response.statusCode !== 200 || status.ok !== true || status.service !== "agy-live-compact-bridge" || status.pid !== process.pid || status.instance !== instance || status.owner !== owner || status.bundleDigest !== digest || status.liveUpgrade !== true || !Number.isFinite(Date.parse(status.workerStartedAt)) || !Number.isSafeInteger(status.activeRequests) || status.activeRequests < 0) {
+    throw Error("Unexpected Bridge worker");
+  }
+  return { startedAt: String(status.workerStartedAt), busy: status.activeRequests > 0 };
+}
+function launchWorker(settings, binding, address, build, signal) {
+  const channel = privateWorkerChannel();
+  const { socketPath } = channel;
+  const { instance, port } = binding;
+  const owner = binding.owner ?? (binding.scoped ? "client" : "mcp");
+  const leases = /* @__PURE__ */ new Map();
+  const listening2 = Promise.withResolvers();
+  let worker;
+  try {
+    worker = new Worker(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
+      workerData: { role: "agy-live-compact-bridge", options: { ...binding, socketPath, bundleDigest: build.digest } },
+      execArgv: ["--no-warnings"],
+      stdout: true,
+      stderr: true
+    });
+  } catch (error) {
+    channel.remove();
+    throw error;
+  }
   worker.stdout.resume();
   worker.stderr.resume();
   worker.on("error", () => {
@@ -20033,113 +20076,226 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
     void worker.terminate().catch(() => {
     });
   };
-  let listening2 = false;
-  let deadline = setTimeout(terminate, 1e4);
-  function heartbeat() {
-    if (signal.aborted || drained) return;
-    clearTimeout(deadline);
-    deadline = setTimeout(terminate, 5e3);
-  }
-  let lastSweep = Date.now();
+  let bound = false;
   let drained = false;
+  let exited = false;
+  let deadline = setTimeout(terminate, 1e4);
+  let lastSweep = Date.now();
   const close = () => {
-    if (drained) return;
+    if (drained || exited) return;
     clearTimeout(deadline);
     deadline = setTimeout(terminate, BRIDGE_DRAIN_MS + 1e3);
     worker.postMessage("close");
   };
   signal.addEventListener("abort", close, { once: true });
-  const handleMessage = (event) => {
+  worker.on("message", (event) => {
     if (event === "drained") {
       drained = true;
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1e3);
     } else if (event === "heartbeat") {
-      if (!listening2) return;
-      heartbeat();
+      if (!bound || signal.aborted || drained) return;
+      clearTimeout(deadline);
+      deadline = setTimeout(terminate, 5e3);
       const now = Date.now();
       if (now - lastSweep >= 6e4) {
-        for (const [key, until] of leases) if (until <= now) leases.delete(key);
+        for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
         lastSweep = now;
       }
     } else if ("port" in event) {
-      if (signal.aborted || drained) return;
-      listening2 = true;
-      heartbeat();
-      onReady(event);
+      if (event.port !== port || event.instance !== instance) return terminate();
+      bound = true;
+      listening2.resolve();
     } else {
       leases.set(event.key, event.until);
     }
-  };
-  worker.on("message", handleMessage);
-  try {
-    await new Promise((resolve4) => worker.once("exit", () => resolve4()));
-  } finally {
+  });
+  const finished = new Promise((resolve4) => worker.once("exit", () => {
+    exited = true;
     clearTimeout(deadline);
-    worker.off("message", handleMessage);
     signal.removeEventListener("abort", close);
-    try {
-      onUnavailable?.();
-    } finally {
-      if (!drained) {
-        removeListenerRecord(listenerRecord(settings.shadowDir, options.scoped ? options.port : void 0), options.instance);
-        if (leases.size) await recoverLeases(settings, leases, options.instance);
-      }
-    }
+    listening2.reject(Error("Bridge worker failed to bind"));
+    address?.onUnavailable(socketPath);
+    channel.remove();
+    resolve4();
+  })).then(async () => {
+    if (!drained && leases.size) await recoverLeases(settings, leases, instance).catch(() => {
+    });
+  });
+  const health = () => workerHealth(socketPath, instance, build.digest, owner);
+  return {
+    build,
+    socketPath,
+    instance,
+    finished,
+    health,
+    ready: listening2.promise.then(health),
+    get exited() {
+      return exited;
+    },
+    retire: () => worker.postMessage("retire"),
+    terminate
+  };
+}
+async function verifyInstalledWorker(settings, port, instance, signal) {
+  signal.throwIfAborted();
+  const build = installedBuild();
+  const worker = launchWorker(settings, { owner: "startup", port, instance }, void 0, build, signal);
+  try {
+    await worker.ready;
+    signal.throwIfAborted();
+    await worker.health();
+    return build.digest;
+  } finally {
+    worker.terminate();
+    await worker.finished;
   }
 }
 function startHostedBridge(settings, options = {}) {
   const stop = new AbortController();
   const { signal } = stop;
-  const { onListening, onUnavailable, watchInstallation, ...serverOptions } = options;
+  const { endpoint, watchInstallation, ...serverOptions } = options;
   const binding = {
     ...serverOptions,
     scoped: options.scoped ?? false,
-    port: options.port ?? (options.scoped ? 0 : settings.gatewayPort),
+    port: endpoint?.port ?? options.port ?? settings.gatewayPort,
     instance: options.instance ?? randomUUID9()
   };
   const ready = Promise.withResolvers();
   void ready.promise.catch(() => {
   });
-  signal.addEventListener("abort", () => ready.reject(signal.reason), { once: true });
-  let bound = false;
-  function onReady(endpoint) {
-    if (endpoint.instance !== binding.instance || binding.port !== 0 && endpoint.port !== binding.port) {
-      stop.abort(Error("Unexpected Bridge endpoint"));
-      return;
+  const pidFile = listenerRecord(settings.shadowDir, binding.scoped ? binding.port : void 0);
+  let active;
+  const workers = /* @__PURE__ */ new Set();
+  signal.addEventListener("abort", () => {
+    ready.reject(signal.reason);
+    if (active) removeListenerRecord(pidFile, active.instance);
+  }, { once: true });
+  function launch(address, build) {
+    signal.throwIfAborted();
+    const worker = launchWorker(settings, binding, address, build, signal);
+    workers.add(worker);
+    void worker.finished.then(() => {
+      workers.delete(worker);
+      if (active === worker) removeListenerRecord(pidFile, worker.instance);
+    });
+    return worker;
+  }
+  function activate(address, worker, startedAt) {
+    signal.throwIfAborted();
+    if (worker.exited) throw Error("Bridge worker stopped during startup");
+    publishListenerRecord(pidFile, binding.port, "127.0.0.1", worker.instance, startedAt);
+    const previous = active;
+    active = worker;
+    address.onListening(worker.socketPath);
+    previous?.retire();
+    ready.resolve({ port: binding.port, instance: worker.instance });
+  }
+  async function serve(address) {
+    let good;
+    let previous;
+    let retryAt = 0;
+    let retryDelay = 5e3;
+    let activatedAt = 0;
+    let stamp;
+    let backoff = 150;
+    const wait = (ms) => delay3(ms, void 0, { signal }).catch(() => {
+    });
+    function deferUpgrade(failedStamp) {
+      stamp = failedStamp;
+      retryAt = performance.now() + retryDelay;
+      retryDelay = Math.min(3e5, retryDelay * 2);
     }
-    binding.port = endpoint.port;
-    try {
-      onListening?.();
-    } catch {
-      stop.abort(Error("Bridge endpoint registration failed"));
-      return;
+    while (!signal.aborted) {
+      if (!active || active.exited) {
+        if (active) {
+          await active.finished;
+          if (previous && performance.now() - activatedAt < 1e4) {
+            deferUpgrade(stamp);
+            good = previous;
+          }
+          previous = void 0;
+          active = void 0;
+          if (!endpoint) binding.instance = randomUUID9();
+          await wait(backoff);
+        }
+        if (signal.aborted) return;
+        let worker;
+        try {
+          worker = launch(address, good ?? installedBuild());
+          const status = await worker.ready;
+          activate(address, worker, status.startedAt);
+          good = worker.build;
+          activatedAt = performance.now();
+          backoff = 150;
+        } catch {
+          worker?.terminate();
+          if (!good && endpoint) throw Error("Bridge startup failed");
+          await wait(backoff);
+          backoff = Math.min(3e3, backoff * 2);
+        }
+        continue;
+      }
+      const running = active;
+      await wait(500);
+      if (running.exited || signal.aborted) continue;
+      if (previous && performance.now() - activatedAt >= 1e4) {
+        previous = void 0;
+        retryDelay = 5e3;
+      }
+      const changed = installationStamp();
+      if (!changed || changed === stamp && (!retryAt || performance.now() < retryAt)) continue;
+      await wait(350);
+      if (signal.aborted || running.exited || installationStamp() !== changed || isPluginDisabled()) continue;
+      let candidate;
+      try {
+        const build = installedBuild();
+        if (build.digest === running.build.digest) {
+          stamp = changed;
+          retryAt = 0;
+          continue;
+        }
+        if ((await running.health()).busy) continue;
+        candidate = launch(address, build);
+        await candidate.ready;
+        await wait(250);
+        if (signal.aborted || running.exited || installationStamp() !== changed || isPluginDisabled()) continue;
+        const status = await candidate.health();
+        if ((await running.health()).busy || installationStamp() !== changed) continue;
+        activate(address, candidate, status.startedAt);
+        previous = running.build;
+        good = candidate.build;
+        activatedAt = performance.now();
+        retryAt = 0;
+        stamp = changed;
+      } catch {
+        deferUpgrade(changed);
+      } finally {
+        if (candidate && candidate !== active) candidate.terminate();
+      }
     }
-    bound = true;
-    ready.resolve(endpoint);
   }
   async function supervise() {
-    let backoff = 150;
-    while (!signal.aborted) {
-      if (!binding.socketPath && !binding.scoped && binding.port !== 0) {
+    let address = endpoint;
+    try {
+      while (!signal.aborted && !address) {
         await waitForOwnerRelease(settings.shadowDir, binding.port, signal);
         if (signal.aborted) return;
+        try {
+          address = await openClientEndpoint(binding.port);
+        } catch {
+          await delay3(400, void 0, { signal }).catch(() => {
+          });
+        }
       }
-      const started = Date.now();
-      try {
-        await watchWorker(settings, binding, stop, onReady, onUnavailable);
-      } catch {
-      }
-      if (signal.aborted) return;
-      if ((binding.scoped || binding.socketPath) && !bound) {
-        stop.abort(Error("Scoped Bridge failed to start"));
-        return;
-      }
-      if (!binding.scoped && !binding.socketPath) binding.instance = randomUUID9();
-      if (Date.now() - started > 1e4) backoff = 150;
-      await delay3(backoff, void 0, { signal }).catch(() => {
+      if (address) await serve(address);
+    } catch (error) {
+      stop.abort(error);
+    } finally {
+      const stopped = Promise.all([...workers].map((worker) => worker.finished)).then(() => {
       });
-      backoff = Math.min(3e3, backoff * 2);
+      if (!endpoint && address) await address.close(stopped);
+      else await stopped;
     }
   }
   if (!binding.scoped && watchInstallation !== false) watchPluginRemoval(stop);
@@ -20156,7 +20312,7 @@ function startHostedBridge(settings, options = {}) {
 
 // src/bridge/windows-login.ts
 import { execFile as execFile2 } from "node:child_process";
-import { createHash as createHash8 } from "node:crypto";
+import { createHash as createHash9 } from "node:crypto";
 import path14 from "node:path";
 import { promisify as promisify2 } from "node:util";
 var common = String.raw`
@@ -20383,6 +20539,49 @@ if ($operation -eq 'remove') {
 
 $state = Inspect-Login
 if ($operation -eq 'inspect') { return $state }
+if ($operation -eq 'retire-old') {
+  # One-time handoff from installations predating private worker upgrades.
+  # Only an idle child of this registration's original supervisor may exit.
+  if ($state -ne 'published') { return 'conflict' }
+  $expected = $env:AGY_BRIDGE_HANDOFF | ConvertFrom-Json
+  $file = Join-Path $spec.dir 'bridge.pid'
+  $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+  if ($record.instance -cne $spec.id -or $record.port -ne $spec.port -or
+      $record.pid -ne $expected.pid -or $record.host -ne '127.0.0.1') { return 'conflict' }
+  $child = Get-Process -Id ([int]$record.pid)
+  $null = $child.Handle
+  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$record.pid)
+  $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ParentProcessId)
+  $start = $spec.node + ' --no-warnings ' + $spec.bundle + ' '
+  $tail = ' ' + $spec.id + ' ' + $spec.dir
+  if ($worker.ExecutablePath -ine $spec.node -or $parent.ExecutablePath -ine $spec.node -or
+      $parent.CreationDate -gt $worker.CreationDate -or
+      $worker.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-login' + $tail) -or
+      $parent.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-supervise' + $tail)) { return 'conflict' }
+  $journal = [IO.File]::ReadAllText((Join-Path $spec.dir 'bridge-login.json')) | ConvertFrom-Json
+  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port) { return 'conflict' }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($spec.bundle))
+    if ([BitConverter]::ToString($hash).Replace('-', '') -ine $expected.digest) { return 'conflict' }
+  } finally { $sha.Dispose() }
+  $request = [Net.HttpWebRequest]::Create($url + '/healthz')
+  $request.Proxy = $null
+  $request.KeepAlive = $false
+  $request.Timeout = 1500
+  $response = $request.GetResponse()
+  try {
+    $reader = [IO.StreamReader]::new($response.GetResponseStream())
+    $health = $reader.ReadToEnd() | ConvertFrom-Json
+  } finally { $response.Dispose() }
+  if (!$health.ok -or $health.service -ne 'agy-live-compact-bridge' -or $health.owner -ne 'startup' -or
+      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or $health.liveUpgrade -or
+      $health.workerStartedAt -ne $expected.startedAt -or $health.bundleDigest -eq $expected.digest -or
+      $child.HasExited) { return 'conflict' }
+  if ($health.activeRequests -ne 0 -or $health.idleMs -lt 1500) { return 'busy' }
+  $child.Kill()
+  return 'retired'
+}
 if ($operation -eq 'upgrade') {
   if ($state -ne 'published') { return $state }
   $task = Find-LoginTask
@@ -20420,9 +20619,9 @@ function launchSource({ id, port, dir, bundle, node }) {
 }
 function loginTaskDigest(spec) {
   const args = '-NoProfile -NonInteractive -WindowStyle Hidden -Command "' + launchSource(spec).command + '"';
-  return createHash8("sha256").update(args.replaceAll("\r", "")).digest("hex");
+  return createHash9("sha256").update(args.replaceAll("\r", "")).digest("hex");
 }
-async function windowsLogin(action, spec) {
+async function windowsLogin(action, spec, handoff) {
   const systemRoot = process.env.SystemRoot;
   if (process.platform !== "win32" || !systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
     throw Error("Windows Task Scheduler is unavailable");
@@ -20446,13 +20645,18 @@ async function windowsLogin(action, spec) {
   const { stdout } = await promisify2(execFile2)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     windowsHide: true,
     timeout: 12e3,
-    env: { ...process.env, AGY_LOGIN_ACTION: action, AGY_LOGIN_DIGEST: spec.taskDigest ?? "" }
+    env: {
+      ...process.env,
+      AGY_LOGIN_ACTION: action,
+      AGY_LOGIN_DIGEST: spec.taskDigest ?? "",
+      AGY_BRIDGE_HANDOFF: handoff ? JSON.stringify(handoff) : ""
+    }
   });
   const state = stdout.trim();
   if (state === "denied") {
     throw Object.assign(Error("Windows Task Scheduler denied registration (EACCES)"), { code: "EACCES" });
   }
-  if (state === "absent" || state === "owned" || state === "published" || state === "conflict") return state;
+  if (state === "absent" || state === "owned" || state === "published" || state === "conflict" || state === "retired" || state === "busy") return state;
   throw Error("Unexpected Windows Task Scheduler response");
 }
 
@@ -20475,7 +20679,7 @@ function installationHome(bundle) {
   return path15.resolve(root, "../../..");
 }
 function installationId(bundle) {
-  const stat = fs17.lstatSync(path15.dirname(path15.dirname(bundle)), { bigint: true });
+  const stat = fs16.lstatSync(path15.dirname(path15.dirname(bundle)), { bigint: true });
   if (!stat.isDirectory()) throw Error("Plugin installation unavailable");
   return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
 }
@@ -20485,7 +20689,7 @@ function installed(bundle) {
   if (path15.relative(path15.dirname(root), plugins) !== "" || path15.basename(path15.dirname(bundle)) !== "dist") return false;
   try {
     const manifest = path15.join(root, "plugin.json");
-    return fs17.lstatSync(root).isDirectory() && fs17.lstatSync(bundle).isFile() && fs17.lstatSync(manifest).isFile() && JSON.parse(fs17.readFileSync(manifest, "utf8")).name === "agy-live-compact";
+    return fs16.lstatSync(root).isDirectory() && fs16.lstatSync(bundle).isFile() && fs16.lstatSync(manifest).isFile() && JSON.parse(fs16.readFileSync(manifest, "utf8")).name === "agy-live-compact";
   } catch {
     return false;
   }
@@ -20548,11 +20752,12 @@ async function inspectRegistration(state) {
   if (result === "published") await writeStartupState(state.dir, { ...state, taskDigest: digest });
   return result;
 }
-async function waitForListener(state, timeout) {
+async function waitForListener(state, timeout, replacingPid) {
   const deadline = Date.now() + timeout;
   do {
     if (!installed(state.bundle) || isPluginDisabled()) break;
-    if (await listening(state)) return;
+    const health = await ownedListener(state);
+    if (health && (!replacingPid || health.pid !== replacingPid && health.liveUpgrade && !health.updateAvailable)) return;
     await delay4(120);
   } while (Date.now() < deadline);
   throw Error("Bridge unavailable");
@@ -20573,7 +20778,7 @@ async function restore(state, pause = false) {
   return turnOff(state.dir);
 }
 async function enable(dir, paused) {
-  if (fs17.existsSync(path15.join(dir, "bridge-setup-backup.json"))) {
+  if (fs16.existsSync(path15.join(dir, "bridge-setup-backup.json"))) {
     return view(await turnOff(dir), "bridgeLegacy");
   }
   const bundle = resolveInstalledBundlePath();
@@ -20649,44 +20854,72 @@ function trackClient(state) {
   if (!Number.isSafeInteger(pid) || pid < 2 || process.env.CLOUD_CODE_URL !== url(state)) return;
   const marker = path15.join(state.dir, "bridge-user-" + state.id + "-" + pid);
   try {
-    fs17.writeFileSync(marker, "", { flag: "wx", mode: 384 });
+    fs16.writeFileSync(marker, "", { flag: "wx", mode: 384 });
   } catch {
   }
 }
 function liveClients(state) {
   const prefix = "bridge-user-" + state.id + "-";
   let live = false;
-  for (const name of fs17.readdirSync(state.dir)) {
+  for (const name of fs16.readdirSync(state.dir)) {
     if (!name.startsWith(prefix)) continue;
     const pid = name.slice(prefix.length);
     if (!/^[1-9]\d*$/.test(pid)) continue;
     if (processExists(Number(pid))) live = true;
-    else fs17.rmSync(path15.join(state.dir, name), { force: true });
+    else fs16.rmSync(path15.join(state.dir, name), { force: true });
   }
   return live;
+}
+async function adoptPreviousBridge(settings, state, signal) {
+  const { dir, port, id } = state;
+  const digest = await verifyInstalledWorker(settings, port, id, signal);
+  while (!signal.aborted) {
+    const current = ownState(dir);
+    if (current?.phase !== "on" || current.id !== id || current.port !== port || isPluginDisabled()) return;
+    const live = await ownedListener(current);
+    if (!live?.updateAvailable || live.liveUpgrade || !live.pid || !live.workerStartedAt) return;
+    if (live.activeRequests === 0 && (live.idleMs ?? 0) >= 1500) {
+      const handoff = { pid: live.pid, startedAt: live.workerStartedAt, digest };
+      const result = await withProfileLock(dir, async () => {
+        if (signal.aborted || isPluginDisabled() || digest !== bridgeBundleDigest()) return;
+        const latest = ownState(dir);
+        if (latest?.phase !== "on" || latest.id !== id || latest.port !== port) return;
+        return windowsLogin("retire-old", latest, handoff);
+      }, 2e4);
+      if (result === "retired") {
+        await waitForListener(current, launchTimeout, handoff.pid);
+        return;
+      }
+      if (result !== "busy") return;
+    }
+    await delay4(1e3, void 0, { signal });
+  }
 }
 function startupCompanion(settings) {
   if (!canConfigureStartup(settings)) return;
   const dir = settings.shadowDir;
-  if (fs17.existsSync(path15.join(dir, "bridge-setup-backup.json"))) return;
+  if (fs16.existsSync(path15.join(dir, "bridge-setup-backup.json"))) return;
   const stop = new AbortController();
   watchPluginRemoval(stop);
   async function connect() {
     const state = ownState(dir);
     if (!state || state.phase === "off") return;
     trackClient(state);
-    await withProfileLock(dir, async () => {
+    const legacy = await withProfileLock(dir, async () => {
       let current = ownState(dir);
       if (current?.id !== state.id || current.phase === "off" || stop.signal.aborted || isPluginDisabled() || !installed(state.bundle)) return;
       if (current.phase === "pausing") current = await restore(current, true);
       if (current.phase === "paused") {
         await enable(dir, current);
       } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
-        if (!await listening(current)) await windowsLogin("run", current);
+        const existing = await ownedListener(current);
+        if (!existing) await windowsLogin("run", current);
+        else if (existing.updateAvailable && !existing.liveUpgrade) return current;
       } else if (current.phase !== "off") {
         await restore(current);
       }
     }, 2e4);
+    if (legacy) await adoptPreviousBridge(settings, legacy, stop.signal);
   }
   const connected = connect().catch(() => {
   });
@@ -20771,9 +21004,7 @@ async function runLoginBridge(id, dir) {
       watchInstallation: false,
       instance: state.id,
       port: state.port,
-      socketPath: address.socketPath,
-      onListening: address.onListening,
-      onUnavailable: address.onUnavailable
+      endpoint: address
     });
     await Promise.race([worker.ready, delay4(launchTimeout, void 0, { signal, ref: false }).then(() => {
       throw Error("Bridge startup timed out");
@@ -25733,8 +25964,8 @@ initialize().catch(() => { report(""); showError("reopen"); renderAll(); });
 }
 
 // src/config/preferences.ts
-import { createHash as createHash9, randomUUID as randomUUID11 } from "node:crypto";
-import fs18 from "node:fs";
+import { createHash as createHash10, randomUUID as randomUUID11 } from "node:crypto";
+import fs17 from "node:fs";
 import path16 from "node:path";
 var allowed = /* @__PURE__ */ new Set(["localCut", ...Object.values(ADVANCED_GROUPS).flat()]);
 allowed.delete("forceCurrentModel");
@@ -25761,9 +25992,9 @@ function record(input) {
   return typeof input === "object" && !!input && !Array.isArray(input);
 }
 function readPreferences(file) {
-  const stat = fs18.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs17.lstatSync(file, { throwIfNoEntry: false });
   if (stat && (!stat.isFile() || stat.nlink !== 1)) throw Error("Invalid settings file");
-  const text = stat ? fs18.readFileSync(file, "utf8") : "{}";
+  const text = stat ? fs17.readFileSync(file, "utf8") : "{}";
   const raw = JSON.parse(text);
   if (!record(raw)) throw Error("Invalid settings file");
   const flat = flattenAdvancedGroups(raw);
@@ -25774,7 +26005,7 @@ function readPreferences(file) {
     const value = flat[name];
     if (valid2(name, value)) values[name] = value === "vnext" ? "latest" : value;
   }
-  const revision = createHash9("sha256").update(text).digest("hex");
+  const revision = createHash10("sha256").update(text).digest("hex");
   return { raw, draft: { values, revision, defaults: layerDefaults(raw.mode) } };
 }
 async function sessionPreferences(dir, revision, changes) {
@@ -25808,11 +26039,11 @@ async function sessionPreferences(dir, revision, changes) {
     }
     const temp = file + "." + randomUUID11() + ".tmp";
     try {
-      fs18.writeFileSync(temp, JSON.stringify(raw, null, 2) + "\n", { mode: 384, flag: "wx", flush: true });
+      fs17.writeFileSync(temp, JSON.stringify(raw, null, 2) + "\n", { mode: 384, flag: "wx", flush: true });
       if (readPreferences(file).draft.revision !== revision) throw Error("Settings changed");
-      fs18.renameSync(temp, file);
+      fs17.renameSync(temp, file);
     } finally {
-      fs18.rmSync(temp, { force: true });
+      fs17.rmSync(temp, { force: true });
     }
     return readPreferences(file).draft;
   }, 3e3, "session-controls.lock");
@@ -26797,11 +27028,9 @@ async function startClientBridge(settings, codeAssistUpstream, geminiApiUpstream
     scoped: true,
     port: address.port,
     instance: scope?.instance,
-    socketPath: address.socketPath,
+    endpoint: address,
     codeAssistUpstream,
-    geminiApiUpstream,
-    onListening: address.onListening,
-    onUnavailable: address.onUnavailable
+    geminiApiUpstream
   });
   let closed;
   const close = () => closed ??= address.close(worker.close());
@@ -26993,11 +27222,12 @@ async function main() {
   process.exit(1);
 }
 var isDirectEntry = (() => {
+  if (!isMainThread2) return false;
   const argv1 = process.argv[1];
   if (!argv1) return false;
   try {
-    const selfPath = fs19.realpathSync(fileURLToPath3(import.meta.url));
-    const entryPath = fs19.realpathSync(path18.resolve(argv1));
+    const selfPath = fs18.realpathSync(fileURLToPath3(import.meta.url));
+    const entryPath = fs18.realpathSync(path18.resolve(argv1));
     return selfPath === entryPath;
   } catch {
     return path18.resolve(argv1) === path18.resolve(fileURLToPath3(import.meta.url));
