@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,6 +81,16 @@ async function freePort() {
 async function listening(state: StartupRecord) {
   const health = await probeBridgeHealth(state.port, 1500, state.dir);
   return health.alive && health.owner === "startup" && health.instance === state.id;
+}
+
+// Registered tasks contain a copy of the launch command. Updating only the
+// installed plugin would leave the old foreground launch in place at sign-in.
+async function inspectRegistration(state: StartupRecord) {
+  const digest = loginTaskDigest(state);
+  if (state.taskDigest === digest) return windowsLogin("inspect", state);
+  const result = await windowsLogin("upgrade", state);
+  if (result === "published") await writeStartupState(state.dir, { ...state, taskDigest: digest });
+  return result;
 }
 
 async function waitForListener(state: StartupRecord, timeout: number) {
@@ -174,7 +185,7 @@ export async function bridgePreference(
       return view(off, process.env.CLOUD_CODE_URL === url(state)
         ? "已关闭。现有会话可继续使用，退出 AGY 后释放连接。" : "已关闭。");
     }
-    if (await windowsLogin("inspect", state) !== "published") {
+    if (await inspectRegistration(state) !== "published") {
       return view(await restore(state), "Windows 中的配置已更改，Bridge 已关闭。");
     }
     if (!await listening(state)) {
@@ -229,7 +240,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
       if (current.phase === "pausing") current = await restore(current, true);
       if (current.phase === "paused") {
         await enable(dir, current);
-      } else if (current.phase === "on" && await windowsLogin("inspect", current) === "published") {
+      } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
         if (!await listening(current)) await windowsLogin("run", current);
       } else if (current.phase !== "off") {
         await restore(current);
@@ -262,6 +273,27 @@ async function finishRegistration(state: StartupRecord, pause = false) {
       if (Date.now() >= deadline) throw error;
       await delay(1000);
     }
+  }
+}
+
+// Keep the same four-attempt recovery policy even though the task no longer
+// waits in PowerShell. Normal shutdown (including pass-through drain) ends it.
+export async function superviseLoginBridge(id: string | undefined, dir: string | undefined) {
+  if (process.platform !== "win32" || !dir || !path.isAbsolute(dir) || !id) return;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const state = ownState(dir);
+    if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
+    if (attempt && await listening(state)) return;
+    const success = await new Promise<boolean>(resolve => {
+      const child = spawn(process.execPath, ["--no-warnings", state.bundle, "bridge-login", id, dir], {
+        cwd: dir, windowsHide: true, stdio: "ignore",
+      });
+      child.once("error", () => resolve(false));
+      child.once("exit", code => resolve(code === 0));
+    });
+    if (success) return;
+    if (attempt === 3) await finishRegistration(state);
+    else await delay(1000);
   }
 }
 

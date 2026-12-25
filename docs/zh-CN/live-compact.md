@@ -12,7 +12,7 @@
 | `/live-compact preset paper-v1` | 使用论文基准。 |
 | `/live-compact preset experimental` | 启用实验功能，允许纠正和显式改写摘要。 |
 
-宿主没有返回钩子结果时，只能对已核实的当前会话执行用户明确要求的命令。将 `<entry>` 换成 `~/.gemini/config/plugins/agy-live-compact/dist/agy-live-compact.mjs`。编号未知时，请用户在「Live Compact 会话」选择会话。不得根据更新时间猜测目标。
+宿主没有返回钩子结果时，只能对已核实的当前会话执行用户明确要求的命令。将 `<entry>` 换成 `~/.gemini/config/plugins/agy-live-compact/dist/agy-live-compact.mjs`。编号未知时，请用户在「Live Compact」选择会话。不得根据更新时间猜测目标。
 
 ```text
 node --no-warnings <entry> cli session <conversation-id> <command> --json

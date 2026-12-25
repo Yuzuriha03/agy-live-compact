@@ -15,7 +15,7 @@ Use the hook status from the current invocation. In the user's language, report 
 | `/live-compact preset paper-v1` | Use Paper baseline. |
 | `/live-compact preset experimental` | Allow corrections and explicit overrides. |
 
-If the host omits the hook response, use only the explicitly requested command and a verified current ID. Replace `<entry>` with `~/.gemini/config/plugins/agy-live-compact/dist/agy-live-compact.mjs`. When the ID is unknown, have the user select the conversation in **Live Compact sessions**. Never infer it from recency.
+If the host omits the hook response, use only the explicitly requested command and a verified current ID. Replace `<entry>` with `~/.gemini/config/plugins/agy-live-compact/dist/agy-live-compact.mjs`. When the ID is unknown, have the user select the conversation in **Live Compact**. Never infer it from recency.
 
 ```text
 node --no-warnings <entry> cli session <conversation-id> <command> --json

@@ -1,5 +1,19 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
-  <rect width="128" height="128" rx="28" fill="#0F172A"/>
-  <path d="M30 38H98M30 64H74M30 90H58" stroke="#38BDF8" stroke-width="10" stroke-linecap="round"/>
-  <path d="M84 56L100 72L84 88" stroke="#34D399" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <style>
+    .sidebar { display: none; stroke: #434750; }
+    @media (prefers-color-scheme: dark) {
+      .sidebar { stroke: #d2d5dc; }
+    }
+    @media (max-width: 28px), (max-height: 28px) {
+      .logo { display: none; }
+      .sidebar { display: inline; }
+    }
+  </style>
+  <g class="logo">
+    <rect width="128" height="128" rx="28" fill="#0F172A"/>
+    <path d="M30 38H98M30 64H74M30 90H58" stroke="#38BDF8" stroke-width="10" stroke-linecap="round"/>
+    <path d="M84 56L100 72L84 88" stroke="#34D399" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <path class="sidebar" d="M16 28H108M16 64H72M16 100H52M89 54L112 77L89 100"
+        stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
