@@ -6,6 +6,7 @@ import { BridgeTransport } from "../bridge/transport.js";
 import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
 import net from "node:net";
 import path from "node:path";
+import { TLSSocket } from "node:tls";
 import { URL } from "node:url";
 import zlib from "node:zlib";
 import { DEFAULT_CODE_ASSIST, ensureSecureSpineDir, loadSettings } from "../config/settings.js";
@@ -311,11 +312,12 @@ function failRequest(res: http.ServerResponse, code: string) {
  *      to apply `dsh-live-compact` v1.2.4 `localCut` + `stageFold` replacement + ephemeral `<live_compact_notice>`,
  *      and passively taps response `usageMetadata` with zero streaming buffering delay.
  *    - Passes through control-plane bodies and preserves origin authorization.
- *    - Only the direct built-in origin can retry another official origin before connecting.
+ *    - Only the direct built-in origin can switch to its fallback before HTTP submission.
  * 2. Standard Gemini API (`GOOGLE_GEMINI_BASE_URL` `/v1beta/models/*`):
  *    - Intercepts `POST *:streamGenerateContent` & `*:generateContent` (`payload.contents`).
  */
 export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<SpineBridgeServer> {
+  const workerStartedAt = new Date().toISOString();
   const initialSettings = loadSettings(process.env, true);
   const port = opts.port ?? initialSettings.gatewayPort;
   const host = opts.host === "localhost" ? "127.0.0.1" : opts.host ?? "127.0.0.1";
@@ -359,6 +361,8 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
 
   let lastActivityMs = Date.now();
   let activeRequests = 0;
+  let receivedRequests = 0;
+  let receivedGenerations = 0;
   let generationRequests = 0;
   let successfulGenerations = 0;
   let shortenedGenerations = 0;
@@ -416,12 +420,11 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     outHeaders["host"] = targetUrl.host;
     outHeaders["content-length"] = Buffer.byteLength(forwardBody);
 
-    let connected = false;
+    let tcpConnected = false;
     let sent = false;
     const upstreamReq = transport.request(
       params.slot, targetUrl, route, req.method ?? "GET", outHeaders,
       (upstreamRes) => {
-        connected = true;
         upstreamRes.once("error", () => res.destroy());
         if (res.destroyed) {
           upstreamRes.destroy();
@@ -512,20 +515,61 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         generationRequests++;
       });
     }
+    // Keep the entire HTTP request out of the TLS write queue until the
+    // fresh direct connection is secure. Clearing this state commits the route.
+    let preparing: TLSSocket | undefined;
+    let deadline: NodeJS.Timeout | undefined;
+    const connected = () => { tcpConnected = true; };
+    function clearPreparation() {
+      clearTimeout(deadline);
+      upstreamReq.off("socket", prepare);
+      preparing?.off("connect", connected);
+      preparing?.off("secureConnect", submit);
+      preparing = undefined;
+    }
+    function submit() {
+      if (upstreamReq.destroyed) return;
+      clearPreparation();
+      if (res.destroyed || res.writableEnded) {
+        upstreamReq.destroy();
+        return;
+      }
+      if (forwardBody.length > 0) upstreamReq.write(forwardBody);
+      upstreamReq.end();
+    }
+    function prepare(socket: net.Socket) {
+      if (upstreamReq.reusedSocket || !socket.connecting || !(socket instanceof TLSSocket)) {
+        submit();
+        return;
+      }
+      preparing = socket;
+      socket.once("connect", connected);
+      socket.once("secureConnect", submit);
+      deadline = setTimeout(() => {
+        upstreamReq.destroy(Object.assign(Error("Official upstream connection timed out"), { code: "ETIMEDOUT" }));
+      }, 4000);
+    }
     const cancel = () => {
+      clearPreparation();
       if (!res.writableEnded) upstreamReq.destroy();
     };
     res.once("close", cancel);
-    upstreamReq.once("close", () => res.off("close", cancel));
-    upstreamReq.once("socket", socket => {
-      if (!socket.connecting) connected = true;
-      else socket.once("connect", () => { connected = true; });
+    upstreamReq.once("close", () => {
+      clearPreparation();
+      res.off("close", cancel);
     });
+    let failed = false;
     upstreamReq.on("error", (err: NodeJS.ErrnoException) => {
-      if (res.destroyed) return;
-      // Only a failed initial dial of the built-in direct route is safe to replay.
-      if (params.fallback && !connected && !res.headersSent &&
-          ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "")) {
+      if (failed) return;
+      failed = true;
+      const unsent = preparing !== undefined && !upstreamReq.headersSent;
+      clearPreparation();
+      if (res.destroyed || res.writableEnded) return;
+      const dialFailed = !tcpConnected &&
+        ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "");
+      if (params.fallback && unsent && !res.headersSent &&
+          (dialFailed || err.code === "ECONNRESET" || err.code === "ETIMEDOUT")) {
+        res.off("close", cancel);
         forwardUpstream({ ...params, target: params.fallback, fallback: undefined, slot: "official-fallback" });
         return;
       }
@@ -533,10 +577,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       failRequest(res, code);
     });
 
-    if (forwardBody.length > 0) {
-      upstreamReq.write(forwardBody);
-    }
-    upstreamReq.end();
+    // Expect headers can cause Node to send headers during construction.
+    if (params.fallback && targetUrl.protocol === "https:" && !route.proxy && !upstreamReq.headersSent) {
+      upstreamReq.once("socket", prepare);
+    } else submit();
   };
 
   const server = http.createServer((req, res) => {
@@ -563,8 +607,11 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           service: "agy-live-compact-bridge",
           owner: opts.hosted ? (opts.scoped ? "client" : "mcp") : "daemon",
           instance,
+          workerStartedAt,
           bundleDigest,
           activeRequests,
+          receivedRequests,
+          receivedGenerations,
           generationRequests,
           successfulGenerations,
           shortenedGenerations,
@@ -615,6 +662,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       res.writeHead(400).end();
       return;
     }
+    // Count each arrival once, even if the client disconnects or the upstream fails.
+    const generation = isGenerateModelCall(req.method, reqUrl);
+    receivedRequests++;
+    if (generation) receivedGenerations++;
     activeRequests++;
     res.once("close", () => {
       activeRequests--;
@@ -653,7 +704,6 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       let usageTapContext: GenerationContext | undefined;
       let retrySummary: LocalCutOutcome["retrySummary"];
 
-      const generation = isGenerateModelCall(req.method, reqUrl);
       let originalJsonBytes: number | undefined;
       if (generation && rawBody.length > 0) {
         try {
@@ -723,7 +773,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     const address = server.address();
     if (address && typeof address !== "string") listenPort = address.port;
     if (port !== 0 && (!opts.scoped || opts.hosted)) {
-      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: new Date().toISOString() };
+      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: workerStartedAt };
       const pending = pidFile + "." + instance + ".tmp";
       try {
         fs.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });

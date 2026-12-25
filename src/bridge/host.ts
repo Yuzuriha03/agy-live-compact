@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:net";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parentPort, Worker, workerData } from "node:worker_threads";
@@ -37,20 +37,32 @@ function pluginFiles() {
   if (basename(dist) !== "dist" || basename(entry) !== "agy-live-compact.mjs") return;
   const root = dirname(dist);
   const manifest = join(root, "plugin.json");
+  const plugins = dirname(root);
+  const profile = dirname(plugins);
+  const installed = basename(plugins) === "plugins" && basename(profile) === "config";
+  const pluginRoot = process.env.PLUGIN_ROOT;
+  const knownRoot = installed || (!!pluginRoot && relative(root, pluginRoot) === "") || existsSync(manifest);
   try {
     if (realpathSync(entry) !== realpathSync(fileURLToPath(import.meta.url))) return;
-    const name: unknown = JSON.parse(readFileSync(manifest, "utf8")).name;
-    if (typeof name !== "string" || !name) return;
-    const plugins = dirname(root);
-    const profile = dirname(plugins);
-    // AGY keys installed plugins by directory (including numeric names and
-    // marketplace suffixes). Workspace plugins have no adjacent profile.
-    const installed = name === "agy-live-compact" && basename(plugins) === "plugins" && basename(profile) === "config";
-    const disabled = installed ? disabledReader(join(profile, "config.json"), basename(root)) : () => false;
-    return { entry, manifest, disabled };
   } catch {
     return;
   }
+
+  function readPlugin() {
+    try {
+      const name: unknown = JSON.parse(readFileSync(manifest, "utf8").replace(/^\uFEFF/, "")).name;
+      if (typeof name !== "string" || !name) return;
+      // AGY keys installed plugins by directory, including Marketplace IDs.
+      // Workspace copies may use a different name and have no profile.
+      return installed && name === "agy-live-compact"
+        ? disabledReader(join(profile, "config.json"), basename(root))
+        : () => false;
+    } catch {
+      // AGY may still be staging the manifest when the MCP process starts.
+      return;
+    }
+  }
+  return { entry, manifest, knownRoot, readPlugin };
 }
 
 function disabledReader(file: string, name: string) {
@@ -76,27 +88,36 @@ function disabledReader(file: string, name: string) {
 }
 
 export function isPluginDisabled(): boolean {
-  return pluginFiles()?.disabled() ?? false;
+  return pluginFiles()?.readPlugin()?.() ?? false;
 }
 
 export function watchPluginRemoval(stop: AbortController) {
   if (stop.signal.aborted) return;
   const files = pluginFiles();
   if (!files) return;
-  const { entry, manifest, disabled } = files;
-  if (disabled()) {
+  const { entry, manifest, knownRoot, readPlugin } = files;
+  let disabled = readPlugin();
+  if (disabled?.()) {
     // The launcher installs its abort listener immediately after this call.
     queueMicrotask(() => stop.abort());
     return;
   }
 
+  const started = performance.now();
   let missingSince: number | undefined;
   const timer = setInterval(() => {
-    if (disabled()) {
+    disabled ??= readPlugin();
+    if (!disabled && !knownRoot) {
+      // Do not treat an unpackaged standalone bundle as an uninstall.
+      if (performance.now() - started >= 2000) clearInterval(timer);
+      return;
+    }
+    if (disabled?.()) {
       stop.abort();
       return;
     }
-    if (existsSync(entry) && existsSync(manifest)) {
+    // Before discovery, only loss of the verified entry proves removal.
+    if (existsSync(entry) && (!disabled || existsSync(manifest))) {
       missingSince = undefined;
       return;
     }
@@ -227,7 +248,10 @@ async function watchWorker(
     // The exit event follows an uncaught worker error, after its sockets close.
   });
   const terminate = () => { void worker.terminate().catch(() => {}); };
-  let deadline = setTimeout(terminate, 20_000);
+  // Allow for SQLite's 5s busy wait and initialization. A responsive event
+  // loop alone cannot establish that the listener finished starting.
+  let listening = false;
+  let deadline = setTimeout(terminate, 10_000);
   function heartbeat() {
     if (signal.aborted || drained) return;
     clearTimeout(deadline);
@@ -250,6 +274,7 @@ async function watchWorker(
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1000);
     } else if (event === "heartbeat") {
+      if (!listening) return;
       // Heartbeats track the event loop, independent of long-lived SSE traffic.
       heartbeat();
       const now = Date.now();
@@ -258,8 +283,10 @@ async function watchWorker(
         lastSweep = now;
       }
     } else if ("port" in event) {
+      if (signal.aborted || drained) return;
+      listening = true;
       heartbeat();
-      if (!signal.aborted) onReady(event);
+      onReady(event);
     } else {
       leases.set(event.key, event.until);
     }

@@ -46,9 +46,13 @@ Compare `bridge.owner`, `port`, `pid` and `instance`. Include `workerStartedAt` 
 
 | Field in `bridge` | What an increase shows |
 | --- | --- |
+| `receivedRequests` | A business request reached the listener. Health, statistics and internal shutdown calls are excluded. |
+| `receivedGenerations` | A generation was recognized, even if it was later rejected or interrupted. |
 | `generationRequests` | An upload finished. Each summary retry counts separately. |
 | `successfulGenerations` | The upstream returned a complete 2xx response and the client received the completed stream. |
 | `shortenedGenerations` | A successful upload used fewer UTF-8 bytes than the normalized original JSON. |
+
+When only arrivals increase, first check `activeRequests`. If the request has finished, check cancellation, routing, proxy selection and connectivity. A single arrival can cause multiple upstream attempts.
 
 `alive` reports listener availability. If uploads rise but successes do not, check for errors or interrupted streams. If successes rise but shortened requests do not, check the active layers, history length, reasoning protection and fold receipts. Use provider usage data to measure tokens and cache reads.
 
@@ -116,7 +120,7 @@ Clash, Mihomo, v2rayN and sing-box can supply HTTP or SOCKS5 endpoints. Node-spe
 
 Reverse proxy URLs may include a path prefix. Use HTTP or HTTPS and omit credentials, query parameters and fragments. Invalid proxy or upstream settings stop forwarding. Unparseable request bodies pass through intact.
 
-Only a direct connection to the default subscription upstream can try the fallback domain after a qualifying DNS or connection failure before the connection is established. Proxy and custom reverse proxy failures keep the selected route.
+On a fresh direct connection to the default subscription upstream, Bridge completes TLS before sending HTTP data. Selected DNS or connection failures, a reset or a handshake still pending after four seconds allow one attempt at the official fallback domain, provided no headers or body have been sent. Proxy routes, custom reverse proxies, reused connections, certificate failures, cancellations, HTTP 429 responses and failures after upload do not trigger that retry.
 
 ## Recover an older installation
 

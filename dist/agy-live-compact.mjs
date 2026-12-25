@@ -12424,6 +12424,9 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             instance: info.instance,
             owner: info.owner === "mcp" || info.owner === "client" ? info.owner : "daemon",
             activeRequests: Number.isSafeInteger(info.activeRequests) ? info.activeRequests : void 0,
+            workerStartedAt: validTimestamp(info.workerStartedAt) ? info.workerStartedAt : void 0,
+            receivedRequests: Number.isSafeInteger(info.receivedRequests) && info.receivedRequests >= 0 ? info.receivedRequests : void 0,
+            receivedGenerations: Number.isSafeInteger(info.receivedGenerations) && info.receivedGenerations >= 0 ? info.receivedGenerations : void 0,
             generationRequests: Number.isSafeInteger(info.generationRequests) ? info.generationRequests : void 0,
             successfulGenerations: Number.isSafeInteger(info.successfulGenerations) ? info.successfulGenerations : void 0,
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : void 0,
@@ -12642,7 +12645,17 @@ function listenerSummary(bridge) {
 }
 function generationSummary(bridge) {
   if (!bridge.alive) return "Generation traffic unverified";
-  return `This instance: sent=${bridge.generationRequests ?? "unknown"}, successful=${bridge.successfulGenerations ?? "unknown"}, shortened=${bridge.shortenedGenerations ?? "unknown"}`;
+  let summary = `This instance: sent=${bridge.generationRequests ?? "unknown"}, successful=${bridge.successfulGenerations ?? "unknown"}, shortened=${bridge.shortenedGenerations ?? "unknown"}`;
+  const { receivedRequests, receivedGenerations, workerStartedAt } = bridge;
+  if (receivedRequests !== void 0) summary += `, receivedRequests=${receivedRequests}`;
+  if (receivedGenerations !== void 0) summary += `, receivedGenerations=${receivedGenerations}`;
+  if (workerStartedAt) summary += `, workerStartedAt=${workerStartedAt}`;
+  if (receivedRequests === 0 && receivedGenerations === 0 && bridge.generationRequests === 0) {
+    summary += ". No application requests have reached this worker";
+  } else if (receivedGenerations !== void 0 && receivedGenerations > 0 && bridge.generationRequests === 0) {
+    summary += ". Generation requests reached this worker. No upstream upload has finished";
+  }
+  return summary;
 }
 function isUnsafeCrossOsMount(p) {
   const norm = p.replace(/\\/g, "/").toLowerCase();
@@ -15104,6 +15117,7 @@ var BridgeTransport = class {
 
 // src/surfaces/spine-bridge.ts
 import net4 from "node:net";
+import { TLSSocket } from "node:tls";
 import { URL as URL2 } from "node:url";
 import zlib from "node:zlib";
 function decodeCompressedBuffer(raw, contentEncoding) {
@@ -15315,6 +15329,7 @@ function failRequest(res, code) {
   res.end(JSON.stringify({ error: "Bridge could not reach the configured upstream", code }));
 }
 async function startSpineBridge(opts = {}) {
+  const workerStartedAt = (/* @__PURE__ */ new Date()).toISOString();
   const initialSettings = loadSettings(process.env, true);
   const port = opts.port ?? initialSettings.gatewayPort;
   const host = opts.host === "localhost" ? "127.0.0.1" : opts.host ?? "127.0.0.1";
@@ -15353,6 +15368,8 @@ async function startSpineBridge(opts = {}) {
   }
   let lastActivityMs = Date.now();
   let activeRequests = 0;
+  let receivedRequests = 0;
+  let receivedGenerations = 0;
   let generationRequests = 0;
   let successfulGenerations = 0;
   let shortenedGenerations = 0;
@@ -15404,7 +15421,7 @@ async function startSpineBridge(opts = {}) {
     }
     outHeaders["host"] = targetUrl.host;
     outHeaders["content-length"] = Buffer.byteLength(forwardBody);
-    let connected = false;
+    let tcpConnected = false;
     let sent = false;
     const upstreamReq = transport.request(
       params.slot,
@@ -15413,7 +15430,6 @@ async function startSpineBridge(opts = {}) {
       req.method ?? "GET",
       outHeaders,
       (upstreamRes) => {
-        connected = true;
         upstreamRes.once("error", () => res.destroy());
         if (res.destroyed) {
           upstreamRes.destroy();
@@ -15496,30 +15512,68 @@ async function startSpineBridge(opts = {}) {
         generationRequests++;
       });
     }
+    let preparing;
+    let deadline;
+    const connected = () => {
+      tcpConnected = true;
+    };
+    function clearPreparation() {
+      clearTimeout(deadline);
+      upstreamReq.off("socket", prepare);
+      preparing?.off("connect", connected);
+      preparing?.off("secureConnect", submit);
+      preparing = void 0;
+    }
+    function submit() {
+      if (upstreamReq.destroyed) return;
+      clearPreparation();
+      if (res.destroyed || res.writableEnded) {
+        upstreamReq.destroy();
+        return;
+      }
+      if (forwardBody.length > 0) upstreamReq.write(forwardBody);
+      upstreamReq.end();
+    }
+    function prepare(socket) {
+      if (upstreamReq.reusedSocket || !socket.connecting || !(socket instanceof TLSSocket)) {
+        submit();
+        return;
+      }
+      preparing = socket;
+      socket.once("connect", connected);
+      socket.once("secureConnect", submit);
+      deadline = setTimeout(() => {
+        upstreamReq.destroy(Object.assign(Error("Official upstream connection timed out"), { code: "ETIMEDOUT" }));
+      }, 4e3);
+    }
     const cancel = () => {
+      clearPreparation();
       if (!res.writableEnded) upstreamReq.destroy();
     };
     res.once("close", cancel);
-    upstreamReq.once("close", () => res.off("close", cancel));
-    upstreamReq.once("socket", (socket) => {
-      if (!socket.connecting) connected = true;
-      else socket.once("connect", () => {
-        connected = true;
-      });
+    upstreamReq.once("close", () => {
+      clearPreparation();
+      res.off("close", cancel);
     });
+    let failed = false;
     upstreamReq.on("error", (err) => {
-      if (res.destroyed) return;
-      if (params.fallback && !connected && !res.headersSent && ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "")) {
+      if (failed) return;
+      failed = true;
+      const unsent = preparing !== void 0 && !upstreamReq.headersSent;
+      clearPreparation();
+      if (res.destroyed || res.writableEnded) return;
+      const dialFailed = !tcpConnected && ["EAI_AGAIN", "ENOTFOUND", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"].includes(err.code ?? "");
+      if (params.fallback && unsent && !res.headersSent && (dialFailed || err.code === "ECONNRESET" || err.code === "ETIMEDOUT")) {
+        res.off("close", cancel);
         forwardUpstream({ ...params, target: params.fallback, fallback: void 0, slot: "official-fallback" });
         return;
       }
       const code = /^[A-Z][A-Z0-9_]{1,60}$/.test(err.code ?? "") ? err.code : "UPSTREAM_ERROR";
       failRequest(res, code);
     });
-    if (forwardBody.length > 0) {
-      upstreamReq.write(forwardBody);
-    }
-    upstreamReq.end();
+    if (params.fallback && targetUrl.protocol === "https:" && !route.proxy && !upstreamReq.headersSent) {
+      upstreamReq.once("socket", prepare);
+    } else submit();
   };
   const server = http4.createServer((req, res) => {
     if (shuttingDown) {
@@ -15542,8 +15596,11 @@ async function startSpineBridge(opts = {}) {
           service: "agy-live-compact-bridge",
           owner: opts.hosted ? opts.scoped ? "client" : "mcp" : "daemon",
           instance,
+          workerStartedAt,
           bundleDigest,
           activeRequests,
+          receivedRequests,
+          receivedGenerations,
           generationRequests,
           successfulGenerations,
           shortenedGenerations,
@@ -15590,6 +15647,9 @@ async function startSpineBridge(opts = {}) {
       res.writeHead(400).end();
       return;
     }
+    const generation = isGenerateModelCall(req.method, reqUrl);
+    receivedRequests++;
+    if (generation) receivedGenerations++;
     activeRequests++;
     res.once("close", () => {
       activeRequests--;
@@ -15626,7 +15686,6 @@ async function startSpineBridge(opts = {}) {
       let extraRespHeaders = {};
       let usageTapContext;
       let retrySummary;
-      const generation = isGenerateModelCall(req.method, reqUrl);
       let originalJsonBytes;
       if (generation && rawBody.length > 0) {
         try {
@@ -15702,7 +15761,7 @@ async function startSpineBridge(opts = {}) {
     const address = server.address();
     if (address && typeof address !== "string") listenPort = address.port;
     if (port !== 0 && (!opts.scoped || opts.hosted)) {
-      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: (/* @__PURE__ */ new Date()).toISOString() };
+      const info = { pid: process.pid, port: listenPort, host, instance, startedAt: workerStartedAt };
       const pending = pidFile + "." + instance + ".tmp";
       try {
         fs12.writeFileSync(pending, JSON.stringify(info) + "\n", { encoding: "utf8", mode: 384, flag: "wx" });
@@ -16063,7 +16122,7 @@ import { randomUUID as randomUUID7 } from "node:crypto";
 import { once as once2 } from "node:events";
 import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync3, realpathSync as realpathSync5 } from "node:fs";
 import { createServer } from "node:net";
-import { basename as basename2, dirname as dirname2, join as join2, resolve as resolve3 } from "node:path";
+import { basename as basename2, dirname as dirname2, join as join2, relative, resolve as resolve3 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 import { parentPort, Worker, workerData as workerData2 } from "node:worker_threads";
@@ -16074,18 +16133,26 @@ function pluginFiles() {
   if (basename2(dist) !== "dist" || basename2(entry) !== "agy-live-compact.mjs") return;
   const root = dirname2(dist);
   const manifest = join2(root, "plugin.json");
+  const plugins = dirname2(root);
+  const profile = dirname2(plugins);
+  const installed = basename2(plugins) === "plugins" && basename2(profile) === "config";
+  const pluginRoot = process.env.PLUGIN_ROOT;
+  const knownRoot = installed || !!pluginRoot && relative(root, pluginRoot) === "" || existsSync3(manifest);
   try {
     if (realpathSync5(entry) !== realpathSync5(fileURLToPath2(import.meta.url))) return;
-    const name = JSON.parse(readFileSync3(manifest, "utf8")).name;
-    if (typeof name !== "string" || !name) return;
-    const plugins = dirname2(root);
-    const profile = dirname2(plugins);
-    const installed = name === "agy-live-compact" && basename2(plugins) === "plugins" && basename2(profile) === "config";
-    const disabled = installed ? disabledReader(join2(profile, "config.json"), basename2(root)) : () => false;
-    return { entry, manifest, disabled };
   } catch {
     return;
   }
+  function readPlugin() {
+    try {
+      const name = JSON.parse(readFileSync3(manifest, "utf8").replace(/^\uFEFF/, "")).name;
+      if (typeof name !== "string" || !name) return;
+      return installed && name === "agy-live-compact" ? disabledReader(join2(profile, "config.json"), basename2(root)) : () => false;
+    } catch {
+      return;
+    }
+  }
+  return { entry, manifest, knownRoot, readPlugin };
 }
 function disabledReader(file, name) {
   let stamp;
@@ -16108,24 +16175,31 @@ function disabledReader(file, name) {
   };
 }
 function isPluginDisabled() {
-  return pluginFiles()?.disabled() ?? false;
+  return pluginFiles()?.readPlugin()?.() ?? false;
 }
 function watchPluginRemoval(stop) {
   if (stop.signal.aborted) return;
   const files = pluginFiles();
   if (!files) return;
-  const { entry, manifest, disabled } = files;
-  if (disabled()) {
+  const { entry, manifest, knownRoot, readPlugin } = files;
+  let disabled = readPlugin();
+  if (disabled?.()) {
     queueMicrotask(() => stop.abort());
     return;
   }
+  const started = performance.now();
   let missingSince;
   const timer = setInterval(() => {
-    if (disabled()) {
+    disabled ??= readPlugin();
+    if (!disabled && !knownRoot) {
+      if (performance.now() - started >= 2e3) clearInterval(timer);
+      return;
+    }
+    if (disabled?.()) {
       stop.abort();
       return;
     }
-    if (existsSync3(entry) && existsSync3(manifest)) {
+    if (existsSync3(entry) && (!disabled || existsSync3(manifest))) {
       missingSince = void 0;
       return;
     }
@@ -16237,7 +16311,8 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
     void worker.terminate().catch(() => {
     });
   };
-  let deadline = setTimeout(terminate, 2e4);
+  let listening = false;
+  let deadline = setTimeout(terminate, 1e4);
   function heartbeat() {
     if (signal.aborted || drained) return;
     clearTimeout(deadline);
@@ -16258,6 +16333,7 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
       clearTimeout(deadline);
       deadline = setTimeout(terminate, 1e3);
     } else if (event === "heartbeat") {
+      if (!listening) return;
       heartbeat();
       const now = Date.now();
       if (now - lastSweep >= 6e4) {
@@ -16265,8 +16341,10 @@ async function watchWorker(settings, options, stop, onReady, onUnavailable) {
         lastSweep = now;
       }
     } else if ("port" in event) {
+      if (signal.aborted || drained) return;
+      listening = true;
       heartbeat();
-      if (!signal.aborted) onReady(event);
+      onReady(event);
     } else {
       leases.set(event.key, event.until);
     }

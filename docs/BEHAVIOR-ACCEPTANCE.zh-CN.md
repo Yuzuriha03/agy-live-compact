@@ -10,7 +10,7 @@
 
 内核固定到提交 `4800a97b1953385061340ee2454c27614f13f5e6`。实测环境为 Windows、Node.js 24.22.1、Antigravity 命令行 1.6.3 和 1.6.4、桌面应用 2.43.1 和开发环境 2.10.0。[dsh-live-compact v1.2.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/4800a97b1953385061340ee2454c27614f13f5e6)
 
-**原生启动验收未通过。** 命令行、桌面应用和开发环境各自的 MCP 都启动了内置 Bridge。三端均能完成对话，各自记录到的生成请求均为 0。这些会话的本地小切、阶段折叠、雷霆路径和请求级用量反馈都缺少实际请求。下文记录的压缩成功样本使用了预先绑定的模型端点。
+**默认原生启动验收未通过。** AGY 能自动加载插件和内置 Bridge。桌面应用 2.43.1 启动语言服务时确定模型地址，随后加载插件。默认启动时，即使 Bridge 提前就绪，桌面应用仍能在业务连接数为零的情况下完成对话。
 
 ## AGY 原生安装、启动与退出
 
@@ -26,6 +26,55 @@ AGY 命令行 1.6.4 在独立配置中通过 `agy plugin install https://github.
 
 在命令行 1.6.4 中，`--settings` 拒绝 `cloudCodeUrl`、`cloudCodeEndpoint`、`cloud_code_endpoint`、`CLOUD_CODE_URL` 和 `env`。插件清单的严格校验也报告了被忽略的端点与环境字段。把模型地址写入 `mcp_config.json` 的 `env` 只影响 MCP 子进程。内置钩子协议提供追加步骤与终止执行的能力，缺少模型端点选择和待发历史替换字段。
 
+## 桌面应用模型地址与启动顺序
+
+使用 AGY 原生命令安装构建 `d4ac93050c5c22e7c84b3e5c3ccd6b6b0feaefb61a3424348b239247b6da66ba`，仅开启桌面应用，安装包包含 1 个 MCP 和 0 个辅助进程。2026-12-25 语言服务在本机时间 13:39:56 启动，MCP 在 13:40:01 启动。Bridge 就绪 43 秒后才发送合成消息。第一轮读完三份样本，第二轮倒序复述，均答对。语言服务日志中的 4 条 `streamGenerateContent` 目标均是 `daily-cloudcode-pa.googleapis.com`，其中 3 条在第一轮，1 条在第二轮。对话前后 `workerStartedAt` 和进程号一致，`receivedRequests`、`receivedGenerations`、`generationRequests`、`successfulGenerations`、`shortenedGenerations` 全部保持为 0，账本新增小切 0 条。保持桌面应用开启执行卸载，从命令开始到确认 MCP 退出、端口释放、监听记录与安装清单移除共约 2.24 秒。卸载后在原会话追加一道回忆题，桌面应用日志记录了 5 次直接访问 Google 的 TLS 握手超时。AGY 自动重试后回复 `HOST2 UNINSTALLED_OK`。
+
+本轮桌面端验收以 Windows 上的桌面应用 2.43.1 为准。隔离配置中直接打开安装的桌面应用，使用 Gemini Helium Medium 发送同一条合成消息。每组均收到 `APP_PATH_OK`。实验副本在 Bridge 的 TCP 和 HTTP 入口统计连接与请求数，前三组始终使用同一进程、实例和工作线程。每次切换对照组前都完整退出桌面应用。
+
+| 地址来源 | 观测结果 |
+| --- | --- |
+| 默认启动 | 业务连接 0，生成入站 0。 |
+| 仅向桌面应用传 `--cloud_code_endpoint` | 桌面应用收到参数，启动语言服务时仍传 Google 地址。业务连接 0，生成入站 0。 |
+| 仅给桌面应用进程设置 `CLOUD_CODE_URL` | 语言服务日志确认 `CloudCodeServerURL` 受该变量覆盖。Bridge 收到 `loadCodeAssist`，2 次生成入站、发送并成功。 |
+| 仅在插件 `mcp_config.json` 的 `env` 中设置同一地址 | 桌面应用自己启动的 MCP 读到了本地地址，业务连接和生成入站均为 0。 |
+
+前两组累计 6 次 TCP 连接、6 次 HTTP 请求，全部来自健康检查。第三组中，先前持有监听的宿主退出后，桌面应用自己的 MCP 在约 0.86 秒内接管端口，原会话继续答对，接管后又成功生成 1 次。第四组独立运行，只记录到 2 次健康检查。AGY 将 MCP 的环境配置传给工具进程。[插件配置](https://antigravity.google/docs/build-plugins/)
+
+### 配置加载与首次请求
+
+**配置加载。** 桌面应用在运行期间能自动加载新装插件，停用时释放监听，重新启用后重建 MCP。启动前分别在隔离用户、应用和项目目录放置 `.env`，生成入站仍为 0。另在测试项目 `.gemini/config.json` 中配置 `personal_customization_dir`，项目和个人目录的两个 `PreInvocation` 均执行，测试的环境变量字段在两个钩子和项目命令中均未生效。[工作区信任](https://antigravity.google/docs/workspace-trust/) · [定制目录](https://antigravity.google/docs/customization-discovery/)
+
+**冷启动。** 给桌面应用进程预置本地地址，启动前保持端口空闲。仅使用 MCP 时，`loadCodeAssist` 连接被拒，30 秒内没有监听，桌面应用显示 `Error Loading Models`。随后在全局插件的实验副本中增加无面板辅助进程。AGY 严格校验通过，并列出该插件为启用。一次冷启动中，首个 `loadCodeAssist` 比辅助进程脚本入口早约 379 毫秒，比端口就绪早约 842 毫秒。AGY 随后停止了多个辅助进程。另一轮辅助进程保持监听，模型列表恢复后，三份样本的顺序和倒序复述均正确。共 6 次生成成功、1 次缩短，账本估算节省 6,776 个词元。该实验依赖预置地址且启动结果存在差异。仓库中的插件通过 MCP 托管 Bridge。[辅助进程生命周期](https://antigravity.google/docs/sidecars/)
+
+**实际发包。** 使用构建 `d4ac9305` 的实验副本，首个辅助进程停止后由同一隔离配置的另一个 AGY 会话提供监听，在桌面应用内刷新模型列表。Gemini Neon Medium 读完三份文件后返回 `HOST1 HOST2 HOST3`，第二轮返回 `HOST3 HOST2 HOST1`。同一工作线程收到 5 次生成，其中 1 次在完成发送前失败，另外 4 次成功，第二轮确实缩短。账本记录 1 次 `turn-end` 小切，估算节省 6,788 个词元。此对照仍依赖桌面应用进程启动前传入地址。
+
+**连接失败与响应错误。** 另一次隔离实验中，桌面应用已到达 Bridge，工作线程记录了 5 次生成入站和 5 次完成发送，成功数为 0。语言服务报告 HTTP 429。用回环上游复测，只有默认官方直连在提交 HTTP 前遇到连接失败才能切换备用地址。证书校验失败、客户端取消、HTTP 429 和上传后断开均未触发备用请求。[路由测试](../tests/bridge-routing.test.mjs)
+
+## 交互式 AGY 共享服务实验
+
+在独立用户配置中用真实终端运行 AGY 命令行 1.6.4，模型为 Gemini Neon High。每次都直接输入 `agy`，测试进程没有继承模型端点。使用三份合成文件，要求逐份读取，再倒序复述三个标记。每组都核对 Bridge 的实例标识与生成计数增量。下表的实验原型仅在临时配置中运行。
+
+| 原生设置和操作 | 观测结果 |
+| --- | --- |
+| 默认 `Shared Server = off`，已有绑定端点的 AGY 服务 | 两轮都答对，生成计数增量为 0。 |
+| `attach`，服务已经就绪 | 4 次成功，1 次缩短，账本估算节省 6,788 个词元。 |
+| `attach`，本次命令行的 MCP 调用 `agy server start` | 首个命令行的两轮均绕过监听。退出后由共享服务的 MCP 接管。再打开命令行后 4 次成功，1 次缩短。 |
+| `auto-start`，等原型完成绑定后发送 | AGY 启动共享服务。客户端 MCP 确认服务空闲后，仅向 `agy server restart --wait` 子进程传入模型端点。首次交互会话内 4 次成功，1 次缩短，账本估算节省 6,788 个词元。 |
+| 同一原型，终端输入框就绪后立即发送 | 客户端 MCP 首次检查时已有 1 个活动回合，跳过重启。两轮均答对，生成计数增量为 0。 |
+
+### 首轮与卸载时序
+
+**安装和首轮时序。** 用 AGY 原生命令安装含 `settings.json` 的测试包，严格校验通过，安装目录保留了 `sharedServer: "auto-start"`。宿主偏好仍为空，打开交互终端后 `agy server status` 显示 `inactive`，收到 `FIRST_TURN_OK` 时生成计数为 0。只有将偏好设在独立的命令行配置中，AGY 才会自动启动共享服务。
+
+在另一次冷启动中，首轮的 `SessionStart`、`PreInvocation` 和 `Stop` 钩子分别向 AGY 查询共享服务状态，三次的 `Active turns` 都是 1，回合结束后为 0。第二轮的 `PreInvocation` 和 `Stop` 也都观察到 1。原生 `restart --wait` 等待活跃回合结束，把它放进正在执行的钩子会让当前回合等待自身结束。
+
+**卸载时序。** 只关闭监听时，仍绑定旧地址的服务返回 `Model unavailable`。服务端 MCP 在收到标准输入结束事件后才发起恢复，实测原服务仍在。改由仍在运行的客户端 MCP 检测安装目录移除，核对服务进程号和空闲状态后发起原生重启。一次执行 `agy plugin uninstall agy-live-compact` 后端口释放，原会话成功返回 `HOST1 HOST2 HOST3 UNINSTALLED_OK`。复测时两个 MCP 均先收到标准输入结束事件。插件写入的测试偏好已撤回，原服务仍保留旧地址。实验结束后已使用 AGY 命令停止该隔离服务。
+
+**桌面端。** 桌面应用使用独立的 `language_server.exe`，开发环境启动 `agy --hub --app_data_dir=antigravity`。在同一隔离配置中，两个客户端都启动了插件 MCP。共享服务的实例计数在桌面应用和开发环境分别回答前后均为 8 次发送、8 次成功、2 次缩短，增量均为 0。命令行直接拒绝 `--server` 与 `--hub` 同用。另用已就绪的本地监听测试桌面端配置文件，两个客户端仍正常回答，生成计数增量均为 0。
+
+将共享服务改用桌面端对应的 `antigravity` 数据目录后再次测试。桌面应用返回 `APP_ROUTE_B`，开发环境恢复原会话并返回 `HOST3 HOST2 HOST1 DIR_CHECK`，同一监听仍是 0 次生成。显式附着该目录的命令行返回 `APPDATA_OK`，同一监听随即记录 2 次成功生成。共用数据目录可以复用会话数据，两个桌面客户端仍各自选择生成后端。
+
 ## 预先绑定端点的开发者对照
 
 在同一份隔离配置下直接启动两个 `agy.exe`，使用同一模型、项目、样本、提示和插件构建 `8ee05663`。第一个进程按默认方式启动并持有 MCP，两轮正确，监听记录 0 次生成。保持它运行，仅为第二个进程设置 `CLOUD_CODE_URL` 指向已就绪的同一 MCP 监听。第二个进程也答对两轮，同一个 Bridge 实例记录 3 次成功生成，其中 1 次缩短，小切账本估算节省 6,801 个词元。关闭第二个进程后监听仍在，退出第一个进程后监听释放。此对照需要在新进程启动前传入地址。
@@ -40,7 +89,7 @@ AGY 命令行 1.6.4 在独立配置中通过 `agy plugin install https://github.
 
 ## 生命周期与故障恢复
 
-AGY 通过 MCP 标准输入输出管理插件。构建 `8ee05663` 的隔离故障测试中，强制终止对照启动进程后，仍在运行的 MCP 用 1.37 秒接管原地址。阻塞工作线程后，同一地址在 5.95 秒内重新收到成功响应。计时来自单机样本。测试还覆盖端口冲突、并行宿主交接、流式响应排空、按安装目录识别停用、宿主异常退出后重开归档库回收会话租约、JSON 备用存储回收已退出写入进程的锁。[生命周期测试](../tests/bridge-lifecycle.test.mjs) · [代理路由测试](../tests/bridge-routing.test.mjs) · [存储测试](../tests/fork-storage.test.mjs)
+AGY 通过 MCP 标准输入输出管理插件。构建 `d4ac9305` 的隔离故障测试中，强制终止对照启动进程后，仍在运行的 MCP 用 0.77 秒接管原地址。阻塞工作线程后，同一地址在 5.48 秒内重新收到成功响应。工作线程持续发送心跳却未能监听时，宿主按 10 秒启动期限替换它，该用例耗时 10.8 秒。计时来自单机样本。测试还覆盖启动时清单尚未写完、端口冲突、并行宿主交接、流式响应排空、按安装目录识别停用、宿主异常退出后重开归档库回收会话租约、JSON 备用存储回收已退出写入进程的锁。[生命周期测试](../tests/bridge-lifecycle.test.mjs) · [代理路由测试](../tests/bridge-routing.test.mjs) · [存储测试](../tests/fork-storage.test.mjs)
 
 ## 命令行订阅模式下的压缩与恢复
 
@@ -105,7 +154,7 @@ node ./dist/agy-live-compact.mjs --version
 
 每个勾选项后面的文件或编号可以定位测试。下文“集成”对应 [integration.test.mjs](../tests/integration.test.mjs) 的输出编号。其他测试按文件中的测试名定位。一次运行可能验证多条条件。
 
-设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，250 项通过，失败、取消及跳过均为零。类型检查和插件严格校验通过。计数包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。单独运行计量差分，固定样本通过 20 项，两个版本的 DSH 参考计量器各通过 32 项。
+设置 `SPINE_UPSTREAM_REF_DIR` 后运行 `npm test`，254 项通过，失败、取消及跳过均为零。类型检查和插件严格校验通过。计数包含子测试和脚本级汇总，其中 13,440 个 `midTurnSkipReason` 参数组合计入一项测试。单独运行计量差分，固定样本通过 20 项，两个版本的 DSH 参考计量器各通过 32 项。
 
 首次运行的 10 个 Penro 审计用例均复现了偏差。修复后原用例及新增的 4 个边界用例全部通过。可单独运行 `node --test tests/penro-audit.test.mjs` 核对。
 

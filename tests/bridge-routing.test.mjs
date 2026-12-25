@@ -317,7 +317,7 @@ test("SOCKS5h authenticates, preserves the hostname and accepts split replies. S
   ]);
 });
 
-test("HTTP and HTTPS CONNECT verify end-to-end TLS and keep proxy authentication outside the tunnel", async t => {
+function localTls(t) {
   const gitOpenSSL = "C:/Program Files/Git/usr/bin/openssl.exe";
   const openssl = fs.existsSync(gitOpenSSL) ? gitOpenSSL : "openssl";
   try { execFileSync(openssl, ["version"], { stdio: "ignore" }); }
@@ -333,6 +333,76 @@ test("HTTP and HTTPS CONNECT verify end-to-end TLS and keep proxy authentication
   const previous = tls.getCACertificates();
   tls.setDefaultCACertificates([config.cert.toString()]);
   t.after(() => tls.setDefaultCACertificates(previous));
+  return config;
+}
+
+test("direct Code Assist fallback is limited to a failed handshake before any HTTP upload", { timeout: 18000 }, async t => {
+  const config = localTls(t);
+  if (!config) return;
+  const primary = "daily-cloudcode-pa.googleapis.com";
+  const secondary = "cloudcode-pa.googleapis.com";
+  const calls = [];
+  const posted = [];
+  const cancelled = Promise.withResolvers();
+  const cancel = new AbortController();
+  const interrupted = await listen(t, net.createServer(socket => {
+    socket.once("data", () => cancel.abort());
+    socket.once("close", cancelled.resolve);
+  }));
+  const timeout = await listen(t, net.createServer(socket => socket.resume()));
+  const reset = await listen(t, net.createServer(socket => socket.once("data", () => socket.destroy())));
+  let primaryUploads = 0;
+  const destination = await listen(t, https.createServer(config, async (req, res) => {
+    let body = "";
+    for await (const buf of req) body += buf;
+    posted.push([req.headers.host, body]);
+    if (req.headers.host === secondary) return res.end("delivered");
+    primaryUploads++;
+    if (primaryUploads === 1) return res.writeHead(429).end("quota");
+    res.destroy();
+  }));
+  // Keep the real Agent, TLS handshake and request events on a local test network.
+  const request = https.request;
+  let primaryPort = interrupted;
+  let servername = "inventory.invalid";
+  t.mock.method(https, "request", (options, callback) => {
+    calls.push(options.hostname);
+    const isPrimary = options.hostname === primary;
+    return request({
+      ...options, hostname: "127.0.0.1", port: isPrimary ? primaryPort : destination,
+      servername: isPrimary ? servername : "inventory.invalid",
+    }, callback);
+  });
+  const run = await fixture(t, { upstreamProxy: "direct" });
+  await assert.rejects(fetch(run.base + "/v1internal:generateContent", {
+    method: "POST", body: "{}", signal: AbortSignal.any([cancel.signal, AbortSignal.timeout(6000)]),
+  }), { name: "AbortError" });
+  await cancelled.promise;
+  assert.deepEqual(calls.splice(0), [primary]);
+  assert.deepEqual(posted, []);
+  for (const port of [reset, timeout]) {
+    primaryPort = port;
+    assert.equal(await (await run.post()).text(), "delivered");
+    assert.deepEqual(calls.splice(0), [primary, secondary]);
+    assert.deepEqual(posted.splice(0), [[secondary, "synthetic"]]);
+  }
+  primaryPort = destination;
+  servername = "wrong.invalid";
+  assert.equal((await run.post()).status, 502);
+  assert.deepEqual(calls.splice(0), [primary]);
+  assert.deepEqual(posted, []);
+  servername = "inventory.invalid";
+  assert.equal((await run.post()).status, 429);
+  assert.deepEqual(calls.splice(0), [primary]);
+  assert.deepEqual(posted.splice(0), [[primary, "synthetic"]]);
+  assert.equal((await run.post()).status, 502);
+  assert.deepEqual(calls, [primary]);
+  assert.deepEqual(posted, [[primary, "synthetic"]]);
+});
+
+test("HTTP and HTTPS CONNECT verify end-to-end TLS and keep proxy authentication outside the tunnel", async t => {
+  const config = localTls(t);
+  if (!config) return;
   const requests = [];
   const destination = await listen(t, https.createServer(config, (req, res) => {
     requests.push([req.socket.servername, req.headers["proxy-authorization"]]);

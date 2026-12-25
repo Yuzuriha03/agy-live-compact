@@ -27,8 +27,18 @@ function listenerSummary(bridge: BridgeHealthStatus): string {
 
 function generationSummary(bridge: BridgeHealthStatus): string {
   if (!bridge.alive) return "Generation traffic unverified";
-  return `This instance: sent=${bridge.generationRequests ?? "unknown"}, ` +
+  let summary = `This instance: sent=${bridge.generationRequests ?? "unknown"}, ` +
     `successful=${bridge.successfulGenerations ?? "unknown"}, shortened=${bridge.shortenedGenerations ?? "unknown"}`;
+  const { receivedRequests, receivedGenerations, workerStartedAt } = bridge;
+  if (receivedRequests !== undefined) summary += `, receivedRequests=${receivedRequests}`;
+  if (receivedGenerations !== undefined) summary += `, receivedGenerations=${receivedGenerations}`;
+  if (workerStartedAt) summary += `, workerStartedAt=${workerStartedAt}`;
+  if (receivedRequests === 0 && receivedGenerations === 0 && bridge.generationRequests === 0) {
+    summary += ". No application requests have reached this worker";
+  } else if (receivedGenerations !== undefined && receivedGenerations > 0 && bridge.generationRequests === 0) {
+    summary += ". Generation requests reached this worker. No upstream upload has finished";
+  }
+  return summary;
 }
 
 function isUnsafeCrossOsMount(p: string): boolean {
