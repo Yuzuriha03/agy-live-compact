@@ -3,6 +3,7 @@ import http from "node:http";
 import { createHash, randomUUID } from "node:crypto";
 import { ProxyResolver, describeRoute, isLocalHost, safeOrigin, upstreamBase, type OutboundRoute } from "../bridge/proxy.js";
 import { BridgeTransport } from "../bridge/transport.js";
+import { readStartupState } from "../bridge/startup-state.js";
 import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
 import net from "node:net";
 import path from "node:path";
@@ -25,8 +26,8 @@ export interface BridgeServerOptions {
   port?: number;
   /** Private worker channel. The AGY owner holds the public loopback port. */
   socketPath?: string;
-  /** Hosted workers obey their AGY owner instead of accepting daemon commands. */
-  hosted?: boolean;
+  /** Hosted workers take lifecycle commands from their owner. */
+  hosted?: boolean | "startup";
   host?: string;
   codeAssistUpstream?: string;
   geminiApiUpstream?: string;
@@ -318,6 +319,7 @@ function failRequest(res: http.ServerResponse, code: string) {
  */
 export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<SpineBridgeServer> {
   const workerStartedAt = new Date().toISOString();
+  const owner = opts.hosted === "startup" ? "startup" : opts.hosted ? (opts.scoped ? "client" : "mcp") : "daemon";
   const initialSettings = loadSettings(process.env, true);
   const port = opts.port ?? initialSettings.gatewayPort;
   const host = opts.host === "localhost" ? "127.0.0.1" : opts.host ?? "127.0.0.1";
@@ -330,6 +332,17 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : undefined);
 
   const instance = opts.instance ?? randomUUID();
+  function allowRewrite() {
+    if (owner !== "startup") return true;
+    // An already running AGY may still address our socket after switch-off.
+    // Forward those requests unchanged until that language service exits.
+    try {
+      const state = readStartupState(initialSettings.shadowDir);
+      return state?.id === instance && state.phase === "on";
+    } catch {
+      return false;
+    }
+  }
   const leaseOwner = { pid: process.pid, instance };
   const bundleDigest = !opts.scoped && port !== 0 ? bridgeBundleDigest() : undefined;
   const transport = new BridgeTransport();
@@ -605,7 +618,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         JSON.stringify({
           ok: true,
           service: "agy-live-compact-bridge",
-          owner: opts.hosted ? (opts.scoped ? "client" : "mcp") : "daemon",
+          owner,
           instance,
           workerStartedAt,
           bundleDigest,
@@ -705,7 +718,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       let retrySummary: LocalCutOutcome["retrySummary"];
 
       let originalJsonBytes: number | undefined;
-      if (generation && rawBody.length > 0) {
+      if (generation && rawBody.length > 0 && allowRewrite()) {
         try {
           const decodedBuf = decodeCompressedBuffer(
             rawBody,
@@ -767,7 +780,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         server.off("error", reject);
         resolve();
       };
-      if (opts.scoped && opts.socketPath) server.listen(opts.socketPath, ready);
+      if (opts.socketPath && (opts.scoped || owner === "startup")) server.listen(opts.socketPath, ready);
       else server.listen(port, host, ready);
     });
     const address = server.address();

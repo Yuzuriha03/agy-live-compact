@@ -15,3 +15,5 @@ node --no-warnings ./dist/agy-live-compact.mjs cli mode
 | 经典模式（`classic`） | `false` | `true` | `false` |
 
 表中为全局默认值。使用 `cli mode --json` 核对各层的显式设置。本地小切和阶段替换需要模型请求经过 Bridge。
+
+全局安装在 Windows 上时，用户通过「Live Compact 设置」中的「Bridge」开关控制路由。模式选择独立生效。关闭 Bridge 时仍可通过钩子归档、通过 MCP 回读。

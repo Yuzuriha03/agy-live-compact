@@ -1,6 +1,6 @@
 ---
 name: live-compact-doctor
-description: Diagnose agy-live-compact storage, SQLite FTS5, WSL filesystem safety, GB18030 decoding, AGY-managed Bridge availability and observed generation traffic.
+description: Diagnose agy-live-compact storage, SQLite FTS5, WSL filesystem safety, GB18030 decoding, Bridge availability and observed generation traffic.
 ---
 
 # Diagnose Live Compact
@@ -15,6 +15,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ## Identify the listener
 
 Keep routine diagnostics read-only. A separate terminal can see another listener. `bridge.alive` shows availability. Report `proxyRoute` as the last route or idle state. Identify `owner` as MCP (`mcp`), a launched client (`client`), an older installation (`daemon`) or unknown.
+
+`startup` identifies a Windows logon task for the current user. Workspace installations and other platforms can use an MCP-hosted worker.
 
 Compare snapshots before and after one turn. Check `owner`, `port`, `pid` and `instance`. Start over if any changes or counters fall. Account for concurrent sessions. Report each available counter and mark missing values as unknown.
 
@@ -34,8 +36,11 @@ If sends increase without successes, check for pending, interrupted or failed re
 
 ## When the instance shows no traffic
 
-In ordinary startup tests the CLI, App and IDE answered while listeners recorded zero completed uploads. Explicitly routed comparisons used a separate endpoint. A zero count alone cannot diagnose an installation failure.
+For Windows request compression, use the single **Bridge** switch in **Live Compact settings**. The default is off. Enabling registers a standard-privilege user logon task and sets `CLOUD_CODE_URL` after the listener is ready. Existing user or machine endpoints take precedence. Fully exit AGY, including its background instance, before reopening.
 
+Disabling, removing or switching off clears the task and matching endpoint. A registered service may still send pass-through traffic. Re-enabling the same installation restores a previously enabled switch. A manual switch-off or a fresh installation starts off.
+
+The Windows App 2.43.1 and CLI 1.6.4 measurements used a desktop environment with the switch on. Check this session separately.
 If the plugin is missing, use the AGY plugin manager or `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`. If it is disabled, use `agy plugin enable agy-live-compact`. Open a new conversation after activation. Do not infer an installation problem from zero traffic alone.
 
 Reserve `cli teardown` for explicitly requested restoration of persistent routing and startup settings from a previous installation. Use the original archive directory outside the old managed environment, then fully restart affected background processes and terminals.

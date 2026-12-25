@@ -29,6 +29,7 @@ import {
   type ToolExecutionContext,
 } from "../host/tool-lifecycle.js";
 import { validId } from "../upstream/penro-ids.js";
+import { BridgeApp, bridgeAppTools } from "./bridge-app.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -481,6 +482,18 @@ export async function executeUpstreamContextTool(
   };
 }
 
+// The cancellation registry is unique to a stdio connection, even before a
+// store is opened. Settings calls must not need an archive or conversation.
+const bridgeApps = new WeakMap<Map<string | number, AbortController>, BridgeApp>();
+
+// Global views have no conversation. Keep conversation-scoped requests out
+// of the settings path even if a host forwards a hidden tool by name.
+function isConversationRequest(meta: unknown): boolean {
+  if (!isRecord(meta)) return false;
+  const scoped = meta["agy-live-compact"];
+  return Boolean(meta.conversationId || (isRecord(scoped) && scoped.conversationId));
+}
+
 export async function handleRpcMessage(
   msg: JsonRpcRequest,
   getStore: () => Promise<ISpineStore>,
@@ -514,6 +527,9 @@ export async function handleRpcMessage(
     if (msg.method === "initialize") {
       const clientVersion =
         typeof msg.params?.protocolVersion === "string" ? msg.params.protocolVersion : "2024-11-05";
+      bridgeApps.delete(inFlight);
+      const supportsApp = BridgeApp.supported(msg.params?.capabilities, settings);
+      if (supportsApp) bridgeApps.set(inFlight, new BridgeApp(settings));
       send({
         jsonrpc: "2.0",
         id: msg.id,
@@ -521,6 +537,7 @@ export async function handleRpcMessage(
           protocolVersion: clientVersion,
           capabilities: {
             tools: { listChanged: false },
+            ...(supportsApp && { resources: { listChanged: false, subscribe: false } }),
           },
           serverInfo: {
             name: "agy-live-compact",
@@ -536,11 +553,20 @@ export async function handleRpcMessage(
       return;
     }
 
+    const app = isConversationRequest(msg.params?._meta) ? undefined : bridgeApps.get(inFlight);
+    if (app && msg.method.startsWith("resources/")) {
+      const reply = app.resources(msg.method, msg.params?.uri);
+      if (reply) {
+        send({ jsonrpc: "2.0", id: msg.id, ...reply });
+        return;
+      }
+    }
+
     if (msg.method === "tools/list") {
       send({
         jsonrpc: "2.0",
         id: msg.id,
-        result: { tools: MCP_TOOLS },
+        result: { tools: app ? [...MCP_TOOLS, ...bridgeAppTools] : MCP_TOOLS },
       });
       return;
     }
@@ -551,6 +577,15 @@ export async function handleRpcMessage(
       const abort = new AbortController();
       inFlight.set(msg.id, abort);
       try {
+        if (toolName === "bridge_settings" || toolName === "bridge_switch") {
+          if (!app) {
+            send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unknown tool" } });
+            return;
+          }
+          const result = await app.call(toolName, msg.params?.arguments ?? {});
+          if (!abort.signal.aborted) send({ jsonrpc: "2.0", id: msg.id, result });
+          return;
+        }
         const store = await getStore();
         if (abort.signal.aborted) return;
         const metaExec = contextFromMcpMeta(msg.params?._meta);

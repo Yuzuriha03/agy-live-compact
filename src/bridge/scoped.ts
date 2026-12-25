@@ -9,6 +9,7 @@ import { isPluginDisabled, startHostedBridge, watchPluginRemoval } from "./host.
 import { clientScope, listenerRecord, processExists } from "./lifecycle.js";
 import { upstreamBase } from "./proxy.js";
 import { managedBridgeUrl, probeBridgeHealth } from "../surfaces/bridge-manager.js";
+import { startupCompanion } from "./startup.js";
 
 function inherit(configured: string, standard: string, original: string | undefined, managed: string) {
   if (!original || upstreamBase(original) === managed) return upstreamBase(configured);
@@ -38,7 +39,7 @@ async function startClientBridge(
  * if its launcher exits first while this AGY session is still connected. */
 export function startMcpBridge(settings: LiveCompactSettings) {
   const scope = clientScope();
-  if (!scope) return startHostedBridge(settings);
+  if (!scope) return startupCompanion(settings) ?? startHostedBridge(settings);
 
   const stop = new AbortController();
   const { signal } = stop;

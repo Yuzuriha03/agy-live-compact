@@ -7,13 +7,14 @@ import path from "node:path";
 import { bridgeBundleDigest, clientScope, listenerRecord, processExists, resolveInstalledBundlePath, withProfileLock } from "../bridge/lifecycle.js";
 import { ideSettingsPaths, parseIdeSettings } from "../bridge/ide-settings.js";
 import { safeOrigin } from "../bridge/proxy.js";
+import { startupPort } from "../bridge/startup-state.js";
 import { resolveSpineHome } from "../config/settings.js";
 import type { LiveCompactSettings } from "../types.js";
 
 export interface BridgeHealthStatus {
   alive: boolean;
   port: number;
-  owner?: "mcp" | "client" | "daemon";
+  owner?: "mcp" | "client" | "startup" | "daemon";
   pid?: number;
   version?: string;
   mode?: string;
@@ -81,7 +82,7 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
           }
           resolve({
             alive: true, port, pid: info.pid, version: info.version, instance: info.instance,
-            owner: info.owner === "mcp" || info.owner === "client" ? info.owner : "daemon",
+            owner: info.owner === "mcp" || info.owner === "client" || info.owner === "startup" ? info.owner : "daemon",
             activeRequests: Number.isSafeInteger(info.activeRequests) ? info.activeRequests : undefined,
             workerStartedAt: validTimestamp(info.workerStartedAt) ? info.workerStartedAt : undefined,
             receivedRequests: Number.isSafeInteger(info.receivedRequests) && info.receivedRequests >= 0
@@ -146,7 +147,8 @@ function readBackup(dir: string): LegacyBackup | undefined {
 }
 
 export function managedBridgeUrl(dir: string) {
-  return readBackup(dir)?.bridgeUrl;
+  const port = startupPort(dir);
+  return port ? "http://127.0.0.1:" + port : readBackup(dir)?.bridgeUrl;
 }
 
 function restoreWindowsEndpoint(backup: LegacyBackup): boolean {

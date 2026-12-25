@@ -26,13 +26,11 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。
 
-这个版本由 MCP 服务管理监听进程。正常启动时，客户端可能沿用原有的模型地址。实测中曾出现监听正常而生成请求数为零的情况。要对比经过 Bridge 的请求，请彻底退出客户端，在已安装的插件目录启动新进程。
+**Bridge 默认关闭。** 在 Windows 上全局安装后，打开 AGY 桌面应用侧栏的「Live Compact 设置」，开启「Bridge」。首次开启后，请完全退出 AGY，包括后台实例，再正常启动。
 
-```sh
-node --no-warnings ./dist/agy-live-compact.mjs launch cli
-```
+开启后，插件为当前 Windows 用户登记登录任务，待监听就绪后将用户级 `CLOUD_CODE_URL` 设为本地回环地址。读取该变量的其他进程也会继承此地址。已有的用户级或系统级模型地址优先。
 
-启动桌面应用或开发环境时，把 `cli` 换成 `app` 或 `ide`。客户端参数放在 `--` 之后。临时地址只传给新进程及其子进程。各项实测的适用范围见[启动对照记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)。
+在「插件 → 已安装」中可以停用、启用或移除插件。停用时会记住本次安装的开关选择，并撤销插件设置的 Windows 路由。重新启用会恢复原选择。全新安装时 Bridge 默认关闭。
 
 在目标会话中，于一轮对话前后分别运行 `/live-compact-doctor`，比较同一监听实例和工作进程的计数。`successfulGenerations` 增长说明已收到完整的成功响应。`shortenedGenerations` 增长说明成功请求的正文实际缩短。词元用量和缓存命中率另行计量。
 
@@ -68,6 +66,11 @@ node --no-warnings ./dist/agy-live-compact.mjs launch cli
 
 - [请求诊断](docs/zh-CN/live-compact-doctor.md) · [用量统计](docs/zh-CN/live-compact-stats.md) · [压缩模式](docs/zh-CN/live-compact-mode.md)
 - [MCP 回读与阶段折叠](docs/zh-CN/live-compact-protocol.md)
+
+## 版本说明
+
+- [v1.2.4](docs/releases/v1.2.4.zh-CN.md) · Windows 请求路由与分叉回读
+
 ## 构建与验证
 
 ```sh

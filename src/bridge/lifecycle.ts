@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ensureSecureSpineDir } from "../config/settings.js";
 
@@ -51,20 +52,31 @@ export function processExists(pid: number) {
   }
 }
 
-export async function withProfileLock<T>(dir: string, work: () => Promise<T>): Promise<T> {
+export async function withProfileLock<T>(dir: string, work: () => Promise<T>, waitMs = 0): Promise<T> {
   if (!ensureSecureSpineDir(dir)) throw Error("Bridge configuration directory unavailable");
   const lock = path.join(dir, "bridge-wiring.lock");
   const owner = String(process.pid);
-  try {
-    fs.writeFileSync(lock, owner, { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const previous = Number(fs.readFileSync(lock, "utf8"));
-    if (!Number.isSafeInteger(previous) || previous < 1) throw Error("Invalid Bridge lock");
-    if (processExists(previous)) throw Error("Another Bridge restoration is running");
-    if (fs.readFileSync(lock, "utf8") !== String(previous)) throw Error("Bridge lock changed");
-    fs.unlinkSync(lock);
-    fs.writeFileSync(lock, owner, { flag: "wx", mode: 0o600 });
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      fs.writeFileSync(lock, owner, { flag: "wx", mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    try {
+      const previous = Number(fs.readFileSync(lock, "utf8"));
+      if (Number.isSafeInteger(previous) && previous > 0 && !processExists(previous) &&
+          fs.readFileSync(lock, "utf8") === String(previous)) {
+        fs.unlinkSync(lock);
+        continue;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    if (Date.now() >= deadline) throw Error("Another Bridge restoration is running");
+    await delay(100);
   }
   try {
     return await work();

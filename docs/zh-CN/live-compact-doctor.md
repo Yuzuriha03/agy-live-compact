@@ -13,6 +13,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 常规诊断只读。另开的终端可能连接到其他监听实例。`bridge.alive` 表示监听可用。`proxyRoute` 表示上次路由或空闲状态。按 `owner` 区分 MCP（`mcp`）、已启动的客户端（`client`）、旧版安装（`daemon`）或未知来源。
 
+`startup` 表示当前用户的 Windows 登录任务。工作区安装和其他平台可以由 MCP 进程托管。
+
 在同一轮开始前和回复结束后分别取样。核对 `owner`、`port`、`pid` 和 `instance`。任一字段改变或计数回落时重新取基线，并考虑并发会话。逐项报告计数，缺失值标为未知。
 
 同时核对 `workerStartedAt`。即使复用进程和实例，重启工作进程后计数也会清零。缺少这个字段时，应说明两次取样间可能发生过重启。
@@ -31,8 +33,11 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 ## 实例没有流量时
 
-普通启动测试中，命令行、桌面应用和开发环境都能回答问题，但监听实例记录的已完成上传为零。显式路由对照使用独立端点。不能仅凭计数为零判定安装失败。
+Windows 用户在「Live Compact 设置」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
 
+停用、移除或关闭开关会清理登录任务和匹配的端点。已登记的服务仍可能发送透传流量。重新启用同一份安装会恢复原先开启的开关。先前手动关闭或重新安装时默认关闭。
+
+Windows 桌面应用 2.43.1 和命令行 1.6.4 的实测使用已打开开关的桌面环境。当前会话需单独核对。
 插件缺失时使用 AGY 插件管理界面或 `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`。已停用时使用 `agy plugin enable agy-live-compact`。启用后打开新会话。不能仅凭零流量推断安装故障。
 
 仅在用户明确要求恢复旧版持久路由和启动设置时使用 `cli teardown`。在旧版托管环境之外使用原归档目录，随后完全重启受影响的后台进程和终端。

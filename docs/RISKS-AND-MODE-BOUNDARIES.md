@@ -23,9 +23,23 @@ Set the default mode with `SPINE_MODE` or `cli mode`. Explicit layer settings ov
 | Setting | `ingressOffload` | `localCut` | `stageFold` |
 | Environment | `SPINE_INGRESS_OFFLOAD` | `SPINE_LOCAL_CUT` | `SPINE_STAGE_FOLD` |
 
+## Bridge on Windows
+
+For a global installation, open **Live Compact settings** in the App sidebar. The **Bridge** switch starts off. Turning it on registers a standard-privilege logon task for the current user. After the listener passes its readiness check, the plugin sets the user's `CLOUD_CODE_URL` to the loopback endpoint. Other processes that read this variable can inherit the address. Existing user or machine endpoints take precedence and keep the switch off.
+
+Fully quit AGY after first enabling Bridge. A background instance can reuse its original language service and endpoint even when a new window appears. Windows can start the logon task and other applications concurrently.
+
+| Action in AGY | Effect |
+| --- | --- |
+| Disable and re-enable under **Plugins → Installed** | The installation remembers the switch. An already routed session can resume on the same connection. AGY started while disabled picks up the restored endpoint on its next full launch. |
+| Turn Bridge off | The switch stays off across subsequent disable and enable operations. |
+| Remove and reinstall | The new installation starts with Bridge off. The archives stay on disk. |
+
+Each stop path removes the logon task and clears the endpoint only if it still matches the value written by the plugin. Registered language services can continue in pass-through mode until the last one exits. If the task process was already stopped during removal, its next invocation checks the installation and clears obsolete settings.
+
 ## Listener lifecycle
 
-The MCP process hosts the Bridge worker. A normal launch can leave the client on its original route. The three-client comparison below uses a fresh process with its endpoint set before startup.
+The Windows logon task can keep Bridge available across AGY restarts. Workspace installations and other platforms use an MCP-hosted worker.
 
 When several hosts request the same port, the operating system decides which one binds it. The others wait and retry. Closing the MCP input releases the resources owned by that process. A closed desktop window can leave a background process running.
 

@@ -1,0 +1,340 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { loadSettings } from "../config/settings.js";
+import { probeBridgeHealth } from "../surfaces/bridge-manager.js";
+import type { LiveCompactSettings } from "../types.js";
+import { openClientEndpoint } from "./endpoint.js";
+import { isPluginDisabled, startHostedBridge, watchPluginRemoval } from "./host.js";
+import { clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
+import { readStartupState, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
+import { loginTaskDigest, windowsLogin } from "./windows-login.js";
+
+const launchTimeout = 12_000;
+const restartNote = "已开启。完全退出并重新打开 AGY 后生效。";
+const conflictNote = "当前用户已有其他模型地址或启动配置，无法开启 Bridge。";
+
+function installationHome(bundle: string) {
+  const root = path.dirname(path.dirname(bundle));
+  return path.resolve(root, "../../..");
+}
+
+// A path can be reused by a new installation. Only the same plugin directory
+// may resume a preference saved when AGY disabled it.
+function installationId(bundle: string) {
+  const stat = fs.lstatSync(path.dirname(path.dirname(bundle)), { bigint: true });
+  if (!stat.isDirectory()) throw Error("Plugin installation unavailable");
+  return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
+}
+
+function installed(bundle: string) {
+  const root = path.dirname(path.dirname(bundle));
+  const plugins = path.join(installationHome(bundle), "config", "plugins");
+  if (path.relative(path.dirname(root), plugins) !== "" || path.basename(path.dirname(bundle)) !== "dist") return false;
+  try {
+    const manifest = path.join(root, "plugin.json");
+    return fs.lstatSync(root).isDirectory() && fs.lstatSync(bundle).isFile() &&
+      fs.lstatSync(manifest).isFile() && JSON.parse(fs.readFileSync(manifest, "utf8")).name === "agy-live-compact";
+  } catch {
+    return false;
+  }
+}
+
+export function canConfigureStartup(settings: LiveCompactSettings) {
+  if (process.platform !== "win32" || clientScope()) return false;
+  const home = process.env.GEMINI_HOME || path.join(os.homedir(), ".gemini");
+  const bundle = resolveInstalledBundlePath();
+  return path.relative(home, installationHome(bundle)) === "" && path.isAbsolute(settings.shadowDir) && installed(bundle);
+}
+
+function ownState(dir: string) {
+  const state = readStartupState(dir);
+  if (state && state.phase !== "off" && state.bundle !== resolveInstalledBundlePath()) {
+    throw Error("Another installation owns the Bridge preference");
+  }
+  return state;
+}
+
+async function turnOff(dir: string) {
+  const state = { phase: "off", id: randomUUID() } as const;
+  await writeStartupState(dir, state);
+  return state;
+}
+
+function view(state: StartupState, message?: string) {
+  return { enabled: state.phase === "on", revision: state.id, message };
+}
+
+function url(state: StartupRecord) {
+  return "http://127.0.0.1:" + state.port;
+}
+
+async function freePort() {
+  const candidate = await openClientEndpoint();
+  await candidate.close(Promise.resolve());
+  return candidate.port;
+}
+
+async function listening(state: StartupRecord) {
+  const health = await probeBridgeHealth(state.port, 1500, state.dir);
+  return health.alive && health.owner === "startup" && health.instance === state.id;
+}
+
+async function waitForListener(state: StartupRecord, timeout: number) {
+  const deadline = Date.now() + timeout;
+  do {
+    if (!installed(state.bundle) || isPluginDisabled()) break;
+    if (await listening(state)) return;
+    await delay(120);
+  } while (Date.now() < deadline);
+  throw Error("Bridge unavailable");
+}
+
+// Only the registration that owns the task may undo an uncommitted install.
+// Once publishing starts the journal also covers a task removed by the user.
+async function restore(state: StartupRecord, pause = false) {
+  if (state.phase === "registering") {
+    const status = await windowsLogin("inspect", state);
+    if (status !== "owned" && status !== "published") return turnOff(state.dir);
+  }
+  const suspending = pause && state.installation && installed(state.bundle) &&
+    installationId(state.bundle) === state.installation;
+  await writeStartupState(state.dir, { ...state, phase: suspending ? "pausing" : "restoring" });
+  if (await windowsLogin("remove", state) !== "absent") throw Error("Windows login task has changed");
+  if (suspending) {
+    const paused = { ...state, phase: "paused" } as const;
+    await writeStartupState(state.dir, paused);
+    return paused;
+  }
+  return turnOff(state.dir);
+}
+
+async function enable(dir: string, paused?: StartupRecord) {
+  if (fs.existsSync(path.join(dir, "bridge-setup-backup.json"))) {
+    return view(await turnOff(dir), "检测到旧版 Bridge 配置，请先恢复旧版设置。");
+  }
+  const bundle = resolveInstalledBundlePath();
+  const installation = installationId(bundle);
+  if (paused && (paused.installation !== installation || paused.bundle !== bundle)) {
+    return view(await turnOff(dir));
+  }
+  const reuse = !!paused && await listening(paused);
+  const state: StartupRecord = {
+    id: paused?.id ?? randomUUID(), dir, node: process.execPath, bundle, installation,
+    port: paused?.port ?? await freePort(), phase: "registering",
+  };
+  state.taskDigest = loginTaskDigest(state);
+  await writeStartupState(dir, state);
+  try {
+    if (await windowsLogin(reuse ? "resume" : "install", state) !== "owned") {
+      return view(await turnOff(dir), conflictNote);
+    }
+    await waitForListener(state, launchTimeout);
+    state.phase = "publishing";
+    await writeStartupState(dir, state);
+    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), conflictNote);
+    await waitForListener(state, 3500);
+    state.phase = "on";
+    await writeStartupState(dir, state);
+    return view(state, process.env.CLOUD_CODE_URL === url(state) ? undefined : restartNote);
+  } catch (error) {
+    const off = await restore(state);
+    return view(off, (error as NodeJS.ErrnoException).code === "EACCES"
+      ? "Windows 未允许为当前用户添加登录任务。"
+      : "Bridge 启动失败，已撤销本次更改。");
+  }
+}
+
+export async function bridgePreference(
+  settings: LiveCompactSettings, change?: { enabled: boolean; revision: string },
+) {
+  const dir = settings.shadowDir;
+  if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Plugin settings unavailable");
+  const initial = { enabled: false, revision: "new", message: undefined };
+  if (!change) {
+    const state = ownState(dir);
+    if (!state) return initial;
+    if (state.phase === "off") return view(state);
+  }
+  return withProfileLock(dir, async () => {
+    if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Plugin settings unavailable");
+    const state = ownState(dir);
+    if (!state) return change?.enabled && change.revision === initial.revision ? enable(dir) : initial;
+    if (state.phase === "paused") {
+      if (change?.revision === state.id) return change.enabled ? enable(dir, state) : view(await turnOff(dir));
+      return view(state);
+    }
+    if (state.phase !== "off" && state.phase !== "on") return view(await restore(state));
+    if (change && change.revision !== state.id) return view(state, "设置已在另一窗口更新。");
+    if (state.phase === "off") return change?.enabled ? enable(dir) : view(state);
+    if (change?.enabled === false) {
+      const off = await restore(state);
+      return view(off, process.env.CLOUD_CODE_URL === url(state)
+        ? "已关闭。现有会话可继续使用，退出 AGY 后释放连接。" : "已关闭。");
+    }
+    if (await windowsLogin("inspect", state) !== "published") {
+      return view(await restore(state), "Windows 中的配置已更改，Bridge 已关闭。");
+    }
+    if (!await listening(state)) {
+      await windowsLogin("run", state);
+      return view(state, "正在恢复 Bridge。");
+    }
+    return view(state, process.env.CLOUD_CODE_URL !== url(state) ? restartNote : undefined);
+  }, 20_000);
+}
+
+// The MCP process is a child of the AGY language service. That service keeps
+// its original environment even after disabling the plugin closes MCP stdio.
+function trackClient(state: StartupRecord) {
+  const pid = process.ppid;
+  if (!Number.isSafeInteger(pid) || pid < 2 || process.env.CLOUD_CODE_URL !== url(state)) return;
+  const marker = path.join(state.dir, "bridge-user-" + state.id + "-" + pid);
+  try {
+    fs.writeFileSync(marker, "", { flag: "wx", mode: 0o600 });
+  } catch {
+    // Several MCP sessions can belong to one language service.
+  }
+}
+
+function liveClients(state: StartupRecord) {
+  const prefix = "bridge-user-" + state.id + "-";
+  let live = false;
+  for (const name of fs.readdirSync(state.dir)) {
+    if (!name.startsWith(prefix)) continue;
+    const pid = name.slice(prefix.length);
+    if (!/^[1-9]\d*$/.test(pid)) continue;
+    if (processExists(Number(pid))) live = true;
+    else fs.rmSync(path.join(state.dir, name), { force: true });
+  }
+  return live;
+}
+
+/** A configured global installation uses one owner across App restarts. */
+export function startupCompanion(settings: LiveCompactSettings) {
+  if (!canConfigureStartup(settings)) return;
+  const dir = settings.shadowDir;
+  if (fs.existsSync(path.join(dir, "bridge-setup-backup.json"))) return;
+  const stop = new AbortController();
+  watchPluginRemoval(stop);
+  async function connect() {
+    const state = ownState(dir);
+    if (!state || state.phase === "off") return;
+    trackClient(state);
+    await withProfileLock(dir, async () => {
+      let current = ownState(dir);
+      if (current?.id !== state.id || current.phase === "off" || stop.signal.aborted ||
+          isPluginDisabled() || !installed(state.bundle)) return;
+      if (current.phase === "pausing") current = await restore(current, true);
+      if (current.phase === "paused") {
+        await enable(dir, current);
+      } else if (current.phase === "on" && await windowsLogin("inspect", current) === "published") {
+        if (!await listening(current)) await windowsLogin("run", current);
+      } else if (current.phase !== "off") {
+        await restore(current);
+      }
+    }, 20_000);
+  }
+  const connected = connect().catch(() => {});
+  return { signal: stop.signal, close() { stop.abort(); return connected; } };
+}
+
+async function finishRegistration(state: StartupRecord, pause = false) {
+  // The settings view can be closed mid-write. Retry while its lock is held.
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      const existing = readStartupState(state.dir);
+      if (!existing || existing.phase === "off" || existing.id !== state.id) return;
+      await withProfileLock(state.dir, async () => {
+        const current = readStartupState(state.dir);
+        if (!current || current.phase === "off" || current.id !== state.id || current.bundle !== state.bundle) return;
+        if (pause && !isPluginDisabled()) return;
+        if (current.phase === "paused") {
+          if (!pause && !installed(current.bundle)) await turnOff(current.dir);
+        } else {
+          await restore(current, pause);
+        }
+      });
+      return;
+    } catch (error) {
+      if (Date.now() >= deadline) throw error;
+      await delay(1000);
+    }
+  }
+}
+
+export async function runLoginBridge(id: string | undefined, dir: string | undefined) {
+  if (process.platform !== "win32" || !dir || !path.isAbsolute(dir) || !id) return;
+  const state = ownState(dir);
+  if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
+  if (!installed(state.bundle) || isPluginDisabled() || state.phase === "restoring" ||
+      state.phase === "paused" || state.phase === "pausing") {
+    await finishRegistration(state, installed(state.bundle) && isPluginDisabled());
+    return;
+  }
+  // The task starts in its own login environment, without AGY's working directory.
+  process.chdir(dir);
+  process.env.SPINE_SHADOW_DIR = dir;
+  process.env.GEMINI_HOME = installationHome(state.bundle);
+  const stop = new AbortController();
+  let disabled = false;
+  watchPluginRemoval(stop, () => { disabled = true; });
+  const { signal } = stop;
+  let retire = false;
+  let address;
+  let worker;
+  try {
+    try {
+      address = await openClientEndpoint(state.port);
+    } catch (error) {
+      if (!await listening(state)) throw error;
+      return;
+    }
+    const settings = loadSettings(process.env, true);
+    worker = startHostedBridge(settings, {
+      owner: "startup", watchInstallation: false, instance: state.id,
+      port: state.port, socketPath: address.socketPath,
+      onListening: address.onListening, onUnavailable: address.onUnavailable,
+    });
+    await Promise.race([worker.ready, delay(launchTimeout, undefined, { signal, ref: false })
+      .then(() => { throw Error("Bridge startup timed out"); })]);
+    retire = true;
+    if (state.phase === "on" && await windowsLogin("inspect", state) !== "published") return;
+    let nextSweep = Date.now() + 60_000;
+    let transitionalSince: number | undefined;
+    while (!signal.aborted && !worker.signal.aborted) {
+      const current = ownState(dir);
+      if (!current || current.phase === "off" || current.phase === "restoring" || current.id !== id) break;
+      if (current.phase === "on" && disabled) {
+        disabled = false;
+        await finishRegistration(state, true);
+        continue;
+      }
+      if (current.phase === "paused" && !liveClients(state)) {
+        retire = false;
+        return;
+      }
+      if (current.phase === "on" || current.phase === "paused") {
+        transitionalSince = undefined;
+      } else {
+        transitionalSince ??= Date.now();
+        if (Date.now() - transitionalSince > launchTimeout + 15_000) break;
+      }
+      if (Date.now() >= nextSweep) {
+        liveClients(state);
+        nextSweep = Date.now() + 60_000;
+      }
+      await delay(400);
+    }
+  } finally {
+    stop.abort();
+    try {
+      if (retire) await finishRegistration(state);
+      if (worker) while (liveClients(state)) await delay(800);
+    } finally {
+      if (address) await address.close(worker?.close() ?? Promise.resolve());
+    }
+  }
+}

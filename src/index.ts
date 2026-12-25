@@ -19,6 +19,7 @@ import { executeUpstreamContextTool, runMcpServer } from "./surfaces/mcp-server.
 import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-bridge.js";
 import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
 import { runBridgeWorker } from "./bridge/host.js";
+import { runLoginBridge } from "./bridge/startup.js";
 
 export {
   ENGINE_VERSION,
@@ -65,6 +66,11 @@ export async function main(): Promise<void> {
         `  agy-live-compact mcp`,
       ].join("\n")
     );
+    return;
+  }
+
+  if (cmd === "bridge-login") {
+    await runLoginBridge(args[1], args[2]);
     return;
   }
 
