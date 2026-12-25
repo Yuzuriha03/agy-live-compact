@@ -75,6 +75,8 @@ On the default summary path, the adapter backs up the history first. When the es
 
 The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
 
+Before compaction, the plugin can prompt the model to save progress once per cycle. The next invocation restores the latest checkpoint and up to 12 references in the same conversation.
+
 ## Archives and reference
 
 Archives and `settings.json` live under `~/.gemini/compaction-spine` by default. Set `SPINE_SHADOW_DIR` to choose another location. Use `find` to locate a passage, then `read` with the returned reference and line number to verify it.

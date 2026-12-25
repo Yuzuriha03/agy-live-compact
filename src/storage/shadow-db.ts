@@ -7,6 +7,8 @@ import { sha256Hex } from "../cutter/encoding.js";
 import { estimateTokens } from "../cutter/token-estimator.js";
 import type {
   ArchiveKind,
+  ArchivePointer,
+  CheckpointState,
   CompactMode,
   LiveCompactSettings,
   PendingStageFoldRecord,
@@ -246,6 +248,8 @@ export interface ISpineStore {
   hasSession(id: string): boolean;
   recentSessions(): Array<{ sessionId: string; updatedAt: number }>;
   sessionIngress(id: string): { offloads: number; savedTokens: number };
+  recentArchivePointers(id: string): ArchivePointer[];
+  updateCheckpoint<T>(id: string, update: (state: CheckpointState) => T): T;
   getForkLineage(childId: string): ForkLineage | undefined;
   saveForkLineage(childId: string, lineage: ForkLineage): boolean;
   getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined;
@@ -304,6 +308,14 @@ function isValidForkRefId(refId: unknown): refId is string {
   ) return false;
   const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
   return Boolean(match?.[1] && match[2] !== undefined && validArchiveId(match[1], match[2]));
+}
+
+function archivePointers(rows: ArchivePointer[]): ArchivePointer[] {
+  return rows.filter(row => isValidForkRefId(row.target)).slice(0, 12).map(row => ({
+    target: row.target,
+    tool: row.tool.slice(0, 64),
+    bytes: row.bytes,
+  }));
 }
 
 type ForkCanonicalResolver = (rawId: unknown) => string | undefined;
@@ -781,6 +793,11 @@ class SqliteSpineStore implements ISpineStore {
         grants_json TEXT NOT NULL
       ) STRICT;
 
+      CREATE TABLE IF NOT EXISTS session_checkpoints (
+        conversation_id TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL
+      ) STRICT;
+
       CREATE TABLE IF NOT EXISTS session_state (
         conversation_id TEXT PRIMARY KEY,
         mode TEXT NOT NULL DEFAULT 'fusion',
@@ -929,6 +946,7 @@ class SqliteSpineStore implements ISpineStore {
         this.db.prepare("UPDATE shadow_blobs SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
         this.db.prepare("UPDATE spine_cuts SET conversation_key = ? WHERE conversation_key = ?").run(c, a);
         this.db.prepare("UPDATE pending_stage_folds SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
+        this.db.prepare("UPDATE OR IGNORE session_checkpoints SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
       });
     } catch {
       // Fail closed on concurrent UNIQUE races without losing either side's archives.
@@ -1925,6 +1943,31 @@ class SqliteSpineStore implements ISpineStore {
     return rows.map(row => ({ sessionId: String(row.conversation_id), updatedAt: Number(row.updated_at) }));
   }
 
+  public updateCheckpoint<T>(id: string, update: (state: CheckpointState) => T): T {
+    return this.inTransaction(() => {
+      const key = this.resolveCanonicalSessionId(id);
+      const row = this.db.prepare("SELECT state_json FROM session_checkpoints WHERE conversation_id = ?").get(key);
+      const previous = String(row?.state_json ?? "{}");
+      const state: CheckpointState = JSON.parse(previous);
+      const result = update(state);
+      const next = JSON.stringify(state);
+      if (next !== previous) {
+        this.db.prepare(`INSERT INTO session_checkpoints (conversation_id, state_json) VALUES (?, ?)
+          ON CONFLICT(conversation_id) DO UPDATE SET state_json = excluded.state_json`).run(key, next);
+      }
+      return result;
+    });
+  }
+
+  public recentArchivePointers(id: string) {
+    const rows = this.db.prepare(`SELECT ref_id, tool_name, byte_len FROM shadow_blobs
+      WHERE conversation_id = ? AND (ref_id GLOB 'ingress:*' OR ref_id GLOB 'cut:*' OR ref_id GLOB 'fold:*')
+      ORDER BY created_at DESC, rowid DESC LIMIT 12`).all(this.resolveCanonicalSessionId(id));
+    return archivePointers(rows.map(row => ({
+      target: String(row.ref_id), tool: String(row.tool_name), bytes: Number(row.byte_len),
+    })));
+  }
+
   public sessionIngress(id: string) {
     const rows = this.db.prepare(`
       SELECT meta_json FROM shadow_blobs
@@ -2150,11 +2193,12 @@ class FileSpineStore implements ISpineStore {
     pendingFolds: Record<string, PendingStageFoldRecord>;
     aliases: Record<string, string>;
     sessions: Record<string, SessionRuntimeState>;
+    checkpoints: Record<string, CheckpointState>;
     gatewayLeases: Record<string, GatewayLease>;
     forkLineages: Record<string, ForkLineage>;
   } {
     if (!fs.existsSync(this.dbPath)) {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, checkpoints: {}, gatewayLeases: {}, forkLineages: {} };
     }
     try {
       const parsed = JSON.parse(fs.readFileSync(this.dbPath, "utf8"));
@@ -2169,11 +2213,12 @@ class FileSpineStore implements ISpineStore {
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
         sessions: parsed.sessions ?? {},
+        checkpoints: parsed.checkpoints ?? {},
         gatewayLeases: parsed.gatewayLeases ?? {},
         forkLineages,
       };
     } catch {
-      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, gatewayLeases: {}, forkLineages: {} };
+      return { blobs: {}, cuts: [], pendingFolds: {}, aliases: {}, sessions: {}, checkpoints: {}, gatewayLeases: {}, forkLineages: {} };
     }
   }
 
@@ -2195,6 +2240,10 @@ class FileSpineStore implements ISpineStore {
         if (existing && existing.sha256 !== b.sha256) return;
       }
       state.aliases[a] = c;
+      if (state.checkpoints["session:" + a]) {
+        state.checkpoints["session:" + c] ??= state.checkpoints["session:" + a]!;
+        delete state.checkpoints["session:" + a];
+      }
       for (const cut of state.cuts) {
         if (cut.conversationKey === a) cut.conversationKey = c;
       }
@@ -2801,6 +2850,29 @@ class FileSpineStore implements ISpineStore {
       .sort((a, b) => b.updatedAt - a.updatedAt || a.conversationId.localeCompare(b.conversationId))
       .slice(0, 100)
       .map(s => ({ sessionId: s.conversationId, updatedAt: s.updatedAt }));
+  }
+
+  public updateCheckpoint<T>(id: string, update: (state: CheckpointState) => T): T {
+    return this.withFileLock(() => {
+      const key = "session:" + this.resolveCanonicalSessionId(id);
+      const data = this.readState();
+      const state = data.checkpoints[key] ?? {};
+      const previous = JSON.stringify(state);
+      const result = update(state);
+      if (JSON.stringify(state) !== previous) {
+        data.checkpoints[key] = state;
+        this.writeState(data);
+      }
+      return result;
+    });
+  }
+
+  public recentArchivePointers(id: string) {
+    const canonical = this.resolveCanonicalSessionId(id);
+    const blobs = Object.values(this.readState().blobs)
+      .filter(blob => blob.conversationId === canonical && isValidForkRefId(blob.refId))
+      .reverse().sort((a, b) => b.createdAt - a.createdAt).slice(0, 12);
+    return archivePointers(blobs.map(blob => ({ target: blob.refId, tool: blob.toolName, bytes: blob.byteLen })));
   }
 
   public sessionIngress(id: string) {

@@ -102,6 +102,35 @@ export interface PostToolUseOutput {
   injectSteps?: Array<{ systemMessage: { systemMessage: string } }>;
 }
 
+export interface ProgressAnchor {
+  target: string;
+  summary: string;
+  decisions?: string[];
+  constraints?: string[];
+  files?: string[];
+  next?: string[];
+  archives?: string[];
+}
+
+// Updated independently from the request planner. A late Bridge response
+// must never overwrite a newly saved anchor or rearm a delivered notice.
+export interface CheckpointState {
+  anchor?: ProgressAnchor;
+  checkpointStep?: number;
+  modelStep?: number;
+  promptTokens?: number;
+  deltas?: number[];
+  warned?: boolean;
+  bridgeCheckpoint?: string;
+  awaitingTranscript?: boolean;
+}
+
+export interface ArchivePointer {
+  target: string;
+  tool: string;
+  bytes: number;
+}
+
 export interface ShadowBlobRecord {
   refId: string;
   rootConversationId: string;

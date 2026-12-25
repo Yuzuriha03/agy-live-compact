@@ -75,6 +75,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 [雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) 是 DSH Live Compact 的实验性模型摘要模式，**默认关闭**。当 Bridge 进程继承 `SPINE_THUNDER=1` 时，会针对识别出的摘要请求选择附上全文（`attach`）或少发（`send-less`）。两种方式都会保留 AGY 的摘要指令，只发送一次摘要请求。
 
+每个压缩周期内，插件最多提醒模型一次保存进度。原生压缩完成后，下一次调用会在原会话中恢复最近的进度和最多 12 条归档引用。
+
 ## 归档与使用参考
 
 归档和 `settings.json` 默认保存在 `~/.gemini/compaction-spine`。可通过 `SPINE_SHADOW_DIR` 指定其他位置。用 `find` 检索内容，再用 `read` 按返回的引用和行号核对原文。

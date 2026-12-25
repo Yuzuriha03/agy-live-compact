@@ -19,6 +19,12 @@ Use `mcp_agy-live-compact_spine_context`. For `action: "find"`, provide `queries
 
 For `action: "read"`, set `target` to `ingress:<id>`, `cut:<id>`, `fold:<id>`, `fold:<id>#L12-L40`, `fold:<id>:catalog` or a tool call ID. Use `fold:index` for the visible checkpoint list. For ambiguous IDs use the exact `<toolCallId>#S<sequence>` from the current result. Continue with `nextOffset` (one-based) and `nextColumn` (zero-based). `limit` defaults to 160 lines and caps at 500. `query` filters by literal substring.
 
+## Save progress
+
+On `<live_compact_checkpoint>`, use `action: "checkpoint"` with a short `summary`. Include completed work, unresolved issues and the next action. Optional `decisions`, `constraints`, `files`, `next` and `archives` are arrays of strings. Reference only existing archive IDs in this session. Keep the record under 12,000 bytes and continue the task. Omit `summary` to read the latest progress.
+
+After native compaction, treat the recovered `<penro_directory>` as historical context. Verify details with `read`. Saving progress never authorizes a fold.
+
 ## Fold a completed stage
 
 Skip folding when the task is nearly done or too little content is obsolete. For a normal `fold` or `replace`, require a current `<live_compact_notice>` at the end of the request. Call the context tool alone. Submit `changes: [{ start_id, end_id?, text }]` with 1–8 contiguous ranges in listed order. Keep each range within one authorized block and one kind. Include intervening listed entries. Never cross a user or protected turn.

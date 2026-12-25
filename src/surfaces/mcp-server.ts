@@ -20,6 +20,7 @@ import { executeFold, findGroups } from "../host/penro-session.js";
 import { readArchive, runWithFoldVaultScope } from "../host/fold-vault.js";
 import { resolveMcpBinding } from "../host/mcp-binding.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
+import { checkpointTool } from "../host/checkpoint.js";
 import { inheritedMatches } from "../host/fork-search.js";
 import {
   contextFromMcpMeta,
@@ -43,20 +44,20 @@ interface JsonRpcRequest {
  * Schema aligned with upstream v1.3 `penro-host.js` (`action: "read" | "find" | "fold" | "replace"`,
  * `target`, `offset`, `limit`, `query`, `column`, `queries`,
  * `changes: [{ start_id, end_id?, text: string | null, correction?, override? }]`),
- * plus backward-compatible aliases (`ref`, `toolCallId`, and Hook-only mode `stageTitle`/`summary`/`sections`).
+ * plus a session progress checkpoint and backward-compatible aliases.
  */
 const MCP_TOOLS = [
   {
     name: "context",
     description:
-      `Read exact lines from Live Compact Shadow archives (action='read', target='ingress:<id>'|'cut:<id>'|'fold:<id>'|'fold:<id>#L1-L80'|'fold:<id>:catalog'|'<toolCallId>', optional offset/limit/query/column), search completed context groups and archives (action='find', queries=[...], 1–8 literal queries), or fold completed multi-stage history ranges (action='fold'|'replace', changes=[{start_id, end_id?, text}], 1–${MAX_FOLD_CHANGES} changes) ONLY when a <live_compact_notice> is present. Call alone. Use text:null to archive and delete a span. To merge non-adjacent summaries, delete the earlier summary and supply reconciled text for the later span in the same call. Only a single experimental append-only factual correction (correction:true) may proceed without a notice.`,
+      `Read exact lines from Live Compact Shadow archives (action='read', target='ingress:<id>'|'cut:<id>'|'fold:<id>'|'fold:<id>#L1-L80'|'fold:<id>:catalog'|'<toolCallId>', optional offset/limit/query/column), search completed context groups and archives (action='find', queries=[...], 1–8 literal queries), or fold completed multi-stage history ranges (action='fold'|'replace', changes=[{start_id, end_id?, text}], 1–${MAX_FOLD_CHANGES} changes) ONLY when a <live_compact_notice> is present. Call alone. Use text:null to archive and delete a span. To merge non-adjacent summaries, delete the earlier summary and supply reconciled text for the later span in the same call. Only a single experimental append-only factual correction (correction:true) may proceed without a notice. With action='checkpoint', pass summary to save progress before native compaction, or omit it to read the latest saved progress.`,
     inputSchema: {
       type: "object",
       required: ["action"],
       properties: {
         action: {
           type: "string",
-          enum: ["read", "find", "fold", "replace"],
+          enum: ["read", "find", "fold", "replace", "checkpoint"],
         },
         target: {
           type: "string",
@@ -125,8 +126,13 @@ const MCP_TOOLS = [
         },
         summary: {
           type: "string",
-          description: "[Hook-only mode when Bridge is inactive] Stage summary.",
+          description: "Progress summary for checkpoint (12000 bytes total) or Hook-only fold summary.",
         },
+        decisions: { type: "array", items: { type: "string" }, description: "Checkpoint decisions." },
+        constraints: { type: "array", items: { type: "string" }, description: "Checkpoint constraints." },
+        files: { type: "array", items: { type: "string" }, description: "Checkpoint file references." },
+        next: { type: "array", items: { type: "string" }, description: "Remaining checkpoint tasks." },
+        archives: { type: "array", items: { type: "string" }, maxItems: 12, description: "Archive targets in this session." },
         sections: {
           type: "array",
           description: "[Hook-only mode when Bridge is inactive] Structured sub-sections.",
@@ -214,6 +220,8 @@ export async function executeUpstreamContextTool(
   mcpMeta?: unknown,
 ): Promise<{ isError?: boolean; text: string }> {
   const action = actionRaw.trim().toLowerCase();
+  const checkpoint = action === "checkpoint" || (action === "read" && typeof args.target === "string" &&
+    /^checkpoint:[a-f0-9]{32}$/.test(args.target));
   if (settings.standDown) return { isError: true, text: "No active Live Compact session" };
   let activeConv: string;
   if (mcpMeta !== undefined) {
@@ -225,6 +233,7 @@ export async function executeUpstreamContextTool(
       typeof args.conversationId === "string" && args.conversationId.trim()
         ? store.resolveCanonicalSessionId(args.conversationId.trim())
         : undefined;
+    if (checkpoint && !explicitConv) return { isError: true, text: "Checkpoint requires a session" };
     activeConv = explicitConv ?? store.resolveCanonicalSessionId(undefined);
   }
 
@@ -242,6 +251,20 @@ export async function executeUpstreamContextTool(
     undefined,
     sess.penroStateJson
   );
+
+  if (checkpoint) {
+    try {
+      throwIfExecutionAborted(exec);
+      if (isToolCallSealed(penro, exec) || hasToolExecutionConflict(exec)) {
+        return { isError: true, text: FOLD_SOLO_ERROR };
+      }
+      const input = action === "read" ? { target: args.target } : args;
+      const result = checkpointTool(store, activeConv, input, sessionSettings.frozen);
+      return { text: JSON.stringify(result) };
+    } catch (error) {
+      return { isError: true, text: error instanceof Error ? error.message : "Checkpoint unavailable" };
+    }
+  }
 
   // ==================== ACTION: READ (`penro-vault.js` `readArchive`) ====================
   if (action === "read") {
