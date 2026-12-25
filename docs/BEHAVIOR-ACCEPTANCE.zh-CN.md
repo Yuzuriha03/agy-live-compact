@@ -14,7 +14,15 @@
 
 ## AGY 原生安装、启动与退出
 
-AGY 命令行 1.6.4 在独立配置中通过 `agy plugin install https://github.com/Yuzuriha03/agy-live-compact` 安装了默认启用的插件。`disable`、`enable` 和 `uninstall` 均成功。桌面应用的「插件 → 已安装 → Live Compact」菜单提供停用和移除操作。此次只查看了已安装插件的菜单，图形界面的一键安装尚未通过验收。
+AGY 命令行 1.6.4 在独立配置中通过 `agy plugin install https://github.com/Yuzuriha03/agy-live-compact` 安装了默认启用的插件。`disable`、`enable` 和 `uninstall` 均成功。桌面应用 2.43.1 的插件市场按 `agy-live-compact`、`Live Compact` 和仓库地址搜索均无匹配项，图形界面一键安装尚未通过验收。
+
+**桌面应用内停用、启用和移除均通过。** 先启动隔离的桌面应用，再通过 `agy plugin install` 安装本地构建 `d4ac9305`。已安装列表自动从 14 项变为 15 项，插件默认启用。下表从发出菜单点击操作开始计时，约每 0.1 秒检查一次进程、监听和文件。三次操作期间，桌面应用和语言服务各自的进程号保持一致。
+
+| 插件 → 已安装 → Live Compact | 本机单次观测 |
+| --- | --- |
+| 停用 | 约 0.68 秒后 MCP 退出，端口释放，监听记录消失，插件仍在列表中。 |
+| 启用 | 约 1.50 秒后新 MCP 在原端口监听，健康检查确认归属为 `mcp`。 |
+| 移除 | 约 0.43 秒后 MCP 退出、端口释放、监听记录消失。约 0.64 秒后安装清单消失，列表恢复为 14 项，`agy plugin list` 中也已移除。 |
 
 三端原入口实测使用相同的单文件构建，SHA-256 为 `8ee0566389a276f977e7acd75ffbb93d6a978b6bc2f8c6891bdea71294dafbad`。命令行从隔离配置中通过 `agy plugin install` 安装本地目录。桌面应用和开发环境使用独立测试项目中的工作区插件，插件名和归档目录与全局安装隔离，钩子记录器仅统计事件。三个客户端都直接启动，使用宿主原有模型端点。第一轮读取三份合成文件并返回三个末行标记，第二轮按倒序复述标记。
 
@@ -27,6 +35,15 @@ AGY 命令行 1.6.4 在独立配置中通过 `agy plugin install https://github.
 在命令行 1.6.4 中，`--settings` 拒绝 `cloudCodeUrl`、`cloudCodeEndpoint`、`cloud_code_endpoint`、`CLOUD_CODE_URL` 和 `env`。插件清单的严格校验也报告了被忽略的端点与环境字段。把模型地址写入 `mcp_config.json` 的 `env` 只影响 MCP 子进程。内置钩子协议提供追加步骤与终止执行的能力，缺少模型端点选择和待发历史替换字段。
 
 ## 桌面应用模型地址与启动顺序
+
+在同一隔离配置中安装实验构建 `abebaf5845c5591565666616a58499ab2106a9b64148d2f11a7359da7389ab71`，分别冷启动桌面应用两次。两组均读出三份合成文件的末行，并在第二轮正确倒序复述。每组都在两轮对话前后核对本组工作线程的生成计数和小切账本。
+
+| 桌面应用 2.43.1 启动条件 | 生成入站 / 发送 / 成功 / 缩短 | 小切账本 |
+| --- | --- | --- |
+| 测试程序先等监听就绪，再通过 `CLOUD_CODE_URL` 将监听地址仅传给本次桌面应用进程及其子进程 | 4 / 4 / 4 / 1 | 1 次 `turn-end`，估算节省 6,788 个词元 |
+| 直接启动桌面应用，使用 AGY 自己创建的 MCP | 0 / 0 / 0 / 0 | 0 次。4 条 `streamGenerateContent` 全部发往 `daily-cloudcode-pa.googleapis.com` |
+
+第一组在桌面应用退出后释放了端口。启动前绑定由测试程序调用，现装桌面应用的原生插件加载流程没有调用它。再用主分支构建 `d4ac9305` 热启用插件，打开第一组已压缩的会话，桌面应用正确回复 `HOST2 HOT_ENABLE`。这次生成仍直达 Google，Bridge 的五项业务计数均为 0。
 
 使用 AGY 原生命令安装构建 `d4ac93050c5c22e7c84b3e5c3ccd6b6b0feaefb61a3424348b239247b6da66ba`，仅开启桌面应用，安装包包含 1 个 MCP 和 0 个辅助进程。2026-12-25 语言服务在本机时间 13:39:56 启动，MCP 在 13:40:01 启动。Bridge 就绪 43 秒后才发送合成消息。第一轮读完三份样本，第二轮倒序复述，均答对。语言服务日志中的 4 条 `streamGenerateContent` 目标均是 `daily-cloudcode-pa.googleapis.com`，其中 3 条在第一轮，1 条在第二轮。对话前后 `workerStartedAt` 和进程号一致，`receivedRequests`、`receivedGenerations`、`generationRequests`、`successfulGenerations`、`shortenedGenerations` 全部保持为 0，账本新增小切 0 条。保持桌面应用开启执行卸载，从命令开始到确认 MCP 退出、端口释放、监听记录与安装清单移除共约 2.24 秒。卸载后在原会话追加一道回忆题，桌面应用日志记录了 5 次直接访问 Google 的 TLS 握手超时。AGY 自动重试后回复 `HOST2 UNINSTALLED_OK`。
 

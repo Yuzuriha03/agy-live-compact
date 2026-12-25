@@ -14,7 +14,15 @@ The core uses commit `4800a97b1953385061340ee2454c27614f13f5e6`. The Windows env
 
 ## Native AGY installation, launch and exit
 
-AGY CLI 1.6.4 installed and enabled the plugin in an isolated profile with `agy plugin install https://github.com/Yuzuriha03/agy-live-compact`. `disable`, `enable` and `uninstall` succeeded. The App's Plugins → Installed → Live Compact menu offered Disable and Remove. Only the installed menu was checked. Marketplace installation remains unverified.
+AGY CLI 1.6.4 installed the plugin with `agy plugin install https://github.com/Yuzuriha03/agy-live-compact` in an isolated profile. It started enabled. `disable`, `enable` and `uninstall` all succeeded. Searching the App 2.43.1 marketplace for `agy-live-compact`, `Live Compact` and the repository URL found no listing. Marketplace installation remains unverified.
+
+**Disable, enable and remove passed in the App.** An isolated App was already open when `agy plugin install` installed local build `d4ac9305`. The installed list rose from 14 to 15 entries with the plugin enabled. The test sampled processes, listeners and files about every 0.1 seconds after each click. App and language service PIDs stayed constant.
+
+| Plugins → Installed → Live Compact | One local observation |
+| --- | --- |
+| Disable | MCP exited, the port closed and the listener record disappeared after about 0.68 seconds. The plugin stayed listed. |
+| Enable | A new MCP process bound the same port in about 1.50 seconds. Health reported owner `mcp`. |
+| Remove | MCP exited and the port and listener record cleared after about 0.43 seconds. The manifest disappeared after about 0.64 seconds. The list returned to 14 entries and `agy plugin list` omitted the plugin. |
 
 All three ordinary launches used bundle SHA-256 `8ee0566389a276f977e7acd75ffbb93d6a978b6bc2f8c6891bdea71294dafbad`. The CLI installed a local directory with `agy plugin install` in an isolated profile. App and IDE used workspace plugins with separate names and archive directories. Hooks counted events only. Each host kept its native endpoint, read three synthetic files and repeated their final markers in reverse on the next turn.
 
@@ -27,6 +35,15 @@ All three ordinary launches used bundle SHA-256 `8ee0566389a276f977e7acd75ffbb93
 CLI 1.6.4 rejected `cloudCodeUrl`, `cloudCodeEndpoint`, `cloud_code_endpoint`, `CLOUD_CODE_URL` and `env` under `--settings`. Strict manifest validation reported ignored endpoint and environment fields. The `env` field in `mcp_config.json` applied only to the MCP child. Built-in hooks could append steps or stop execution but lacked fields for model routing or replacement of outgoing history.
 
 ## App endpoint and startup order
+
+Two cold launches used experimental build `abebaf5845c5591565666616a58499ab2106a9b64148d2f11a7359da7389ab71` in the same isolated profile. Each read three final lines and recalled them in reverse. The test compared worker counters and the cut ledger before and after each two-turn run.
+
+| App 2.43.1 startup | Arrivals / uploads / successes / shortened | Cut ledger |
+| --- | --- | --- |
+| The harness waited for the listener, then set `CLOUD_CODE_URL` only for the App and its children. | 4 / 4 / 4 / 1 | 1 `turn-end` cut, an estimated 6,788 tokens saved |
+| Ordinary launch with the App's own MCP process | 0 / 0 / 0 / 0 | 0 cuts. All 4 `streamGenerateContent` requests reached `daily-cloudcode-pa.googleapis.com`. |
+
+The first group released the port on exit. The harness bound the endpoint before startup. The installed App's plugin loader did not invoke that binding. Enabling main build `d4ac9305` in the running App and reopening the first session returned `HOST2 HOT_ENABLE` directly from Google. All five Bridge counters stayed at 0.
 
 The App alone ran build `d4ac93050c5c22e7c84b3e5c3ccd6b6b0feaefb61a3424348b239247b6da66ba`, installed through AGY with 1 MCP server and 0 sidecars. On 2026-12-25 the language service started at 13:39:56 local time and MCP at 13:40:01. The first prompt arrived 43 seconds after readiness. File reading and reverse recall both succeeded. All 4 `streamGenerateContent` calls went to `daily-cloudcode-pa.googleapis.com`, 3 on turn one and 1 on turn two. The PID and `workerStartedAt` stayed constant. `receivedRequests`, `receivedGenerations`, `generationRequests`, `successfulGenerations`, `shortenedGenerations` and new cuts stayed at 0. With the App open, uninstalling cleared MCP, the port, the record and the manifest in about 2.24 seconds. A follow-up saw 5 direct TLS handshake timeouts to Google before AGY retried and returned `HOST2 UNINSTALLED_OK`.
 
