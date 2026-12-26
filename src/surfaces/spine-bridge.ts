@@ -14,8 +14,12 @@ import { DEFAULT_CODE_ASSIST, ensureSecureSpineDir, loadSettings } from "../conf
 import { applyGeminiLocalCuts, type LocalCutOutcome } from "../cutter/gemini-planner.js";
 import { officialSummaryOverflow } from "dsh:planner";
 import { observeUsage } from "../upstream/penro-economics.js";
-import { observePrompt } from "../upstream/penro-controls.js";
+import { withShadowDirectory } from "../host/dsh-shadow.js";
+import { observePrompt, paused } from "../upstream/penro-controls.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
+import { detachL3Diagnostics } from "../host/penro-session.js";
+import { confirmOfficialBackup } from "../host/official-backup.js";
+import { requestProvider } from "../host/request-meter.js";
 import {
   hydratePenroRuntime,
   observeProviderUsage,
@@ -71,63 +75,46 @@ export function extractGeminiUsageMetadata(rawText: string): ParsedUsageMetadata
 }
 
 function inspectGeneration(rawText: string, checkpoint = false) {
-  let observedCache = false;
   let interrupted = false;
+  let prompt: number | undefined;
+  let candidates: number | undefined;
+  let thoughts: number | undefined;
+  let toolPrompt: number | undefined;
   let cacheRead: number | undefined;
   let cacheWrite: number | undefined;
   let reportedTotal: number | undefined;
   const summary: string[] = [];
-  let latestPrompt = 0;
-  let latestOutput = 0;
-  let found = false;
   let calls = 0;
   const ids = new Set<string>();
 
-  const inspectUsageObj = (u: Record<string, unknown> | undefined) => {
-    if (!u || typeof u !== "object") return;
-    const read = u.cachedContentTokenCount ?? u.cacheReadTokens;
-    if (typeof read === "number") cacheRead = read;
-    if (typeof u.cacheWriteTokens === "number") cacheWrite = u.cacheWriteTokens;
-    if (typeof u.totalTokenCount === "number") reportedTotal = u.totalTokenCount;
-    if ([u.cachedContentTokenCount, u.cacheReadTokens, u.cacheWriteTokens].some(n => typeof n === "number" &&
-        Number.isSafeInteger(n) && n > 0)) observedCache = true;
-    const prompt = Number(u.promptTokenCount ?? 0);
-    const cand = Number(u.candidatesTokenCount ?? 0);
-    const thoughts = Number(u.thoughtsTokenCount ?? 0);
-    const toolUsePrompt = Number(u.toolUsePromptTokenCount ?? 0);
-    const total = Number(u.totalTokenCount ?? 0);
-
-    const explicitOut =
-      (Number.isFinite(cand) && cand > 0 ? cand : 0) +
-      (Number.isFinite(thoughts) && thoughts > 0 ? thoughts : 0);
-    const input = prompt + (Number.isFinite(toolUsePrompt) && toolUsePrompt > 0 ? toolUsePrompt : 0);
-    const effectivePrompt = input > 0 ? input : total - explicitOut;
-    const derivedOut =
-      explicitOut > 0
-        ? explicitOut
-        : Number.isFinite(total) && Number.isFinite(effectivePrompt) && total > effectivePrompt
-          ? total - effectivePrompt
-          : 0;
-
-    if (Number.isFinite(effectivePrompt) && effectivePrompt > 0) {
-      latestPrompt = Math.round(effectivePrompt);
-      found = true;
-    }
-    if (Number.isFinite(derivedOut) && derivedOut > 0) {
-      latestOutput = Math.round(derivedOut);
-      found = true;
-    }
+  // Chunks report cumulative counters independently. Preserve absent fields,
+  // replace explicit zeros, and reconcile totals only after the last chunk.
+  const counter = (value: unknown, previous?: number) => {
+    if (value == null) return previous;
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : NaN;
+  };
+  const inspectUsageObj = (u: Record<string, unknown>) => {
+    prompt = counter(u.promptTokenCount, prompt);
+    candidates = counter(u.candidatesTokenCount, candidates);
+    thoughts = counter(u.thoughtsTokenCount, thoughts);
+    toolPrompt = counter(u.toolUsePromptTokenCount, toolPrompt);
+    cacheRead = counter(u.cachedContentTokenCount ?? u.cacheReadTokens, cacheRead);
+    cacheWrite = counter(u.cacheWriteTokens, cacheWrite);
+    reportedTotal = counter(u.totalTokenCount, reportedTotal);
   };
 
   const inspectEnvelope = (obj: unknown) => {
     if (!obj || typeof obj !== "object") return;
     const rec = obj as Record<string, unknown>;
     const body = (rec.response ?? rec) as {
+      error?: unknown;
       interrupted?: boolean;
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { id?: string } }> } }>;
+      candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { id?: string } }> } }>;
     };
-    if (rec.interrupted === true || body.interrupted === true) interrupted = true;
-    const parts = body.candidates?.[0]?.content?.parts;
+    if (rec.interrupted === true || body.interrupted === true || rec.error || body.error) interrupted = true;
+    const candidate = body.candidates?.[0];
+    if (checkpoint && candidate?.finishReason && candidate.finishReason !== "STOP") interrupted = true;
+    const parts = candidate?.content?.parts;
     if (Array.isArray(parts)) {
       for (const part of parts) {
         if (checkpoint && !part?.thought && typeof part?.text === "string") summary.push(part.text);
@@ -166,25 +153,58 @@ function inspectGeneration(rawText: string, checkpoint = false) {
     }
   }
 
-  for (const line of parsedBody ? [] : trimmed.split(/\r?\n/)) {
-    if (!checkpoint && !line.includes("usageMetadata") && !line.includes("functionCall") && !line.includes("interrupted")) continue;
-    const payloadStr = line.startsWith("data:") ? line.slice(5).trim() : line.trim();
-    if (!payloadStr || payloadStr === "[DONE]") continue;
+  const inspectFrame = (data: string) => {
     try {
-      inspectEnvelope(JSON.parse(payloadStr));
+      inspectEnvelope(JSON.parse(data));
+      return true;
     } catch {
-      // Ignore partial line
+      return false;
     }
+  };
+  if (!parsedBody) {
+    const pending: string[] = [];
+    const flush = () => {
+      if (!pending.length) return;
+      if (!inspectFrame(pending.join("\n")) && pending.length > 1) {
+        // Some proxies omit blank separators between complete JSON events.
+        for (const data of pending) inspectFrame(data);
+      }
+      pending.length = 0;
+    };
+    for (const line of trimmed.split(/\r\n?|\n/)) {
+      if (!line) {
+        flush();
+      } else if (line.startsWith("data:")) {
+        const data = line.slice(5).trim();
+        if (data === "[DONE]") continue;
+        pending.push(data);
+      } else if (line.startsWith("event:") && line.slice(6).trim() === "error") {
+        interrupted = true;
+      } else if (line.trimStart().startsWith("{")) {
+        inspectFrame(line);
+      }
+    }
+    flush();
   }
 
+  const input = (prompt ?? 0) + (toolPrompt ?? 0);
+  const output = (candidates ?? 0) + (thoughts ?? 0);
+  const total = reportedTotal ?? 0;
+  const promptTokens = input === 0 ? Math.max(0, total - output) : input;
+  const hasOutput = candidates !== undefined || thoughts !== undefined;
+  const outputTokens = hasOutput ? output : Math.max(0, total - promptTokens);
+  const valid = !interrupted && Number.isSafeInteger(promptTokens + outputTokens);
   return {
-    usage: found ? { promptTokens: latestPrompt, outputTokens: latestOutput } : null,
+    usage: valid && promptTokens + outputTokens > 0 ? { promptTokens, outputTokens } : null,
+    // A prompt alone is useful for pressure, but cannot prove a zero-cost completion.
+    measuredOutput: hasOutput || (prompt !== undefined && reportedTotal !== undefined),
     calls,
+    callIds: [...ids],
     observedCallId: calls === 1 ? ids.values().next().value : undefined,
     interrupted,
-    observedCache,
+    observedCache: (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0,
     cacheRead, cacheWrite, reportedTotal,
-    hasSummary: checkpoint && /<summary>\s*\S[\s\S]*?<\/summary>/.test(summary.join("")),
+    summary: checkpoint && !calls ? /<summary>([\s\S]*?)<\/summary>/.exec(summary.join(""))?.[1]?.trim() : undefined,
   };
 }
 
@@ -195,17 +215,24 @@ interface GenerationContext {
   settings: LiveCompactSettings;
   requestFingerprint?: string;
   checkpointId?: string;
+  officialBackupRef?: string;
+  meterOnly?: boolean;
+  observation?: ReturnType<typeof inspectGeneration>;
 }
 
 function recordObservation(
   store: ISpineStore,
   context: GenerationContext,
-  observation: ReturnType<typeof inspectGeneration>,
+  observation?: ReturnType<typeof inspectGeneration>,
 ): void {
   const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
+  if (observation?.interrupted) observation = undefined;
+  if (checkpointId && !observation?.summary) return;
+  if (!checkpointId && !observation?.usage && !observation?.calls && !observation?.observedCache &&
+      process.env.SPINE_OBSERVE_CUTS !== "1") return;
   try {
     const settings = effectiveSessionSettings(context.settings, conversationKey);
-    if (settings.enabled === false || observation.interrupted) return;
+    const meterOnly = context.meterOnly || paused(settings);
     const sess = store.getSessionState(conversationKey, settings.mode);
     const penro = hydratePenroRuntime(
       settings,
@@ -216,18 +243,22 @@ function recordObservation(
     );
     if (penro.wireFingerprint !== requestFingerprint) return;
     if (checkpointId) {
-      if (!observation.hasSummary || penro.checkpoint?.id === checkpointId) return;
+      if (context.officialBackupRef && observation?.summary) {
+        confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
+      }
+      if (penro.checkpoint?.id === checkpointId) return;
       penro.checkpoint = { id: checkpointId, pending: true };
       sess.penroStateJson = serializePenroRuntime(penro, penro.model);
       store.upsertSessionState(sess);
       return;
     }
     if (penro.model !== activeModel) return;
-    if (observation.observedCache) penro.observedCache = true;
-    if (penro.grant && observation.calls > 1) penro.grant.parallel = true;
-    if (penro.grant && observation.observedCallId) penro.grant.observedCallId = observation.observedCallId;
-    const { usage } = observation;
-    const { cacheRead, cacheWrite, reportedTotal } = observation;
+    if (observation?.observedCache) penro.observedCache = true;
+    if (!meterOnly) {
+      if (penro.grant && observation && observation.calls > 1) penro.grant.parallel = true;
+      if (penro.grant && observation?.observedCallId) penro.grant.observedCallId = observation.observedCallId;
+    }
+    const { usage, cacheRead, cacheWrite, reportedTotal, measuredOutput } = observation ?? {};
     // Gemini's prompt total includes its cache reads and writes.
     const usageEvent = usage ? {
       type: "assistant/message",
@@ -235,19 +266,29 @@ function recordObservation(
         message: { source: { provider: context.provider, model: activeModel } },
         usage: {
           inputTokens: usage.promptTokens - (cacheRead ?? 0) - (cacheWrite ?? 0),
-          outputTokens: usage.outputTokens, totalTokens: reportedTotal,
+          outputTokens: measuredOutput ? usage.outputTokens : undefined, totalTokens: reportedTotal,
           cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
         },
       },
     } : { type: "assistant/attempt" };
-    observePrompt(penro.state ??= {}, usageEvent);
+    const state = penro.state ??= {};
+    const priorPrompt = state.promptTokens;
+    observePrompt(state, usageEvent);
+    if (usage && requestFingerprint && usage.promptTokens > 0) {
+      penro.bridgeUsageEcho = {
+        request: requestFingerprint,
+        callIds: observation?.callIds ?? [],
+        prompt: usage.promptTokens,
+        counted: state.promptTokens !== priorPrompt,
+      };
+    }
     if (process.env.SPINE_OBSERVE_CUTS === "1") {
-      observeUsage(penro.cutUsage ??= {}, {
-        shadowDir: settings.shadowDir, surface: { contentGeneration: requestFingerprint },
-      }, usageEvent);
+      withShadowDirectory(settings.shadowDir, () => observeUsage(penro.cutUsage ??= {}, {
+        surface: { contentGeneration: requestFingerprint },
+      }, usageEvent));
     }
     if (usage) {
-      observeProviderUsage(penro, usage.promptTokens, usage.outputTokens);
+      if (!meterOnly) observeProviderUsage(penro, usage.promptTokens, usage.outputTokens);
       if (usage.promptTokens > 0) sess.totalTokensEst = usage.promptTokens;
     }
     sess.penroStateJson = serializePenroRuntime(penro, activeModel);
@@ -298,13 +339,16 @@ function inspectSummaryError(
   });
   upstream.once("error", () => response.destroy());
   upstream.on("end", () => {
-    if (response.destroyed) return;
+    if (response.destroyed || response.writableEnded) return;
+    if (!upstream.complete) return response.destroy();
     if (response.headersSent) return response.end();
     const raw = Buffer.concat(chunks);
     try {
       const body = JSON.parse(decodeCompressedBuffer(raw, upstream.headers["content-encoding"]).toString("utf8"));
       const error = body.error ?? body;
-      if (officialSummaryOverflow(error) && retry()) return;
+      const cancelled = body.interrupted === true || error.interrupted === true ||
+        [error.code, error.status, error.name].some(value => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
+      if (!cancelled && officialSummaryOverflow(error) && retry()) return;
     } catch {
       // Preserve the upstream response if decoding or local preparation fails.
     }
@@ -368,6 +412,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
   const leases = new Map<string, number>();
+  const diagnosticSessions = new Set<string>();
   let lastSweep = Date.now();
   function rememberLease(session: string, until: number) {
     const now = Date.now();
@@ -399,6 +444,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   let generationRequests = 0;
   let successfulGenerations = 0;
   let shortenedGenerations = 0;
+  const activeObservations = new Map<string, GenerationContext>();
   let shuttingDown = false;
   let idleTimer: NodeJS.Timeout | undefined;
   if (opts.idleExitMinutes && opts.idleExitMinutes > 0) {
@@ -468,7 +514,9 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           ...extraRespHeaders,
         };
         const retry = params.retrySummary;
-        if (retry && [400, 413, 422].includes(upstreamRes.statusCode ?? 0)) {
+        const status = upstreamRes.statusCode ?? 200;
+        const stream = upstreamRes.headers["content-type"]?.toLowerCase().includes("text/event-stream");
+        if (retry && !stream && status >= 400 && status < 600 && status !== 499) {
           inspectSummaryError(upstreamRes, res, respHeaders, () => {
             const shorter = retry();
             if (shorter.afterTokens >= shorter.beforeTokens) return false;
@@ -484,11 +532,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           });
           return;
         }
-        if (String(upstreamRes.headers["content-type"] ?? "").includes("text/event-stream")) {
+        if (stream) {
           respHeaders["x-accel-buffering"] = "no";
           respHeaders["cache-control"] = "no-cache, no-transform";
         }
-        const status = upstreamRes.statusCode ?? 200;
         const success = status >= 200 && status < 300;
         if (params.generation && success) {
           res.once("finish", () => {
@@ -528,9 +575,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
                   : undefined;
               const decoded = decodeCompressedBuffer(rawResp, enc).toString("utf8");
               const observation = inspectGeneration(decoded, Boolean(usageTapContext.checkpointId));
-              if (observation.usage || observation.calls || observation.hasSummary || observation.observedCache) {
-                recordObservation(store, usageTapContext, observation);
-              }
+              usageTapContext.observation = observation;
             } catch {
               // Ignore truncated or malformed stream tap
             }
@@ -698,10 +743,12 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     }
     // Count each arrival once, even if the client disconnects or the upstream fails.
     const generation = isGenerateModelCall(req.method, reqUrl);
+    const maintenance = generation ? new AbortController() : undefined;
     receivedRequests++;
     if (generation) receivedGenerations++;
     activeRequests++;
     res.once("close", () => {
+      if (!res.writableFinished) maintenance?.abort();
       activeRequests--;
       lastActivityMs = Date.now();
       if (shuttingDown) server.closeIdleConnections();
@@ -748,19 +795,24 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           const parsed = JSON.parse(decodedBuf.toString("utf8")) as DualProtocolGeminiPayload;
           // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
-          const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
-          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "session-disabled" && outcome.skipReason !== "stand-down") {
+          const outcome = await applyGeminiLocalCuts(
+            parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner, "bridge", maintenance?.signal,
+          );
+          if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
+          if (outcome.payload !== parsed || outcome.retrySummary) {
             forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
             retrySummary = curSettings.maxOverflowRetries === 0 ? undefined : outcome.retrySummary;
             bodyWasRewritten = true;
           }
           if (outcome.checkpointId || (!outcome.thunderMode && outcome.requestFingerprint)) {
             usageTapContext = {
-              provider: isCodeAssistRoute(reqUrl) ? "code-assist" : "gemini",
+              provider: requestProvider(parsed, reqUrl),
               conversationKey: outcome.conversationKey,
               activeModel: outcome.activeModel,
               requestFingerprint: outcome.requestFingerprint,
               checkpointId: outcome.checkpointId,
+              officialBackupRef: outcome.officialBackupRef,
+              meterOnly: outcome.skipReason === "frozen" || outcome.skipReason === "session-disabled",
               settings: curSettings,
             };
           }
@@ -782,6 +834,23 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         }
       }
 
+      if (res.destroyed || cleanupDone) return;
+      // A retry can have the same wire fingerprint. Only the current request
+      // owns its anchor, and a failed attempt consumes any pending cut sample.
+      if (usageTapContext) {
+        const context = usageTapContext;
+        const key = (context.checkpointId ? "checkpoint:" : "generation:") + context.conversationKey;
+        const previous = activeObservations.get(key);
+        if (previous) recordObservation(store, previous);
+        activeObservations.set(key, context);
+        const settle = () => {
+          if (activeObservations.get(key) !== context) return;
+          activeObservations.delete(key);
+          recordObservation(store, context, res.writableFinished ? context.observation : undefined);
+        };
+        res.once("finish", settle);
+        res.once("close", settle);
+      }
       const fallback = codeAssist && curSettings.codeAssistUpstream === DEFAULT_CODE_ASSIST &&
         route.source === "direct" ? new URL(curSettings.codeAssistFallbackUpstream + reqUrl) : undefined;
       try {
@@ -839,6 +908,13 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         store.releaseGatewayLease(key, expiry, instance);
       } catch {
         // If storage is unavailable the existing TTL still bounds the lease.
+      }
+    }
+    for (const key of diagnosticSessions) {
+      try {
+        detachL3Diagnostics(store, key, instance);
+      } catch {
+        // The next Bridge resets counters when taking ownership.
       }
     }
     store.close();

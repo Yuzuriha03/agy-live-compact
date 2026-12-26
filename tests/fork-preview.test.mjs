@@ -4,21 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "esbuild";
-import { plannerSource } from "../scripts/planner.mjs";
+import { buildHost } from "../scripts/build.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const upstream = path.join(root, "src/upstream");
 const sha256Hex = text => createHash("sha256").update(text, "utf8").digest("hex");
-
-const replaceOnce = (source, before, after) => {
-  assert.equal(source.split(before).length, 2, `missing build anchor: ${before}`);
-  return source.replace(before, () => after);
-};
 
 // Bundle current TypeScript sources in memory with the same host bindings as
 // scripts/build.mjs, without writing or depending on dist.
-const compiled = await build({
+const compiled = await buildHost({
   absWorkingDir: root,
   stdin: {
     contents: [
@@ -38,28 +31,6 @@ const compiled = await build({
   format: "esm",
   write: false,
   logLevel: "silent",
-  plugins: [{
-    name: "test-antigravity-host",
-    setup(builder) {
-      builder.onResolve({ filter: /^dsh:planner$/ }, () => ({ path: "index.js", namespace: "dsh" }));
-      builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => ({
-        contents: plannerSource(fs.readFileSync(path.join(upstream, "index.js"), "utf8")),
-        resolveDir: upstream,
-      }));
-      builder.onResolve({ filter: /^\.\/(penro-vault|shadow)\.js$/ }, ({ importer }) => {
-        if (importer === path.join(upstream, "penro-ingress.js")) {
-          return { path: path.join(root, "src/host/ingress-vault.ts") };
-        }
-        return undefined;
-      });
-      builder.onLoad({ filter: /[\\/]upstream[\\/]penro-ingress\.js$/ }, () => {
-        let source = fs.readFileSync(path.join(upstream, "penro-ingress.js"), "utf8");
-        source = replaceOnce(source, "const large = text.length", "engine.thresholdTokens = threshold;\n  const large = text.length");
-        source = replaceOnce(source, "call live_compact_context {", "call mcp_agy-live-compact_spine_context {");
-        return { contents: source, resolveDir: upstream };
-      });
-    },
-  }],
 });
 
 const app = await import(
@@ -160,15 +131,15 @@ test("canReplayStoredPreview verifies previewSha256 when present and accepts leg
   }
 });
 
-test("Hook resultFrom stepIdx and Bridge content index stay compatible across coordinates", async t => {
+test("a Hook step can identify a unique Bridge response but cannot select among repeated IDs", async t => {
   const dir = fixture(t);
   const settings = settingsFor(dir);
   const store = await app.openSpineStore(dir);
   const rawText = "cross surface replay\n".repeat(12000);
   try {
-    const hookInput = toolRequest("conv_cross", "call_cross", rawText, 1, settings);
+    const hookInput = toolRequest("conv_cross", "call_cross", rawText, 4, settings);
     const decision = app.evaluateIngressOffload(hookInput);
-    assert.ok(app.commitIngress(store, hookInput, decision, { stepIdx: 1 }));
+    assert.ok(app.commitIngress(store, hookInput, decision, { stepIdx: 4 }));
 
     const call = { name: "view_file", id: "call_cross", args: { AbsolutePath: "notes.md" } };
     const contents = [
@@ -182,6 +153,10 @@ test("Hook resultFrom stepIdx and Bridge content index stay compatible across co
       store,
     ).payload.request.contents;
     assert.equal(out[2].parts[0].functionResponse.response.output, decision.previewCard);
+    const repeated = [...contents, ...structuredClone(contents.slice(1))];
+    const sess = store.getSessionState("conv_cross", settings.mode);
+    assert.equal(app.applyBridgeIngress(repeated, sess, settings, store), false);
+    for (const index of [2, 4]) assert.equal(repeated[index].parts[0].functionResponse.response.output, rawText);
   } finally {
     store.close();
   }
@@ -224,6 +199,7 @@ test("repeated toolCallId with identical bytes only replays its own archived res
     const hookDecision = app.evaluateIngressOffload(hookSecond);
     assert.equal(hookDecision.shouldArchive, true);
     assert.equal(app.commitIngress(store, hookSecond, hookDecision, { stepIdx: 9 }), false);
+    assert.equal(app.commitIngress(store, hookSecond, hookDecision, { stepIdx: 2 }), false);
   } finally {
     store.close();
   }

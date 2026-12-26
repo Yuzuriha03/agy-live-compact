@@ -4,64 +4,17 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
-import { plannerSource } from "../scripts/planner.mjs";
+import { buildHost } from "../scripts/build.mjs";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-const upstream = path.join(repoRoot, "src/upstream");
-const sources = new Map(
-  Object.keys(JSON.parse(fs.readFileSync(path.join(upstream, "source.json"), "utf8")).files)
-    .map(file => [file, fs.readFileSync(path.join(upstream, file), "utf8")]),
-);
-const replaceOnce = (source, before, after) => {
-  assert.equal(source.split(before).length, 2, `missing build anchor: ${before}`);
-  return source.replace(before, () => after);
-};
-
-const hostBindingsPlugin = {
-  name: "test-antigravity-host",
-  setup(builder) {
-    builder.onResolve({ filter: /^dsh:planner$/ }, () => ({ path: "index.js", namespace: "dsh" }));
-    builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => ({
-      contents: plannerSource(sources.get("index.js")),
-      resolveDir: upstream,
-    }));
-    builder.onResolve({ filter: /^\.\/(penro-vault|shadow)\.js$/ }, ({ importer }) => {
-      if (importer === path.join(upstream, "penro-fold.js")) {
-        return { path: path.join(repoRoot, "src/host/fold-vault.ts") };
-      }
-      if (importer === path.join(upstream, "penro-ingress.js")) {
-        return { path: path.join(repoRoot, "src/host/ingress-vault.ts") };
-      }
-    });
-    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-ingress\.js$/ }, () => {
-      let source = sources.get("penro-ingress.js");
-      source = replaceOnce(source, "const large = text.length", "engine.thresholdTokens = threshold;\n  const large = text.length");
-      source = replaceOnce(source, "call live_compact_context {", "call mcp_agy-live-compact_spine_context {");
-      return { contents: source, resolveDir: upstream };
-    });
-    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => ({
-      contents: replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq)", "session"),
-      resolveDir: upstream,
-    }));
-    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {
-      let source = sources.get("penro-economics.js");
-      source = replaceOnce(source, "pending.root !== shadowDirectory()", "pending.root !== session.shadowDir");
-      source = replaceOnce(source, "const root = shadowDirectory();", "const root = session.shadowDir;");
-      return { contents: source, resolveDir: upstream };
-    });
-  },
-};
-
 async function buildSource(entry) {
-  const result = await build({
+  const result = await buildHost({
     entryPoints: [path.resolve(repoRoot, entry)],
     bundle: true,
     target: "node22",
     platform: "node",
     format: "esm",
     write: false,
-    plugins: [hostBindingsPlugin],
   });
   return result.outputFiles[0].text;
 }
@@ -76,7 +29,7 @@ const { resolveMcpBinding } = await import(
 );
 
 async function buildHookRunner(dir) {
-  const result = await build({
+  const result = await buildHost({
     stdin: {
       contents: [
         `import { runHookCommand } from ${JSON.stringify(path.join(repoRoot, "src/surfaces/hook-handler.ts"))};`,
@@ -91,7 +44,6 @@ async function buildHookRunner(dir) {
     format: "esm",
     write: false,
     plugins: [
-      hostBindingsPlugin,
       {
         name: "fork-lineage-test-stub",
         setup(b) {

@@ -9,10 +9,10 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import tls from "node:tls";
-import { build } from "esbuild";
-import { startSpineBridge } from "../dist/agy-live-compact.mjs";
+import { buildHost } from "../scripts/build.mjs";
+import { openSpineStore, startSpineBridge } from "../dist/agy-live-compact.mjs";
 
-const sources = await build({
+const sources = await buildHost({
   stdin: {
     contents: 'export * from "./src/bridge/proxy.ts"; export * from "./src/bridge/ide-settings.ts"; export * from "./src/bridge/tunnel.ts";',
     resolveDir: process.cwd(),
@@ -64,6 +64,92 @@ async function fixture(t, config) {
   });
   return { home, change, settings, post, base };
 }
+
+test("Bridge attributes cache counters to the nested provider and closes failed cut samples before retry", async t => {
+  const usage = {
+    promptTokenCount: 1000, cacheReadTokens: 600, cacheWriteTokens: 200,
+    candidatesTokenCount: 10, totalTokenCount: 1010,
+  };
+  const data = "data: " + JSON.stringify({ response: { usageMetadata: usage } }) + "\n\n";
+  let reply;
+  const port = await listen(t, http.createServer((req, res) => {
+    req.resume();
+    if (reply.hold) {
+      reply.hold(res);
+      return;
+    }
+    res.writeHead(reply.status, { "content-type": "text/event-stream" });
+    res.end(reply.body);
+  }));
+  const { home, base } = await fixture(t, { codeAssistUpstream: "http://127.0.0.1:" + port, stageFold: false });
+  process.env.SPINE_OBSERVE_CUTS = "1";
+  const store = await openSpineStore(home);
+  const send = async (body, status = 200, hold) => {
+    reply = { body, status, hold };
+    const result = await fetch(base + "/v1internal:streamGenerateContent", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        session_id: "nested-meter-test",
+        request: { provider: "custom", model: "gemini-2.5-pro", contents: [{ role: "user", parts: [{ text: "hello" }] }] },
+      }),
+    });
+    assert.equal(result.status, status);
+    assert.equal(await result.text(), body);
+    const key = result.headers.get("x-spine-conversation");
+    assert.ok(key);
+    return store.getSessionState(key);
+  };
+  try {
+    for (const [body, status] of [
+      [data, 429],
+      [data + 'data: {"interrupted":true}\n\n', 200],
+      [data + 'event: error\ndata: {"code":500}\n\n', 200],
+      ['data: {"response":{}}\n\n', 200],
+    ]) {
+      const session = await send(data);
+      const state = JSON.parse(session.penroStateJson);
+      assert.deepEqual(state.cutUsage.lastCutUsage, {
+        provider: "custom", model: "gemini-2.5-pro", tokens: { input: 200, read: 600, write: 200, output: 10 },
+      });
+      state.cutUsage.pendingCutUsage = {
+        root: home, generation: state.wireFingerprint,
+        batch: { v: 1, trigger: "turn-end", cuts: 1, saved: 40, rewrite: 10 },
+      };
+      session.penroStateJson = JSON.stringify(state);
+      store.upsertSessionState(session);
+      const failed = JSON.parse((await send(body, status)).penroStateJson);
+      assert.equal(failed.cutUsage?.pendingCutUsage, undefined);
+      assert.equal(failed.cutUsage?.lastCutUsage, undefined);
+      assert.equal(failed.state.promptTokens, state.state.promptTokens);
+    }
+    const retry = JSON.parse((await send(data)).penroStateJson);
+    assert.equal(retry.state.cacheReads, 3000);
+    assert.equal(retry.state.promptTokens, 5000);
+    const prompt = { promptTokenCount: 1100, cachedContentTokenCount: 0 };
+    const missing = JSON.parse((await send(JSON.stringify({ usageMetadata: prompt }))).penroStateJson);
+    assert.equal(missing.latest, 1100);
+    assert.equal(missing.cutUsage.lastCutUsage, undefined);
+    const zero = JSON.parse((await send(JSON.stringify({
+      usageMetadata: { ...prompt, candidatesTokenCount: 0 },
+    }))).penroStateJson);
+    assert.deepEqual(zero.cutUsage.lastCutUsage.tokens, { input: 1100, read: 0, write: 0, output: 0 });
+    assert.equal(zero.state.cacheReads, 3000);
+    assert.equal(zero.state.promptTokens, 7200);
+
+    // An older response with the same wire fingerprint must not replace a retry's anchor.
+    const held = Promise.withResolvers();
+    const older = send(data, 200, held.resolve);
+    const upstream = await Promise.race([held.promise, older]);
+    try {
+      await send(JSON.stringify({ usageMetadata: { ...prompt, promptTokenCount: 1300, candidatesTokenCount: 0 } }));
+    } finally {
+      upstream.end(data);
+    }
+    assert.equal(JSON.parse((await older).penroStateJson).latest, 1300);
+  } finally {
+    store.close();
+  }
+});
 
 test("bypass rules match boundaries, ports, subnets and Windows manual proxy destinations", () => {
   const target = new URL("https://a.example.test/v1");

@@ -1,5 +1,5 @@
 import { literalHits, type ForkGrant, type ISpineStore } from "../storage/shadow-db.js";
-import type { SearchMatchItem } from "../types.js";
+import type { SearchMatchItem, ShadowBlobRecord } from "../types.js";
 
 function hitKey(hit: SearchMatchItem): string {
   return hit.refId + ":" + hit.line + (hit.column ? ":" + hit.column : "");
@@ -10,7 +10,8 @@ export function inheritedMatches(
   childId: string,
   queries: string[],
   local: SearchMatchItem[],
-  cap = 20
+  cap = 20,
+  publicTarget?: (blob: ShadowBlobRecord) => string | undefined
 ): SearchMatchItem[] {
   const limit = Number.isFinite(cap) ? Math.max(0, Math.floor(cap)) : 0;
   const results: SearchMatchItem[] = [];
@@ -25,9 +26,7 @@ export function inheritedMatches(
   }
   if (results.length >= limit) return results;
 
-  const cleanQueries = [...new Set(
-    queries.map((query) => query.trim()).filter(Boolean)
-  )].slice(0, 8);
+  const cleanQueries = [...new Set(queries.filter(query => query.trim()))].slice(0, 8);
   if (cleanQueries.length === 0) return results;
 
   const lineage = store.getForkLineage(childId);
@@ -60,7 +59,9 @@ export function inheritedMatches(
 
   for (const [refId, grants] of grantsByRef) {
     if (results.length >= limit) return results;
-    if (hasLocalArchive(refId)) continue;
+    // Only the vault can separate parent and child tool results by #S.
+    // Without its resolver, preserve the storage-level collision guard.
+    if (!(publicTarget && refId.startsWith("raw:")) && hasLocalArchive(refId)) continue;
 
     let blob: ReturnType<ISpineStore["getInheritedBlob"]>;
     try {
@@ -71,10 +72,16 @@ export function inheritedMatches(
     if (!blob || blob.refId !== refId) continue;
     if (!grants.some((grant) => grant.ownerId === blob.conversationId)) continue;
 
+    let target: string | undefined;
     for (const query of cleanQueries) {
       if (results.length >= limit) return results;
-      for (const hit of literalHits(blob, query, limit)) {
+      const hits = literalHits(blob, query, limit);
+      if (!hits.length) continue;
+      target ??= publicTarget ? publicTarget(blob) : refId;
+      if (!target) break;
+      for (const hit of hits) {
         if (results.length >= limit) return results;
+        hit.refId = target;
         const key = hitKey(hit);
         if (seen.has(key)) continue;
         seen.add(key);

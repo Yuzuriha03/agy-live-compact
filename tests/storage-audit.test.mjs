@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { registerHooks } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,6 +20,67 @@ function blob(refId, conversationId, size = 100, extra = {}) {
     refId, conversationId, kind: "ingress", toolName: "bash",
     rawText: "x".repeat(size) + "\nUNIQUE_" + refId, ...extra,
   };
+}
+
+for (const backend of ["sqlite", "json"]) {
+  test(`${backend} cut history pages keep session order and a fixed snapshot across appends`, async t => {
+    let store;
+    t.after(() => store?.close());
+    const dir = tempDir(t);
+    const hook = backend === "json" && registerHooks({
+      resolve(id, context, next) {
+        if (id === "node:sqlite") throw Object.assign(Error("SQLite disabled"), { code: "ERR_UNKNOWN_BUILTIN_MODULE" });
+        return next(id, context);
+      },
+    });
+    try {
+      store = await openSpineStore(dir);
+    } finally {
+      if (hook) hook.deregister();
+    }
+    assert.equal(store.backend === "fs-jsonl-fallback", backend === "json");
+    const cuts = Array.from({ length: 1030 }, (_, index) => ({
+      cutId: "cut_" + index, conversationKey: index % 2 ? "canonical" : "alias",
+      startMsgFp: "a", endMsgFp: "b", cardText: "not part of the history API",
+      pointerOnly: false, savedTokens: index, rewriteTokens: index + 2,
+      triggerType: index % 3 ? "stage-fold" : "turn-end", stepEndSeq: index, createdAt: 2000 - index,
+    }));
+    cuts[0].cutId = "foldXackYliteral";
+    cuts.splice(1024, 0, { ...cuts[0], cutId: "fold_ack_receipt" },
+      { ...cuts[0], cutId: "other", conversationKey: "different" });
+    store.bindStageFold("batch", cuts);
+    store.bindSessionAlias("alias", "canonical");
+    const expected = store.listCuts("canonical").filter(cut => !cut.cutId.startsWith("fold_ack_"))
+      .map(({ triggerType, savedTokens, rewriteTokens, createdAt }) => ({ triggerType, savedTokens, rewriteTokens, createdAt }));
+    const history = store.cutHistory("alias");
+    assert.equal(history.count, 1030);
+    const first = history.read(0, 1024);
+    store.recordCut({ ...cuts[0], cutId: "newer" });
+    assert.deepEqual([...first, ...history.read(1024, 2000)], expected);
+    assert.deepEqual(history.read(1030, 1031), []);
+    assert.deepEqual(history.read(3, 1), []);
+    first[1].savedTokens = -1;
+    assert.deepEqual(history.read(-1, 2), expected.slice(0, 2));
+    assert.deepEqual(history.read(1023, 1026), expected.slice(1023, 1026));
+    const appended = store.cutHistory("canonical");
+    assert.equal(appended.count, 1031);
+    assert.equal(appended.includesPrefix(history), true);
+    assert.deepEqual(appended.read(history.count, appended.count), expected.slice(0, 1));
+    assert.equal(history.includesPrefix(appended), false);
+    assert.equal(store.cutHistory("different").count, 1);
+    assert.deepEqual(store.cutHistory("absent").read(0, 1), []);
+    store.bindSessionAlias("different", "canonical");
+    const merged = store.cutHistory("canonical");
+    assert.equal(merged.count, 1032);
+    assert.equal(merged.lastId, appended.lastId);
+    assert.equal(merged.includesPrefix(appended), false);
+    assert.equal(merged.includesPrefix(history), false);
+
+    for (const [i, savedTokens] of [4.5, -2, "7", true, null, 3.2].entries()) {
+      assert.ok(store.saveBlob(blob("ingress:" + i, "alias", 30, { meta: { savedTokens, preview: "x".repeat(5000) } })).ok);
+    }
+    assert.deepEqual(store.sessionIngress("alias"), { offloads: 6, savedTokens: 8 });
+  });
 }
 
 test("committed cut card citations protect referenced raw and ingress originals during rotation", async (t) => {

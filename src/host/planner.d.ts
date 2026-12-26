@@ -1,10 +1,92 @@
+declare module "*/upstream/penro-host.js" {
+  export function installHybrid(engine: object, pairing: object): (() => void) | undefined;
+  export const controlHint: string;
+  export function parseControlCommand(rawInput: string): { action: string; preset?: string } | { kind: "error"; text: string };
+  export interface ContextTool {
+    name: string;
+    description: string;
+    execute(args: object, exec: object): Promise<string>;
+    parameters: {
+      type: "object";
+      required: string[];
+      additionalProperties: false;
+      properties: {
+        action: { type: "string"; enum: string[] };
+        changes: { maxItems: number; items: { properties: Record<string, object> } };
+        [name: string]: object;
+      };
+    };
+  }
+}
+
 declare module "dsh:planner" {
+  export function officialSummaryPlan(tokens: number, window: number): { preSlim: boolean; retryEligible: boolean };
+  export function orderFirstStep<M>(
+    engine: object, event: { agent: object; messages: M[]; signal?: AbortSignal },
+    decision: { kind: "enter"; messages: M[] }
+  ): { kind: "enter"; messages: M[] };
+  export function createUserMessage<Input extends object>(input: Input): Input & { role: "user" };
+  export function buildThunderInput(messages: unknown[], joined: string, taskLine: string): string;
+  export function tokenThresholdReason(
+    measurement: { totalTokens: number }, settings: { minTokens: number; bigGate: number },
+  ): "above-big-gate" | "below-min-tokens" | undefined;
+  export function explainMidTurn(
+    session: object, tool: object, step: number, budget: object,
+    settings: { keepRoundTokens: number }, totalTokens: number,
+  ): string;
+  export function bindGuardedPressure(limit: (agent: unknown, config: unknown, request: unknown) => number):
+    (agent: unknown, request: unknown, original: number, preview: number) => boolean;
+  export function toolPairingBalancedBefore(session: unknown, seq: number): boolean;
+  export function toolPairingBalancedAfter(session: unknown, seq: number): boolean;
+  export function classifyUserEvent(session: unknown, seq: number): { isGenuineUserBoundary: boolean };
+  export function estimateOfficialSummaryInput(messages: unknown[]): number;
+  export function tagOfficialSummary<Block extends string | { type: string; text: string }>(
+    officialResult: { summary: Block[] }, backupName: string,
+  ): { summary: Array<Block | { type: "text"; text: string }> };
+  export function preSlimOfficialInput(
+    input: { messages: unknown[]; tools?: unknown[]; inputTokens?: number },
+    state: unknown, estimatedInputTokens: number, windowLimit: number,
+  ): { messages: [{ role: "user"; content: [{ type: "text"; text: string }] }]; inputTokens?: number };
+  export const CUT_SKIPPED: unique symbol;
+  export type CheckpointMessage = { role: "user"; content: Array<{ type: "text"; text: string }> };
+  export function localCardPricer(cardUsage: boolean): (
+    this: {
+      ctx: { tokenMeter: { estimateMessage(message: CheckpointMessage): number } };
+      recordDecision(state: object, entry: { phase: "cut-skip"; reason: string }): void;
+    },
+    state: object, session: object, chunk: object, options: object,
+    pointers: { type: "text"; text: string }, claimOk: boolean, skip: (reason: string) => typeof CUT_SKIPPED,
+  ) => typeof CUT_SKIPPED | { checkpointMessage: CheckpointMessage; framedTokens: number; afterCommit(): void };
+  export function checkTurnEndCommit(
+    this: { recordDecision(state: object, entry: { phase: "cut-skip"; reason: "turn-end-low-gain" }): void },
+    state: object,
+    chunk: { tokens: number; prefix: number; framedTokens: number },
+    options: { totalTokens: number; drain: boolean; turnEnd?: TurnEndGuard },
+  ): typeof CUT_SKIPPED | undefined;
+  export const CHECKPOINT_PREAMBLE: string;
+  export const MARK: string;
+  export function makeSpineCheckpoint<Block, Source extends { kind: string }>(
+    blocks: Block[], source: Source,
+  ): { role: "user"; source: Source; content: Array<{ type: "text"; text: string } | Block> };
+  export function bindMaintenance(services: object, synchronous: boolean): {
+    tryMidTurnCut(event: object, revision: number): void | Promise<void>;
+    finishTurn(agent: object, events: unknown[], options: object): boolean | null | Promise<boolean | null>;
+  };
   export function reserveStep(session: { id: string }, phase: "mid-turn" | "turn-end", seq: number):
     { committed: boolean; finish(): void } | null;
   type Todo = { index: number; open: boolean };
   export function visibleTodoUpdates(session: unknown, nodes: number[]): Todo[];
   export function protectedTodoIndex(updates: Todo[], start: number, end: number): number;
   export interface DrainNote { kind: "cut"; saved: number }
+  export interface TurnEndGuard {
+    minGain: number;
+    maxRewriteRatio: number;
+    keepRoundTokens: number;
+    id: string;
+    following?: DrainNote[];
+    fallbackFollowing?: DrainNote[];
+    residualBound?: number;
+  }
   interface DrainBatch { estimatedSaved: number; estimatedRewrite: number }
   export function routePressureLimit(agent: unknown, config: unknown, request?: unknown): number;
   export function roomToDefer(agent: unknown, config: unknown, settings: unknown, total: number, growth: number): boolean;

@@ -3,6 +3,7 @@ import { sha256Hex } from "../cutter/encoding.js";
 import { AGY_CONTEXT_TOOL_NAME } from "../economics/penro-ingress.js";
 import { POLICY_PRIORS, SessionEstimators } from "../upstream/penro-estimators.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
+import { isOfficialTarget } from "./read.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { CheckpointState, LiveCompactSettings, ProgressAnchor, SessionRuntimeState } from "../types.js";
 
@@ -15,7 +16,15 @@ function historicalData(data: object): string {
   return JSON.stringify(data).replaceAll("<", "\\u003c").replaceAll(">", "\\u003e");
 }
 
-function available(store: ISpineStore, sessionId: string, target: string) {
+function available(store: ISpineStore, sessionId: string, target: string, checkpoint?: CheckpointState) {
+  if (isOfficialTarget(target) || target.startsWith("cut:official_")) {
+    const state = checkpoint ?? store.updateCheckpoint(sessionId, current => current);
+    const entry = state.officialBackups?.find(row => row.target === target || row.refId === target);
+    const blob = store.getScopedBlob(entry?.refId ?? target, sessionId, false);
+    if (!blob) return false;
+    if (entry) return entry.sha256 === blob.sha256 && blob.toolName === "native-compaction";
+    return target.startsWith("cut:official_") && JSON.parse(blob.metaJson).officialBackup !== true;
+  }
   const match = /^(ingress|cut|fold):(.+)$/.exec(target);
   return !!match && validArchiveId(match[1]!, match[2]!) && target !== "fold:index"
     && !!store.getScopedBlob(target, sessionId, false);
@@ -76,7 +85,8 @@ function recentSteps(file?: string): Step[] {
     const lines = bytes.toString("utf8", 0, length).split("\n");
     if (start) lines.shift();
     for (const line of lines) {
-      if (!line.includes("CHECKPOINT") && !line.includes("input_tokens") && !line.includes("cache_read_tokens")) continue;
+      if (!line.includes("CHECKPOINT") && !line.includes("input_tokens") &&
+          !line.includes("cache_read_tokens") && !line.includes("cache_write_tokens")) continue;
       let row;
       try { row = JSON.parse(line); } catch { continue; }
       const index = row?.step_index;
@@ -99,9 +109,10 @@ function recentSteps(file?: string): Step[] {
   return steps;
 }
 
-function directory(store: ISpineStore, sessionId: string, anchor?: ProgressAnchor): string | undefined {
+function directory(store: ISpineStore, sessionId: string, state: CheckpointState): string | undefined {
+  const anchor = state.anchor;
   const checkpoint = anchor && {
-    ...anchor, archives: anchor.archives?.filter(target => available(store, sessionId, target)),
+    ...anchor, archives: anchor.archives?.filter(target => available(store, sessionId, target, state)),
   };
   const named = new Set(checkpoint?.archives);
   const pointers = store.recentArchivePointers(sessionId)
@@ -175,8 +186,8 @@ export function checkpointMessage(
       state.warned = false;
       state.promptTokens = undefined;
     }
-    if (confirmed || (advanced && !alreadyDelivered)) return directory(store, id, state.anchor);
-    if (settings.frozen || state.warned || hasReceipt) return;
+    if (confirmed || (advanced && !alreadyDelivered)) return directory(store, id, state);
+    if (settings.frozen || state.warned || (hasReceipt && state.awaitingTranscript)) return;
     const fromBridge = !steps.length && bridge?.latestFromUsage;
     const prompt = fromBridge ? bridge.latest : state.promptTokens;
     if (!Number.isSafeInteger(prompt) || prompt <= 0) return;

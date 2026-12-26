@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-  applySessionControl, executeUpstreamContextTool, hydratePenroRuntime, loadSettings, openSpineStore, serializePenroRuntime,
+  applyGeminiLocalCuts, applySessionControl, executeUpstreamContextTool, hydratePenroRuntime, loadSettings, openSpineStore, serializePenroRuntime,
 } from "../dist/agy-live-compact.mjs";
 
 const bundle = fileURLToPath(new URL("../dist/agy-live-compact.mjs", import.meta.url));
@@ -68,6 +68,13 @@ test("in-session warning uses bounded positive model growth and resets only on a
   assert.deepEqual(store.updateCheckpoint(id, state => state.deltas), Array(20).fill(100));
   append(model(27, 438000));
   assert.match(JSON.stringify(hook()), /threshold 438000/);
+});
+
+test("a model step reporting only cache writes contributes to checkpoint pressure", async t => {
+  const { append, hook } = await fixture(t);
+  append({ type: "PLANNER_RESPONSE", source: "MODEL", step_index: 1, cache_write_tokens: 450000 });
+  assert.match(JSON.stringify(hook()), /Context pressure: 450000 tokens/);
+  assert.deepEqual(hook(), {});
 });
 
 test("historical compaction, quoted markers and large transcript tails do not resurrect an old checkpoint", async t => {
@@ -137,6 +144,31 @@ test("PreInvocation saves through the bound MCP tool and restores only the curre
   append(checkpoint(3));
   assert.match(JSON.stringify(hook()), /Finished parser/);
   assert.deepEqual(hook(), {});
+});
+
+test("a matched Bridge receipt and transcript settle native compaction once when the wire omits its wrapper", async t => {
+  const { id, store, settings, hook, append } = await fixture(t);
+  const config = { ...settings, minTokens: 1, stageFold: false };
+  const session = store.touchGatewayLease(id, 60000);
+  const runtime = hydratePenroRuntime(config);
+  runtime.checkpoint = { pending: true, id: "receipt-A" };
+  session.penroStateJson = serializePenroRuntime(runtime);
+  store.upsertSessionState(session);
+  const send = text => applyGeminiLocalCuts({
+    session_id: id, contents: [{ role: "user", parts: [{ text }] }],
+  }, config, store);
+  const persisted = () => JSON.parse(store.getSessionState(id).penroStateJson);
+  hook();
+  assert.notEqual(send("no transcript yet").skipReason, "official-compaction-skip-once");
+  assert.equal(persisted().checkpoint.pending, true);
+  append(checkpoint(10));
+  hook();
+  assert.equal(send("continue after summary").skipReason, "official-compaction-skip-once");
+  assert.equal(persisted().checkpoint.pending, false);
+  assert.notEqual(send("<CONTEXT_SUMMARY>late wrapper</CONTEXT_SUMMARY>").skipReason, "official-compaction-skip-once");
+  assert.equal(persisted().state.nativeCompactions, 1);
+  append(model(11, 448000));
+  assert.match(JSON.stringify(hook()), /live_compact_checkpoint/);
 });
 
 test("checkpoint validation, freeze and fallback recovery with a late transcript", async t => {

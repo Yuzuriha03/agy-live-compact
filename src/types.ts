@@ -36,7 +36,8 @@ export interface LiveCompactSettings {
   turnEndMinGain?: number;
   cardUsage: boolean;
   thresholdRatio: number;
-  summaryTriggerRatio?: number;
+  auto?: boolean;
+  modelPolicies?: Array<{ provider: string; model: string; thresholdRatio?: number; headroomTokens?: number }>;
   headroomTokens: number;
   retainTokens: number;
   retainRatio?: number;
@@ -75,6 +76,7 @@ export interface HookCommonInput {
 }
 
 export interface PostToolUseInput extends HookCommonInput {
+  resultMeta?: Record<string, unknown>;
   ptcDispatches?: import("./economics/penro-ingress.js").IngressPtcDispatch[];
   stepIdx?: number;
   toolName?: string;
@@ -119,6 +121,17 @@ export interface ProgressAnchor {
 // must never overwrite a newly saved anchor or rearm a delivered notice.
 export interface CheckpointState {
   anchor?: ProgressAnchor;
+  officialBackups?: Array<{
+    target: string;
+    refId?: string;
+    sha256: string;
+    responseSha256?: string;
+    summarySha256: string;
+  }>;
+  l3?: {
+    attachment: string;
+    counts: { requests: number; evaluations: number; notices: number; submissions: number; commits: number };
+  };
   checkpointStep?: number;
   modelStep?: number;
   promptTokens?: number;
@@ -126,6 +139,15 @@ export interface CheckpointState {
   warned?: boolean;
   bridgeCheckpoint?: string;
   awaitingTranscript?: boolean;
+  hookReceipts?: string[];
+  hookReadIngress?: string[];
+  hookPtcExclusions?: string[];
+  hookPtcSearches?: Array<{
+    binding: string;
+    stepIdx?: number;
+    dispatches: Array<{ type: string; name: string; subCallId: string; isError?: false }>;
+  }>;
+  hookNotices?: Array<[string, number]>;
 }
 
 export interface ArchivePointer {
@@ -207,6 +229,9 @@ export interface CommittedFoldSpanPlan {
   append?: boolean;
   isDeleted?: boolean;
   receiptCallId?: string;
+  receiptAction?: string;
+  receiptFingerprint?: string;
+  receiptUserHash?: string;
   target: string;
   compactionId: string;
   startId: string;
@@ -214,11 +239,13 @@ export interface CommittedFoldSpanPlan {
   startMsgFp: string;
   endMsgFp: string;
   msgFps?: string[];
+  predecessorHash?: string;
   checkpointText: string;
-  removedTokens: number;
-  summaryTokens: number;
+  // Older pending plans included a second copy of the upstream fold price.
+  removedTokens?: number;
+  summaryTokens?: number;
   summaryTextTokens?: number;
-  observation: {
+  observation?: {
     kind: "fold" | "append" | "delete" | "correction";
     removedTokens: number;
     summaryTokens: number;
@@ -242,12 +269,15 @@ export interface PendingStageFoldRecord {
 }
 
 export interface SerializedSurfaceGroupMessage {
+  resultOrdinal?: number;
   isDeleted?: boolean;
   isError?: boolean;
   role: "user" | "assistant" | "tool";
   toolCallId?: string;
   text: string;
   calls?: Array<{ id: string; name: string; arguments: string }>;
+  /** Mixed assistant messages store text separately, with calls at these UTF-16 offsets. */
+  callOffsets?: number[];
   isCheckpoint?: boolean;
   foldId?: string;
   compactionId?: string;
@@ -255,6 +285,9 @@ export interface SerializedSurfaceGroupMessage {
 }
 
 export interface SerializedSurfaceGroup {
+  /** Ordered event fingerprints when one Gemini message carries multiple results. */
+  eventFps?: string[];
+  genuineUser?: boolean;
   id: string;
   kind: "user" | "work" | "summary";
   complete: boolean;
@@ -332,7 +365,11 @@ export interface SpineStatsSummary {
   bridgeActiveSessions: number;
 }
 
+// Host-only occurrence of a repeated call ID. Symbols stay off the wire.
+export const RESULT_ORDINAL = Symbol("resultOrdinal");
+
 export interface GeminiPart {
+  [RESULT_ORDINAL]?: number;
   text?: string;
   thought?: boolean;
   thoughtSignature?: string;
@@ -344,6 +381,7 @@ export interface GeminiPart {
   functionResponse?: {
     id?: string;
     name: string;
+    meta?: Record<string, unknown>;
     response?: Record<string, unknown>;
   };
   [key: string]: unknown;
@@ -352,6 +390,7 @@ export interface GeminiPart {
 export interface GeminiContent {
   role: "user" | "model";
   parts: GeminiPart[];
+  interrupted?: boolean;
 }
 
 export interface GeminiRequestInner {

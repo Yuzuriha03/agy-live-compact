@@ -6,6 +6,7 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { estimateMessage } from "../src/upstream/token-meter/estimate.js";
 import {
   applyGeminiLocalCuts, executeUpstreamContextTool, loadSettings, openSpineStore, startSpineBridge,
 } from "../dist/agy-live-compact.mjs";
@@ -28,7 +29,7 @@ async function fixture(t) {
   const prior = { SPINE_SHADOW_DIR: process.env.SPINE_SHADOW_DIR, SPINE_THUNDER: process.env.SPINE_THUNDER };
   process.env.SPINE_SHADOW_DIR = root;
   process.env.SPINE_THUNDER = "1";
-  writeFileSync(join(root, "settings.json"), JSON.stringify({ autoStartBridge: false, stageFold: false }));
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ autoStartBridge: false, stageFold: false, minTokens: 1 }));
   const settings = loadSettings();
   const store = await openSpineStore(root);
   t.after(() => {
@@ -97,7 +98,24 @@ test("Code Assist summary uses one upstream call, keeps its tail and archives an
     const next = await post(after);
     assert.equal(next.get("x-spine-skip-reason"), "official-compaction-skip-once");
     assert.ok(Number(next.get("x-spine-tokens-before")) < 1000);
+    const summary = calls.at(-1).request.contents[0].parts[0].text;
+    const target = summary.match(/\[shadow:(official:\d+-[a-f0-9]{8})\]/)?.[1];
+    assert.ok(target, summary);
+    assert.match(summary, /Call mcp_agy-live-compact_spine_context/);
+    assert.match(summary, /Never invent or redefine missing codebooks/);
+    assert.ok(summary.endsWith("</CONTEXT_SUMMARY>"));
+    assert.equal(store.recentArchivePointers(conversation)[0].target, target);
+    const tool = (action, args) => executeUpstreamContextTool(action, { conversationId: conversation, ...args }, store, settings);
+    const page = await tool("read", { target, query: "SKY-7106" });
+    assert.equal(page.isError, undefined, page.text);
+    assert.deepEqual(JSON.parse(JSON.parse(page.text).lines[0].text), history);
+    const index = await tool("read", { target: "fold:index" });
+    assert.ok(index.text.includes(target), index.text);
+    assert.equal(JSON.parse((await tool("find", { queries: ["SKY-7106"] })).text).archiveMatches[0].refId, target);
+    assert.equal((await tool("read", { conversationId: "other", target })).isError, true);
     assert.equal((await post(after)).get("x-spine-tokens-before"), "90000");
+    assert.equal(calls.at(-1).request.contents[0].parts[0].text, summary);
+    assert.equal(store.updateCheckpoint(conversation, state => state.officialBackups.length), 1);
 
     // Replaying the same checkpoint request cannot re-arm the skip. An actual
     // new checkpoint with identical summary text and position must do so.
@@ -109,6 +127,61 @@ test("Code Assist summary uses one upstream call, keeps its tail and archives an
     assert.equal(reset.get("x-spine-skip-reason"), "official-compaction-skip-once");
     assert.ok(Number(reset.get("x-spine-tokens-before")) < 1000);
     assert.equal((await post(after)).get("x-spine-tokens-before"), "90000");
+  } finally {
+    await bridge.closeAll();
+    await new Promise(resolve => upstream.close(resolve));
+  }
+});
+
+test("Gemini official references require a completed response and the matching summary", async t => {
+  const { store, settings } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const history = [user("T1 = pending approval")];
+  const summary = "<summary>Retain T1</summary>";
+  const key = "cut:official_" + createHash("sha256").update("# spine-session " + conversation + "\n" +
+    JSON.stringify(history)).digest("hex").slice(0, 24);
+  const messages = [];
+  let finishReason = "MAX_TOKENS";
+  const upstream = http.createServer(async (req, res) => {
+    let raw = "";
+    for await (const part of req) raw += part;
+    messages.push(JSON.parse(raw).contents);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ candidates: [{ finishReason, content: { parts: [{ text: summary }] } }] }));
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const bridge = await startSpineBridge({
+    host: "127.0.0.1", port: 0, geminiApiUpstream: "http://127.0.0.1:" + upstream.address().port,
+  });
+  const send = async (contents, requestType) => {
+    const url = "http://127.0.0.1:" + bridge.address().port + "/v1beta/models/gemini-2.5-pro:generateContent";
+    const res = await fetch(url, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ session_id: conversation, contents, requestType }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).candidates[0].content.parts[0].text, summary);
+    return messages.at(-1)[0].parts[0].text;
+  };
+  const tool = (action, args) => executeUpstreamContextTool(action, { conversationId: conversation, ...args }, store, settings);
+  const compact = () => send([...history, ...tail], "checkpoint");
+  const resume = text => send([user("<CONTEXT_SUMMARY>" + text + "</CONTEXT_SUMMARY>"), user("continue")], "agent");
+  try {
+    await compact();
+    assert.ok(store.getScopedBlob(key, conversation, false));
+    assert.equal((await tool("read", { target: key })).isError, true);
+    assert.deepEqual(store.recentArchivePointers(conversation), []);
+    assert.doesNotMatch(await resume("Retain T1"), /shadow:official:/);
+    finishReason = "STOP";
+    await compact();
+    assert.doesNotMatch(await resume("Retain T2"), /shadow:official:/);
+    const target = (await resume("Retain T1")).match(/\[shadow:(official:\d+-[a-f0-9]{8})\]/)?.[1];
+    assert.ok(target);
+    assert.match((await tool("read", { target })).text, /pending approval/);
+    assert.equal((await tool("checkpoint", { summary: "record original", archives: [target] })).isError, undefined);
+    assert.equal(store.deleteBlob(key, conversation), true);
+    assert.equal((await tool("read", { target })).isError, true);
+    assert.doesNotMatch(await resume("Retain T1"), /shadow:official:/);
   } finally {
     await bridge.closeAll();
     await new Promise(resolve => upstream.close(resolve));
@@ -139,12 +212,13 @@ test("The default summary path and backup failure preserve this native compactio
   const disabled = applyGeminiLocalCuts(input, settings, store);
   assert.equal(disabled.thunderMode, "passthrough");
   assert.deepEqual(disabled.payload, original);
+  assert.equal(store.getStats(settings).byKind.cut.count, 1);
   process.env.SPINE_THUNDER = "1";
   t.mock.method(store, "saveBlob", () => ({ ok: false, reason: "budget" }));
   const result = applyGeminiLocalCuts(input, settings, store);
   assert.equal(result.skipReason, "native-summary-backup-failed");
   assert.deepEqual(result.payload, original);
-  assert.equal(store.getStats(settings).byKind.cut.count, 0);
+  assert.equal(store.getStats(settings).byKind.cut.count, 1);
 });
 
 test("the host checkpoint discriminator protects ordinary generations and unknown checkpoint formats", async t => {
@@ -198,33 +272,214 @@ test("find surfaces distinct literals on the same long archived line and its col
 test("1.2.4 uses the default bounded summary only above 82% and only with an intact backup", async t => {
   const { store, settings } = await fixture(t);
   process.env.SPINE_THUNDER = "0";
-  const cfg = { ...settings, contextWindow: 10_000 };
+  const cfg = { ...settings, contextWindow: 10_000, thresholdRatio: 0.5 };
   const request = count => payload([user("a".repeat((count - 8) * 4)), ...tail], "checkpoint");
   assert.equal(applyGeminiLocalCuts(request(8200), cfg, store).skipReason, "native-summary");
+  assert.equal(store.getStats(settings).byKind.cut.count, 1);
   const oversized = request(8201);
-  const slim = applyGeminiLocalCuts(oversized, cfg, store);
+  const slim = applyGeminiLocalCuts(oversized, { ...cfg, thresholdRatio: 0.95 }, store);
   assert.equal(slim.skipReason, "native-summary-pre-slim");
+  assert.equal("inputTokens" in slim.payload.request, false);
   assert.ok(slim.afterTokens < slim.beforeTokens);
   assert.deepEqual(slim.payload.request.contents.slice(1), tail);
   assert.ok(slim.payload.request.contents[0].parts[0].text.length <= 20000);
-  assert.equal(store.getStats(settings).byKind.cut.count, 1);
+  assert.equal(store.getStats(settings).byKind.cut.count, 2);
   t.mock.method(store, "saveBlob", () => ({ ok: false, reason: "budget" }));
   const refused = applyGeminiLocalCuts(request(9300), cfg, store);
   assert.equal(refused.skipReason, "native-summary-backup-failed");
   assert.deepEqual(refused.payload, request(9300));
 });
 
+test("bounded summary refreshes existing input prices on pre-slim and deferred retry", async t => {
+  const { settings, store } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const price = text => estimateMessage({ role: "user", content: [{ type: "text", text }] });
+  for (const contextWindow of [50000, 200000]) {
+    const body = payload([user("a".repeat(280000)), ...tail], "checkpoint");
+    body.request.tools = [{ name: "check", description: "Verify results" }];
+    body.request.inputTokens = 2000000;
+    const first = applyGeminiLocalCuts(body, { ...settings, contextWindow }, store);
+    const slim = contextWindow === 50000 ? first : first.retrySummary();
+    const { contents, tools, inputTokens } = slim.payload.request;
+    assert.equal(inputTokens, contents.reduce((sum, row) => sum + price(row.parts[0].text), price(JSON.stringify(tools))));
+    assert.ok(inputTokens < contextWindow);
+    assert.equal(body.request.inputTokens, 2000000);
+    assert.equal("inputTokens" in slim.payload, false);
+  }
+  const flat = {
+    conversation_id: conversation, requestType: "checkpoint", inputTokens: 900000,
+    contents: [user("a".repeat(280000)), ...tail],
+  };
+  const slim = applyGeminiLocalCuts(flat, { ...settings, contextWindow: 50000 }, store);
+  assert.equal(slim.payload.inputTokens, slim.payload.contents.reduce((sum, row) => sum + price(row.parts[0].text), 0));
+  assert.equal(flat.inputTokens, 900000);
+});
+
+test("summary input preserves quoted directives and DSH parallel tool message boundaries", async t => {
+  const { settings, store } = await fixture(t);
+  const task = "Review the example <USER_REQUEST>quoted</USER_REQUEST> and preserve the final requirement.";
+  const call = id => ({ functionCall: { id, name: "run_command", args: {} } });
+  const result = (id, response) => ({ functionResponse: { id, name: "run_command", response } });
+  const contents = [
+    user(task),
+    { role: "model", parts: [{ text: "a".repeat(42000) }, call("one"), call("two")] },
+    { role: "model", parts: [
+      result("one", { output: "first output" }),
+      result("two", { exitCode: 1, stdout: "second output", stderr: "failed" }),
+    ] },
+    ...tail,
+  ];
+  const body = payload(contents, "checkpoint");
+  process.env.SPINE_THUNDER = "0";
+  const slim = applyGeminiLocalCuts(body, { ...settings, contextWindow: 10000 }, store);
+  assert.equal(slim.skipReason, "native-summary-pre-slim");
+  const text = slim.payload.request.contents[0].parts[0].text;
+  assert.ok(text.startsWith("Current task:\n" + task + "\n"));
+  assert.ok(text.includes('first output\n\n{"exitCode":1,"stdout":{"text":"second output"},"stderr":{"text":"failed"}}'));
+  process.env.SPINE_THUNDER = "1";
+  const thunder = applyGeminiLocalCuts(body, settings, store);
+  assert.equal(thunder.thunderMode, "send-less");
+  assert.ok(thunder.payload.request.contents[0].parts[0].text.startsWith(task + "\n"));
+});
+
+test("a frozen checkpoint cannot replace the current generation or its usage", async t => {
+  const { settings, store } = await fixture(t);
+  const frozen = { ...settings, frozen: true };
+  const first = applyGeminiLocalCuts(payload([user("inspect")]), frozen, store);
+  const before = store.getSessionState(conversation);
+  assert.equal(before.totalTokensEst, first.afterTokens);
+  const checkpoint = payload([user("inspect"), ...tail], "checkpoint");
+  const outcome = applyGeminiLocalCuts(checkpoint, frozen, store);
+  assert.equal(outcome.payload, checkpoint);
+  assert.equal(outcome.requestFingerprint, undefined);
+  const after = store.getSessionState(conversation);
+  assert.equal(after.totalTokensEst, before.totalTokensEst);
+  assert.equal(after.penroStateJson, before.penroStateJson);
+  assert.equal(store.recentArchivePointers(conversation).length, 0);
+});
+
+test("a deferred overflow retry requires the original verified backup to still exist", async t => {
+  const { settings, store } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const body = payload([user("a".repeat(280000)), ...tail], "checkpoint");
+  const outcome = applyGeminiLocalCuts(body, { ...settings, contextWindow: 200000 }, store);
+  assert.equal(typeof outcome.retrySummary, "function");
+  const ref = store.recentArchivePointers(conversation).find(item => item.target.startsWith("cut:official_"));
+  assert.equal(store.deleteBlob(ref.target, conversation), true);
+  const retry = outcome.retrySummary();
+  assert.equal(retry.skipReason, "native-summary-backup-failed");
+  assert.equal(retry.payload, body);
+  assert.equal(retry.afterTokens, outcome.beforeTokens);
+});
+
+test("official backups restore only verified, uniquely paired tool excerpts in the same session", async t => {
+  const { settings, store } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const original = "head\noriginal only\ntail";
+  const excerpt = "head\n[... tool result middle pruned ...]\ntail";
+  const pair = (id, output, name = "read_file", args = {}) => [
+    { role: "model", parts: [{ functionCall: { id, name, args } }] },
+    { role: "model", parts: [{ functionResponse: { id, name, response: { output } } }] },
+  ];
+  const ids = ["same", "dup", "wrong", "tool", "quoted", "wrong-tail", "bare", "missing-call"];
+  const command = (id, output, line) => pair(id, output, "run_command", { CommandLine: line });
+  const first = [
+    user("inspect"), ...ids.flatMap(id => pair(id, original)),
+    ...command("changed", original, "run1"), ...command("by-name", original, "run1"),
+  ];
+  applyGeminiLocalCuts(payload(first), { ...settings, localCut: true, ingressOffload: false }, store);
+  assert.equal(store.getScopedBlob("raw:same", conversation, false).rawText, original);
+  assert.ok(store.saveBlob({ conversationId: "other", refId: "raw:foreign", toolName: "read_file",
+    rawText: original, kind: "cut", meta: { rawToolResult: true } }).ok);
+  assert.ok(store.saveBlob({ conversationId: conversation, refId: "raw:legacy", toolName: "read_file",
+    rawText: original, kind: "cut", meta: { rawToolResult: true } }).ok);
+  const legacy = await executeUpstreamContextTool("read", { conversationId: conversation, target: "legacy" }, store, settings);
+  assert.match(legacy.text, /original only/);
+  const byName = command("by-name", excerpt, "run1");
+  delete byName[1].parts[0].functionResponse.id;
+  const history = [
+    user(excerpt), ...pair("same", excerpt), ...pair("dup", excerpt), ...pair("dup", excerpt),
+    ...pair("wrong", "bad " + excerpt), ...pair("tool", excerpt, "run_command"),
+    ...pair("quoted", excerpt.replace("\n[", " [")), ...pair("foreign", excerpt),
+    ...pair("wrong-tail", excerpt + " changed"), ...pair("bare", excerpt.split("\n")[1]),
+    pair("missing-call", excerpt)[1], ...pair("legacy", excerpt),
+    ...command("changed", excerpt, "run999"), ...byName,
+  ];
+  const body = payload([...history, ...tail], "checkpoint");
+  const before = structuredClone(body);
+  const outcome = applyGeminiLocalCuts(body, settings, store);
+  assert.deepEqual(outcome.payload, before);
+  const ref = store.recentArchivePointers(conversation).find(item => item.target.startsWith("cut:official_"));
+  const backup = store.getScopedBlob(ref.target, conversation, false).rawText;
+  const restored = JSON.parse(backup.slice(backup.indexOf("\n") + 1));
+  const expected = structuredClone(history);
+  expected[2].parts[0].functionResponse.response.output = original;
+  expected.at(-1).parts[0].functionResponse.response.output = original;
+  assert.deepEqual(restored, expected);
+});
+
+test("checkpoint restoration disambiguates Hook steps and identical ingress/raw bodies", async t => {
+  const { settings, store } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const id = "reuse";
+  const history = output => [
+    user("inspect"),
+    { role: "model", parts: [{ functionCall: { id, name: "read_file", args: { Path: "a" } } }] },
+    { role: "model", parts: [{ functionResponse: { id, name: "read_file", response: { output } } }] },
+  ];
+  const original = "head\n" + "example line of evidence\n".repeat(3000) + "tail";
+  const first = applyGeminiLocalCuts(payload(history(original)), {
+    ...settings, engineMode: "cloud", ingressOffload: true, stageFold: false,
+  }, store);
+  const preview = first.payload.request.contents[2].parts[0].functionResponse.response.output;
+  assert.match(preview, /shadow:ingress:reuse/);
+  const seed = history("other");
+  seed[1].parts[0].functionCall.id = seed[2].parts[0].functionResponse.id = "seed";
+  applyGeminiLocalCuts(payload(seed), { ...settings, localCut: true, ingressOffload: false }, store);
+  const { rawCallBinding } = JSON.parse(store.getScopedBlob("raw:seed", conversation, false).metaJson);
+  assert.ok(rawCallBinding);
+  const add = (stepIdx, rawText, isError = false) => {
+    assert.ok(store.saveBlob({
+      refId: "raw:reuse" + (stepIdx === 2 ? "" : "#S" + stepIdx), conversationId: conversation,
+      kind: "cut", toolName: "read_file", isError, rawText,
+      meta: { rawToolResult: true, rawCallBinding, stepIdx },
+    }).ok);
+  };
+  let task = 0;
+  const archived = output => {
+    const contents = history(output);
+    contents[0] = user("checkpoint " + ++task);
+    const request = payload([...contents, ...tail], "checkpoint");
+    const outcome = applyGeminiLocalCuts(request, settings, store);
+    assert.equal(outcome.payload.request.contents[2].parts[0].functionResponse.response.output, output);
+    const ref = store.recentArchivePointers(conversation).find(item => item.target.startsWith("cut:official_"));
+    const backup = store.getScopedBlob(ref.target, conversation, false).rawText;
+    return JSON.parse(backup.slice(backup.indexOf("\n") + 1))[2].parts[0].functionResponse.response.output;
+  };
+  const excerpt = "head\n[... tool result middle pruned ...]\ntail";
+  add(2, original);
+  add(5, "head\nerror\ntail", true);
+  assert.equal(archived(excerpt), original);
+  add(9, "head\ndifferent\ntail");
+  assert.equal(archived(excerpt), excerpt);
+  assert.equal(archived(excerpt.replace("head", "head\ndiff")), "head\ndifferent\ntail");
+  assert.equal(archived(preview), original);
+  assert.equal(archived("changed " + preview), "changed " + preview);
+});
+
 test("a large unshortened checkpoint retries one confirmed overflow, never other errors", async t => {
   const { store, settings } = await fixture(t);
   process.env.SPINE_THUNDER = "0";
   const calls = [];
-  let message = "maximum context length exceeded";
+  let error = { message: "maximum context length exceeded" };
+  let status = 400;
+  let contentType = "application/json";
   const upstream = http.createServer(async (req, res) => {
     let data = "";
     for await (const chunk of req) data += chunk;
     calls.push(JSON.parse(data));
-    res.writeHead(400, { "content-type": "application/json" });
-    res.end(JSON.stringify({ error: { message } }));
+    res.writeHead(status, { "content-type": contentType });
+    res.end(JSON.stringify({ error }));
   });
   await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const bridge = await startSpineBridge({
@@ -237,16 +492,37 @@ test("a large unshortened checkpoint retries one confirmed overflow, never other
     });
     const overflow = await post();
     assert.equal(overflow.headers.get("x-spine-skip-reason"), "native-summary-overflow-retry");
-    assert.equal((await overflow.json()).error.message, message);
+    assert.deepEqual((await overflow.json()).error, error);
     assert.equal(calls.length, 2);
     assert.deepEqual(calls[0], body);
     assert.ok(calls[1].request.contents[0].parts[0].text.length < body.request.contents[0].parts[0].text.length);
     assert.deepEqual(calls[1].request.contents.slice(1), tail);
-    message = "invalid tool schema";
+    error = { message: "invalid tool schema" };
     const other = await post();
     assert.equal(other.status, 400);
-    assert.equal((await other.json()).error.message, message);
+    assert.deepEqual((await other.json()).error, error);
     assert.equal(calls.length, 3);
+    status = 500;
+    error = { code: "CONTEXT_LENGTH_EXCEEDED" };
+    const serverOverflow = await post();
+    assert.equal(serverOverflow.headers.get("x-spine-skip-reason"), "native-summary-overflow-retry");
+    assert.deepEqual((await serverOverflow.json()).error, error);
+    assert.equal(calls.length, 5);
+    assert.deepEqual(calls[3], body);
+    assert.deepEqual(calls[4], calls[1]);
+    for (const [type, failure] of [
+      ["application/json", { message: "internal server error" }],
+      ["application/json", { status: "CANCELLED", message: "maximum context length exceeded" }],
+      ["text/event-stream; charset=utf-8", { code: "CONTEXT_LENGTH_EXCEEDED" }],
+    ]) {
+      contentType = type;
+      error = failure;
+      const prior = calls.length;
+      const res = await post();
+      assert.equal(res.status, 500);
+      assert.deepEqual((await res.json()).error, error);
+      assert.equal(calls.length, prior + 1);
+    }
     assert.equal(store.getStats(settings).byKind.cut.count, 1);
   } finally {
     await bridge.closeAll();

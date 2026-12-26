@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   applyGeminiLocalCuts,
   evaluateIngressOffload,
+  extractGeminiUsageMetadata,
   hydratePenroRuntime,
   loadSettings,
   observeProviderUsage,
@@ -59,6 +60,22 @@ function anchorBaseConversation() {
   ];
 }
 
+function maintenanceConversation() {
+  const contents = [user("task")];
+  for (let n = 1; n <= 4; n++) {
+    const tool = { name: "run_command", id: "call_" + n };
+    contents.push(
+      { role: "model", parts: [{ functionCall: { ...tool, args: { command: "run " + n } } }] },
+      { role: "user", parts: [{ functionResponse: {
+        ...tool, response: { output: ("worker " + n + " log line\n").repeat(1700) },
+      } }] },
+    );
+  }
+  return contents;
+}
+
+const midTurnSettings = { localCut: true, midTurnCut: true, keepRounds: 1, minTokens: 1000, midTurnMinTokens: 1 };
+
 async function createFixture(t, overrides = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-token-meter-"));
   const settings = loadSettings({
@@ -105,7 +122,7 @@ async function createFixture(t, overrides = {}) {
   const send = (contents, options = {}) => {
     clock += 1_000;
     const opts = { sessionId: `meter-session-${++sequence}`, ...options };
-    return applyGeminiLocalCuts(payloadFor(contents, opts), settings, store, ROUTE, clock);
+    return applyGeminiLocalCuts(payloadFor(contents, opts), settings, store, opts.route ?? ROUTE, clock);
   };
 
   // Public stand-down entry point isolates the pure planner surface estimate.
@@ -211,6 +228,47 @@ test("mixed thought, text and parallel tool nodes cost [75, 334, 1008, 1008] and
   assertUnchangedSurface(outcome, contents);
 });
 
+for (const engineMode of ["local", "cloud"]) {
+  test(engineMode + " mid-turn pricing retains the system prefix while charging tool schemas once", async t => {
+    const fx = await createFixture(t, { ...midTurnSettings, engineMode });
+    const contents = maintenanceConversation();
+    const systemInstruction = { parts: [{ text: "Z".repeat(84_000) }] };
+    const tools = [{ functionDeclarations: [{ name: "run_command", description: "Run a command" }] }];
+    const systemTokens = 21_004;
+    const schemaTokens = Math.ceil(JSON.stringify(tools).length / 4) + 4;
+    const outcome = fx.send(contents, { requestExtra: { systemInstruction, tools } });
+    assert.equal(outcome.beforeTokens, fx.heuristic(contents) + systemTokens + schemaTokens);
+    assert.equal(outcome.newCuts, 1, outcome.skipReason);
+    const state = fx.sessionState(outcome);
+    assert.equal(state.rollingRewriteTokens, outcome.afterTokens - systemTokens - fx.heuristic([contents[0]]));
+    assert.deepEqual(outcome.payload.request.systemInstruction, systemInstruction);
+    assert.deepEqual(outcome.payload.request.tools, tools);
+    assert.equal(JSON.parse(state.surfaceGroupsJson)[0].id, "u000001");
+    assert.deepEqual(outcome.payload.request.contents.slice(-2), contents.slice(-2));
+  });
+}
+
+test("the upstream pre-step timeout cancels both synchronous and Bridge maintenance", async t => {
+  const fx = await createFixture(t, { ...midTurnSettings, engineMode: "local" });
+  const timeout = AbortSignal.timeout;
+  const timer = t.mock.method(AbortSignal, "timeout", ms =>
+    ms === 3000 ? AbortSignal.abort(new Error("expired pre-step")) : timeout(ms));
+  const contents = maintenanceConversation();
+  for (const mode of [undefined, "bridge"]) {
+    const payload = {
+      session_id: mode ?? "sync", model: "gemini-2.5-pro",
+      request: { contents, systemInstruction: { parts: [{ text: "Z".repeat(84_000) }] } },
+    };
+    const outcome = await applyGeminiLocalCuts(payload, fx.settings, fx.store, ROUTE, Date.now(), undefined, undefined, mode);
+    assert.equal(outcome.skipReason, "maintenance-aborted");
+    assert.equal(outcome.newCuts, 0);
+    assert.deepEqual(outcome.payload, payload);
+    assert.equal(fx.store.listCuts(outcome.conversationKey).length, 0);
+    assert.equal(fx.sessionState(outcome).rollingRewriteTokens, 0);
+  }
+  assert.equal(timer.mock.calls.filter(call => call.arguments[0] === 3000).length, 2);
+});
+
 test("a thought-only model message prices as one official reasoning message", async (t) => {
   const fx = await createFixture(t);
   const thoughtOnly = { role: "model", parts: [{ thought: true, text: "想".repeat(4_000) }] };
@@ -231,6 +289,28 @@ test("two user text blocks pay block overhead per block plus one role overhead",
   assert.equal(outcome.beforeTokens, expected);
   assert.equal(outcome.afterTokens, expected);
   assert.equal(fx.sessionState(outcome).totalTokensEst, expected);
+});
+
+test("partial usage updates reconcile independent counters, final zeros and multiline SSE frames", () => {
+  const first = { response: { usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 } } };
+  const last = { usageMetadata: { thoughtsTokenCount: 7, toolUsePromptTokenCount: 10 } };
+  const stream = [
+    "data: " + JSON.stringify(first),
+    "",
+    'data: {"usageMetadata":',
+    'data: {"thoughtsTokenCount":7,"toolUsePromptTokenCount":10}}',
+    "",
+    'data: {"usageMetadata":{"totalTokenCount":137}}',
+    "",
+    "data: [DONE]",
+  ].join("\r\n");
+  assert.deepEqual(extractGeminiUsageMetadata(stream), { promptTokens: 110, outputTokens: 27 });
+  const reset = { response: { usageMetadata: { candidatesTokenCount: 0, thoughtsTokenCount: 0 } } };
+  assert.deepEqual(extractGeminiUsageMetadata(JSON.stringify([first, last, reset])), { promptTokens: 110, outputTokens: 0 });
+  for (const end of [{ interrupted: true }, { response: { error: { code: 429 } } }]) {
+    assert.equal(extractGeminiUsageMetadata(JSON.stringify([first, end])), null);
+  }
+  assert.equal(extractGeminiUsageMetadata(JSON.stringify({ usageMetadata: { promptTokenCount: 1.5 } })), null);
 });
 
 test("provider usage anchor survives an unchanged real request resend without counting output twice", async (t) => {
@@ -360,6 +440,8 @@ test("model and request-header changes invalidate the old usage baseline", async
   const base = anchorBaseConversation();
   const cases = [
     { name: "model change", options: { model: "gemini-3-flash" } },
+    { name: "nested provider change", options: { requestExtra: { provider: "custom" } } },
+    { name: "HTTP provider change", options: { route: "/v1beta/models/gemini-2.5-pro:generateContent" } },
     {
       name: "systemInstruction change",
       pricesHeaderContent: true,

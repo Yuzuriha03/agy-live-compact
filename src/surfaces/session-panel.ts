@@ -1,4 +1,8 @@
 import { CATALOGS, LOCALE_NATIVE_NAMES } from "../i18n/index.js";
+import { ENGINE_VERSION } from "../storage/shadow-db.js";
+import { preferenceGroups } from "../config/preferences.js";
+import { BOOLEAN_DEFAULTS, NUMBER_MIN, OPTIONS, SELECT_DEFAULTS, settingScript } from "../upstream/client.js";
+import { DEFAULTS, ENGINE_DEFAULTS, HYBRID_DEFAULTS } from "../upstream/settings.js";
 
 function scriptData(value: unknown): string {
   return JSON.stringify(value).replace(/</g, "\\u003c");
@@ -176,6 +180,18 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   .adv-actions, .controls-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .adv-actions { margin-top: 16px; }
   .adv-status { margin-left: auto; }
+  #fix-field, .summary-note[data-invalid="true"] { color: var(--error); }
+  #routes { grid-column: 1 / -1; padding-inline: 12px; border-radius: var(--radius); background: var(--field); }
+  #routes[open] { padding-bottom: 10px; }
+  #routes-inactive, #disable-session { color: var(--warn); }
+  .route-row {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) auto;
+    gap: 4px 10px; align-items: end; margin-block: 10px;
+  }
+  .route-row input { margin-top: 4px; font-family: var(--mono); background-color: var(--surface); }
+  .route-row .error { margin: 0; grid-column: 1 / -1; }
+  .route-remove { font-size: 18px; line-height: 1; min-height: 32px; }
+  #routes-reset { margin-inline-start: auto; }
 
   .row-head { margin: 20px -9px 10px 0; }
   #session-count { margin-left: 6px; font-size: var(--caption); color: var(--muted); font-weight: var(--medium); }
@@ -195,7 +211,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   #detail { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
   .target-info { flex: 1 1 250px; min-width: 0; }
   .target-id { display: block; margin-top: 4px; }
-  .eyebrow, .current-preset, .stats dt { color: var(--muted); font-size: var(--caption); }
+  .eyebrow, .stats dt { color: var(--muted); font-size: var(--caption); }
   .badge { margin-left: 10px; font-size: var(--caption); color: var(--muted); }
   .preset-row { gap: 10px; margin-block: 18px; }
   .presets {
@@ -209,7 +225,12 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   .presets .preset-button[aria-pressed="true"] {
     background-color: var(--selected); color: var(--ink); font-weight: var(--semibold);
   }
-  .current-preset:empty { display: none; }
+  #freeze-toggle::before { content: "Ⅱ"; margin-inline-end: 5px; font-weight: var(--semibold); }
+  #freeze-toggle[data-frozen="true"]::before { content: "▶"; }
+  #session-advanced { margin-block: 8px; }
+  .disable-row { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
+  .disable-row .hint { flex: 1 1 16em; }
+  #session-preview { margin-top: 12px; }
   #freeze-confirmation { margin-top: 10px; padding: 12px; background: var(--field); border-radius: var(--radius); }
   #freeze-confirmation .controls-row { margin-top: 8px; }
   .layers { margin-top: 16px; width: 100%; border-collapse: collapse; font-size: var(--small); }
@@ -239,6 +260,9 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
     .totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   }
   @media (max-width: 540px) {
+    .route-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .route-row label { grid-column: 1; }
+    .route-remove { grid-column: 2; grid-row: 1 / 3; align-self: center; }
     .adv-status { flex-basis: 100%; }
     .presets { flex: 1 1 100%; }
     .preset-button { padding-inline: 6px; }
@@ -290,11 +314,24 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
           </select>
         </div>
         <p class="hint" data-i18n="settingsHint"></p>
-        <div id="advanced-groups"></div>
+        <div id="advanced-groups">
+          <details id="routes" class="field">
+            <summary id="routes-title"><span data-i18n="statelessResponsesRoutes"></span><span id="routes-count" class="summary-note"></span></summary>
+            <p class="field-hint" data-i18n="statelessResponsesRoutesHint"></p>
+            <p class="field-hint" id="routes-inactive" role="status" hidden></p>
+            <div id="route-rows"></div>
+            <div class="controls-row">
+              <button type="button" class="quiet" id="routes-add" data-i18n="addRoute" disabled></button>
+              <span id="routes-match" class="field-hint" data-i18n="routesMatch"></span>
+              <button type="button" class="reset-field" id="routes-reset" data-i18n="reset" disabled></button>
+            </div>
+          </details>
+        </div>
         <div class="adv-actions">
           <button id="advanced-save" type="button" class="action-button" disabled data-i18n="save"></button>
           <button id="advanced-discard" type="button" class="quiet" disabled data-i18n="discard"></button>
           <button id="advanced-reload" type="button" class="quiet" data-i18n="refresh"></button>
+          <button id="fix-field" type="button" class="quiet" hidden></button>
           <span id="advanced-status" class="adv-status" role="status" aria-live="polite"></span>
         </div>
         <p id="advanced-error" class="error" role="alert" hidden></p>
@@ -313,11 +350,12 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
           <code id="target-id" class="target-id"></code>
         </div>
         <div class="controls-row">
-          <button id="session-toggle" class="action-button" type="button" disabled></button>
-          <button id="freeze-toggle" class="quiet" type="button" aria-controls="freeze-confirmation" aria-expanded="false" disabled></button>
+          <button id="session-toggle" class="quiet" type="button" hidden disabled data-i18n="enableSession"></button>
+          <button id="freeze-toggle" class="action-button" type="button" aria-controls="freeze-confirmation" aria-expanded="false" disabled></button>
           <button id="refresh-status" class="quiet" type="button" disabled data-i18n="refreshStatus"></button>
         </div>
       </div>
+      <p id="session-preview" class="hint" role="status" hidden></p>
       <div id="freeze-confirmation" role="group" aria-labelledby="freeze-prompt" hidden>
         <p id="freeze-prompt" data-i18n="freezePrompt"></p>
         <div class="controls-row">
@@ -325,16 +363,24 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
           <button id="cancel-freeze" class="quiet" type="button" data-i18n="cancel"></button>
         </div>
       </div>
-      <div class="controls-row preset-row">
-        <span class="hint" id="preset-label" data-i18n="preset"></span>
-        <div class="presets" role="group" aria-labelledby="preset-label">
-          <button class="preset-button" type="button" data-preset="latest" title="latest" data-i18n="policyLatest" aria-pressed="false" disabled></button>
-          <button class="preset-button" type="button" data-preset="paper-v1" title="paper-v1" data-i18n="policyPaper" aria-pressed="false" disabled></button>
-          <button class="preset-button" type="button" data-preset="experimental" title="experimental" data-i18n="policyExperimental" aria-pressed="false" disabled></button>
+      <div id="session-data" hidden>
+      <details id="session-advanced">
+        <summary id="session-settings"><span data-i18n="sessionAdvanced"></span><span id="current-preset" class="summary-note"></span></summary>
+        <div class="controls-row preset-row">
+          <span class="hint" id="preset-label" data-i18n="preset"></span>
+          <div class="presets" role="group" aria-labelledby="preset-label">
+            <button class="preset-button" type="button" data-preset="latest" data-i18n="policyLatest" aria-pressed="false" disabled></button>
+            <button class="preset-button" type="button" data-preset="paper-v1" data-i18n="policyPaper" aria-pressed="false" disabled></button>
+            <button class="preset-button" type="button" data-preset="experimental" data-i18n="policyExperimental" aria-pressed="false" disabled></button>
+          </div>
+          <button id="inherit-preset" type="button" class="quiet" hidden></button>
         </div>
-        <span id="current-preset" class="current-preset"></span>
-        <button id="inherit-preset" type="button" class="quiet" hidden></button>
-      </div>
+        <p class="hint" id="policy-hint"></p>
+        <div class="controls-row disable-row" id="disable-row" hidden>
+          <button id="disable-session" class="quiet" type="button" disabled aria-describedby="disable-hint" data-i18n="disableSession"></button>
+          <p id="disable-hint" class="hint" data-i18n="disableHint"></p>
+        </div>
+      </details>
       <dl class="stats totals">
         <div><dt data-i18n="active"></dt><dd id="stat-active">—</dd></div>
         <div><dt data-i18n="peak"></dt><dd id="stat-peak">—</dd></div>
@@ -364,6 +410,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
           <tr><th scope="row" data-i18n="native"></th><td id="stat-native">—</td><td>—</td></tr>
         </tbody>
       </table>
+      </div>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
     <p id="error" class="error" role="alert" hidden></p>
@@ -372,6 +419,8 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
 <script>
 "use strict";
 const viewId = ${encodedId};
+${settingScript}
+const ROUTES = "statelessResponsesRoutes";
 const CATALOGS = ${scriptData(CATALOGS)};
 const LOCALE_NATIVE_NAMES = ${scriptData(LOCALE_NATIVE_NAMES)};
 const POLICY_LABELS = { latest: "policyLatest", "paper-v1": "policyPaper", experimental: "policyExperimental" };
@@ -385,35 +434,33 @@ function modeName(mode) {
   if (mode === "classic") return t("modeClassic");
   return mode;
 }
-const ADVANCED_GROUPS = [
-  { id: "controls", keys: [
-    ["showStatusPill", "showStatusPill", "bool", true, "showStatusPillHint"],
-  ]},
-  { id: "archive", keys: [
-    ["ingressOffload", "ingressOffload", "bool", true, "ingressOffloadHint"],
-    ["ingressMinTokens", "ingressMinTokens", "int", 0, "ingressMinTokensHint"],
-    ["stageFold", "stageFold", "bool", true, "stageFoldHint"],
-    ["penroPreset", "penroPreset", "select", "latest", "penroPresetHint"],
-    ["activeWorkHysteresis", "activeWorkHysteresis", "float", 2, "activeWorkHysteresisHint"],
-    ["foldConservatism", "foldConservatism", "conservatism", "auto", "foldConservatismHint"],
-  ]},
-  { id: "limits", keys: [
-    ["localCut", "localCut", "bool", true, "localCutHint"],
-    ["chunkMin", "chunkMin", "int", 1000, "atLeast"],
-    ["chunkMax", "chunkMax", "int", 32000, "atLeast"],
-    ["turnEndMinGain", "turnEndMinGain", "int", null, "turnEndMinGainHint"],
-    ["keepRoundTokens", "keepRoundTokens", "int", 32000, "atLeast"],
-    ["bigGate", "bigGate", "int", 650000, "atLeast"],
-    ["cooldownMs", "cooldownMs", "int", 0, "cooldownMsHint"],
-  ]},
-  { id: "summary", keys: [
-    ["thresholdRatio", "thresholdRatio", "ratio", 0.82, "thresholdRatioHint"],
-    ["headroomTokens", "headroomTokens", "int", 65536, "headroomTokensHint"],
-    ["retainTokens", "retainTokens", "int", 8192, "retainTokensHint"],
-    ["maxOverflowRetries", "maxOverflowRetries", "retry", 1, "maxOverflowRetriesHint"],
-  ]},
-];
-const SPECS = Object.fromEntries(ADVANCED_GROUPS.flatMap(group => group.keys.map(spec => [spec[0], spec])));
+const defaults = ${scriptData({ ...SELECT_DEFAULTS, ...DEFAULTS, ...ENGINE_DEFAULTS, ...HYBRID_DEFAULTS, turnEndMinGain: null })};
+const options = ${scriptData(OPTIONS)};
+const booleanDefaults = ${scriptData(BOOLEAN_DEFAULTS)};
+const minimums = ${scriptData(NUMBER_MIN)};
+const groups = ${scriptData(preferenceGroups)};
+const ADVANCED_GROUPS = groups.map(({ id, keys }) => ({ id, keys: keys.map(fieldSpec) }));
+
+function fieldSpec(name) {
+  let kind = "int";
+  if (name === ROUTES) kind = "routes";
+  else if (name === "maxOverflowRetries") kind = "retry";
+  else if (name === "foldConservatism") kind = "conservatism";
+  else if (Object.hasOwn(booleanDefaults, name)) kind = "bool";
+  else if (Object.hasOwn(options, name)) kind = "select";
+  else if (!Object.hasOwn(minimums, name)) kind = "float";
+  const hint = name === "appendOnlyReasoningGuard" ? "guardHint" : name + "Hint";
+  return [name, name, kind, defaults[name], Object.hasOwn(CATALOGS.en, hint) ? hint : "atLeast"];
+}
+
+function choicesFor(name, kind) {
+  if (kind === "retry") return [["0", "off"], ["1", "retryOnce"]];
+  if (kind === "bool") return [["true", "on"], ["false", "off"]];
+  const labels = name === "penroPreset" ? POLICY_LABELS : { cloud: "engineCloud", local: "engineLocal" };
+  const choices = options[name].map(value => [value, labels[value] ?? value]);
+  if (kind === "conservatism") choices.push(["custom", "custom"]);
+  return choices;
+}
 const $ = id => document.getElementById(id);
 const bridgeToggle = $("bridge-switch");
 const bridgeFeedback = $("bridge-feedback");
@@ -431,6 +478,8 @@ const statEls = Object.fromEntries(["active","peak","saved","savings","cache","s
 const advancedEl = $("advanced"), advancedGroupsEl = $("advanced-groups"), advancedStatusEl = $("advanced-status"), advancedErrorEl = $("advanced-error");
 const advancedBadge = $("advanced-badge"), saveAdvancedButton = $("advanced-save"), discardAdvancedButton = $("advanced-discard"), reloadAdvancedButton = $("advanced-reload");
 const localeSelect = $("cfg-ui-locale");
+const routes = $("routes"), routeRows = $("route-rows"), routeAdd = $("routes-add"), routeReset = $("routes-reset");
+const fixField = $("fix-field"), disableSession = $("disable-session");
 let currentLocale, hostLocale, numberFormat, compactFormat, percentFormat, dateFormat, usdFormat;
 const notices = new Map();
 
@@ -674,6 +723,10 @@ function buildAdvancedForm() {
     fields.className = "adv-fields";
     for (const spec of group.keys) {
       const [name, label, kind] = spec;
+      if (name === ROUTES) {
+        fields.append(routes);
+        continue;
+      }
       const wrap = document.createElement("div"), top = document.createElement("div"), labelEl = document.createElement("label");
       const reset = document.createElement("button"), hintEl = document.createElement("p");
       wrap.className = "field";
@@ -689,15 +742,9 @@ function buildAdvancedForm() {
       let control, custom;
       if (kind === "select" || kind === "retry" || kind === "bool" || kind === "conservatism") {
         control = document.createElement("select");
-        const choices = {
-          bool: [["true", "on"], ["false", "off"]],
-          conservatism: [["auto", "auto"], ["light", "light"], ["standard", "standard"], ["custom", "custom"]],
-          retry: [["0", "off"], ["1", "retryOnce"]],
-          select: PRESETS.map(preset => [preset]),
-        };
         // Boolean defaults are rendered with the inherited layer state.
         const defaultKey = kind === "bool" ? undefined : "inherit";
-        for (const [value, key] of [["", defaultKey], ...choices[kind]]) {
+        for (const [value, key] of [["", defaultKey], ...choicesFor(name, kind)]) {
           const option = document.createElement("option");
           option.value = value;
           if (key) option.dataset.i18n = key;
@@ -707,8 +754,8 @@ function buildAdvancedForm() {
       } else {
         control = document.createElement("input");
         control.type = "number";
-        control.step = kind === "ratio" || kind === "float" ? "any" : "1";
-        if (kind !== "ratio" && kind !== "float" && kind !== "conservatism") control.min = name === "chunkMax" || name === "bigGate" ? "1" : "0";
+        control.step = kind === "float" ? "any" : "1";
+        if (kind === "int") control.min = String(minimums[name]);
       }
       control.id = "pref-" + name;
       control.dataset.prefKey = name;
@@ -735,7 +782,7 @@ function buildAdvancedForm() {
         custom.className = "custom-input";
         custom.style.marginTop = "4px";
         custom.addEventListener("input", () => {
-          draft[name] = custom.value.trim() === "" ? "" : "custom:" + custom.value;
+          draft[name] = "custom:" + custom.value;
           renderAdvanced();
         });
         wrap.append(control, custom);
@@ -753,32 +800,111 @@ function buildAdvancedForm() {
   }
 }
 
+function editRoutes(rows) {
+  const saved = prefValues[ROUTES];
+  // Preserve an explicit empty list, but leave a fresh add/remove untouched.
+  if (JSON.stringify(rows) === JSON.stringify(saved ?? []) && saved !== null) delete draft[ROUTES];
+  else draft[ROUTES] = rows.length ? rows : "";
+  renderAdvanced();
+}
+
+function routeRow(index) {
+  const row = document.createElement("div");
+  row.className = "route-row";
+  const error = document.createElement("p");
+  error.id = "route-error-" + index;
+  error.className = "error";
+  error.setAttribute("role", "alert");
+  for (const key of ["provider", "model"]) {
+    const label = document.createElement("label"), title = document.createElement("span");
+    const input = document.createElement("input");
+    input.id = "route-" + index + "-" + key;
+    input.type = "text";
+    input.autocomplete = "off";
+    input.autocapitalize = "none";
+    input.spellcheck = false;
+    input.dir = "ltr";
+    input.addEventListener("input", () => {
+      const rows = parseField(ROUTES).rows.slice();
+      rows[index] = { ...rows[index], [key]: input.value };
+      editRoutes(rows);
+    });
+    label.append(title, input);
+    row.append(label);
+  }
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "quiet route-remove";
+  remove.textContent = "×";
+  remove.addEventListener("click", event => {
+    if (!event.isTrusted || remove.disabled) return;
+    const rows = parseField(ROUTES).rows.filter((_, i) => i !== index);
+    editRoutes(rows);
+    const next = Math.min(index, rows.length - 1);
+    (next < 0 ? routeAdd : $("route-" + next + "-provider")).focus();
+  });
+  row.append(remove, error);
+  return row;
+}
+
+function renderRoutes(disabled, result) {
+  const { rows, checked, invalid, dirty } = result;
+  const guard = parseField("appendOnlyReasoningGuard").value ?? layerDefaults.appendOnlyReasoningGuard ?? "auto";
+  const count = $("routes-count");
+  count.textContent = !rows ? t("routesInvalid") : invalid ? t("invalid") : !rows.length ? t("routesEmpty")
+    : dirty ? t("dirty", { count: formatInteger(rows.length) }) : t("routesCount", { n: formatInteger(rows.length) });
+  if (rows?.length && !invalid && !routes.open && guard !== "auto") count.textContent += " · " + t("routesInactive", { mode: t(guard) });
+  count.title = count.textContent;
+  count.dataset.invalid = String(invalid);
+  $("routes-inactive").hidden = guard === "auto";
+  $("routes-inactive").textContent = t("routesInactive", { mode: t(guard) });
+  routeAdd.disabled = disabled || invalid;
+  routeReset.disabled = disabled;
+  routeReset.setAttribute("aria-label", t("reset") + " · " + t(ROUTES));
+  while (routeRows.children.length > checked.length) routeRows.lastElementChild.remove();
+  checked.forEach(({ errors, error }, i) => {
+    if (!routeRows.children[i]) routeRows.append(routeRow(i));
+    const row = routeRows.children[i];
+    const message = row.querySelector(".error");
+    message.hidden = !error;
+    message.textContent = error ? t(error) : "";
+    for (const key of ["provider", "model"]) {
+      const input = $("route-" + i + "-" + key);
+      input.previousElementSibling.textContent = t(key === "provider" ? "routeProvider" : "routeModel");
+      if (input.value !== rows[i][key]) input.value = rows[i][key];
+      input.disabled = disabled;
+      input.setAttribute("aria-invalid", String(!!errors[key]));
+      input.setAttribute("aria-describedby", error ? message.id : "routes-match");
+    }
+    const remove = row.querySelector("button");
+    remove.disabled = disabled;
+    remove.title = t("removeRoute");
+    remove.setAttribute("aria-label", remove.title + " " + formatInteger(i + 1));
+  });
+}
+
 function parseField(name) {
   if (name === "uiLocale") {
     const language = draft.uiLocale ?? prefValues.uiLocale ?? "auto";
     return { value: language === "auto" ? null : language, dirty: language !== (prefValues.uiLocale ?? "auto") };
   }
-  const spec = SPECS[name];
-  const kind = spec[2], raw = draft[name];
+  const raw = draft[name];
   const hasSaved = Object.hasOwn(prefValues, name);
   const saved = hasSaved ? prefValues[name] : undefined;
-  if (raw === undefined) return { value: saved, dirty: false };
-  if (raw === "") return { value: null, dirty: hasSaved };
-  let value;
-  if (kind === "bool") value = raw === "true" ? true : raw === "false" ? false : undefined;
-  else if (kind === "select") value = ["latest", "paper-v1", "experimental"].includes(raw) ? raw : undefined;
-  else if (kind === "retry") value = raw === "0" || raw === "1" ? Number(raw) : undefined;
-  else if (kind === "conservatism" && (raw === "auto" || raw === "light" || raw === "standard")) value = raw;
-  else {
-    const text = String(raw).replace(/^custom:/, "").trim();
-    const num = Number(text);
-    if (!text || !Number.isFinite(num)) value = undefined;
-    else if (kind === "float" || kind === "conservatism") value = num > 0 ? num : undefined;
-    else if (kind === "ratio") value = num > 0 && num < 1 ? num : undefined;
-    else if (kind === "int") value = Number.isSafeInteger(num) && num >= (name === "chunkMax" || name === "bigGate" ? 1 : 0) ? num : undefined;
+  if (name === ROUTES) {
+    const rows = raw === "" || (!hasSaved && raw === undefined) ? [] : raw ?? saved;
+    const checked = rows ? checkRoutes(rows) : [];
+    const invalid = !rows || checked.some(row => row.error);
+    const value = raw === "" ? null : checked.map(row => row.value);
+    return { rows, checked, invalid, value, dirty: raw !== undefined && (raw === "" ? hasSaved : JSON.stringify(value) !== JSON.stringify(saved)) };
   }
-  if (value === undefined) return { invalid: true, dirty: true };
-  return { value, dirty: value !== saved };
+  if (raw === undefined) return { value: saved, dirty: false };
+  const parsed = parseSetting(name, raw);
+  if (parsed?.kind === "clear") return { value: null, dirty: hasSaved };
+  if (!parsed || (name === "maxOverflowRetries" && parsed.value !== 0 && parsed.value !== 1)) {
+    return { invalid: true, dirty: true };
+  }
+  return { value: parsed.value, dirty: parsed.value !== saved };
 }
 
 function syncField(name) {
@@ -791,7 +917,7 @@ function syncField(name) {
     : "";
   if (kind === "conservatism") {
     const clean = shown.replace(/^custom:/, "");
-    const named = clean === "" || ["auto", "light", "standard"].includes(clean);
+    const named = clean === "" || options.foldConservatism.includes(clean);
     control.value = named ? clean : "custom";
     custom.hidden = control.value !== "custom";
     custom.value = named ? "" : clean;
@@ -803,24 +929,33 @@ function syncField(name) {
 function renderAdvanced() {
   const disabled = !connected || !prefLoaded || prefSaving;
   localeSelect.disabled = disabled;
-  let dirtyCount = Number(parseField("uiLocale").dirty), invalidCount = 0;
+  let dirtyCount = Number(parseField("uiLocale").dirty), firstError;
   for (const group of ADVANCED_GROUPS) {
-    let groupDirty = 0;
+    let groupDirty = 0, groupError = false;
     for (const spec of group.keys) {
-      if (parseField(spec[0]).dirty) groupDirty += 1;
+      const parsed = parseField(spec[0]);
+      if (parsed.dirty) groupDirty += 1;
+      if (parsed.invalid) {
+        firstError ??= spec;
+        groupError = true;
+      }
+      if (spec[0] === ROUTES) renderRoutes(disabled, parsed);
     }
+    dirtyCount += groupDirty;
     const meta = advancedGroupsEl.querySelector('[data-group-meta="' + group.id + '"]');
-    if (meta) meta.textContent = groupDirty ? t("dirty", { count: formatInteger(groupDirty) }) : "";
+    meta.dataset.invalid = String(groupError);
+    meta.textContent = groupError ? t("invalid") : groupDirty ? t("dirty", { count: formatInteger(groupDirty) }) : "";
   }
   for (const [name, refs] of fieldControls) {
     const result = parseField(name);
-    if (result.dirty) dirtyCount += 1;
-    if (result.invalid) invalidCount += 1;
     const bad = !!result.invalid;
     refs.control.setAttribute("aria-invalid", String(bad));
     refs.control.disabled = disabled;
     refs.reset.disabled = disabled;
-    if (refs.custom) refs.custom.disabled = disabled;
+    if (refs.custom) {
+      refs.custom.disabled = disabled;
+      refs.custom.setAttribute("aria-invalid", String(bad));
+    }
     refs.hintEl.dataset.invalid = String(bad);
     if (refs.spec[2] === "bool") {
       const inherited = layerDefaults[name] ?? refs.spec[3];
@@ -835,15 +970,18 @@ function renderAdvanced() {
       if (document.activeElement !== fieldControls.get(name).control && document.activeElement !== fieldControls.get(name).custom) syncField(name);
     }
   }
-  saveAdvancedButton.disabled = disabled || !dirtyCount || invalidCount > 0;
+  fixField.hidden = !firstError;
+  fixField.dataset.field = firstError?.[0] ?? "";
+  fixField.textContent = firstError ? t("badInput", { name: t(firstError[1]) }) + " →" : "";
+  saveAdvancedButton.disabled = disabled || prefLoading || !dirtyCount || !!firstError;
   discardAdvancedButton.disabled = !prefLoaded || prefSaving || dirtyCount === 0;
   reloadAdvancedButton.disabled = !connected || prefLoading || prefSaving;
   advancedStatusEl.dataset.dirty = String(dirtyCount > 0);
   const dirty = dirtyCount ? t("dirty", { count: formatInteger(dirtyCount) }) : "";
-  advancedBadge.textContent = invalidCount ? t("invalid") : dirty || t("allSessions");
+  advancedBadge.textContent = firstError ? t("invalid") : dirty || t("allSessions");
   if (prefSaving) advancedStatusEl.textContent = t("saving");
   else if (prefLoading && !prefLoaded) advancedStatusEl.textContent = t("loading");
-  else if (invalidCount) advancedStatusEl.textContent = t("fix");
+  else if (firstError) advancedStatusEl.textContent = t("fix");
   else advancedStatusEl.textContent = dirty || (prefSaved ? t("saved") : "");
 }
 let prefSaved = false;
@@ -853,9 +991,11 @@ function parsePrefs(result) {
   if (!data || typeof data.revision !== "string" || !data.values || typeof data.values !== "object" || Array.isArray(data.values)) return null;
   const values = {};
   if (data.values.uiLocale && data.values.uiLocale !== "auto") values.uiLocale = resolveLocale(data.values.uiLocale);
-  for (const key of Object.keys(SPECS)) {
+  for (const key of groups.flatMap(group => group.keys)) {
     const value = data.values[key];
-    if (typeof value === "boolean" || typeof value === "string" || finiteNumber(value)) values[key] = value;
+    if (key === ROUTES) {
+      if (Object.hasOwn(data.values, key)) values[key] = Array.isArray(value) ? value : null;
+    } else if (typeof value === "boolean" || typeof value === "string" || finiteNumber(value)) values[key] = value;
   }
   return { revision: data.revision, values, defaults: data.defaults ?? {} };
 }
@@ -916,7 +1056,7 @@ async function loadPreferences(force = false) {
 }
 
 async function savePreferences() {
-  if (!connected || !prefLoaded || prefSaving || prefLoading) return;
+  if (!connected || !prefLoaded || prefSaving || prefLoading || !fixField.hidden) return;
   const changes = {};
   for (const name of Object.keys(draft)) {
     const parsed = parseField(name);
@@ -954,6 +1094,7 @@ async function savePreferences() {
 
 function parseStatus(value, expectedId) {
   if (!value || typeof value !== "object" || value.sessionId !== expectedId) return null;
+  if (value.cold === true || value.restoring === true) return value;
   if (typeof value.preset !== "string" || !value.preset || typeof value.frozen !== "boolean") return null;
   for (const key of ["activeTokens","peakTokens","savedTokens","offloads","cuts","folds","nativeCompactions","window"]) {
     if (!nonNegative(value[key])) return null;
@@ -1004,9 +1145,13 @@ function showFreezeConfirmation(show) {
 
 function renderStatus() {
   detail.hidden = !selectedId;
-  if (!statusData || statusData.frozen || writeInFlight || !panelOpen) showFreezeConfirmation(false);
-  capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
+  const preview = statusData?.restoring === true || statusData?.cold === true;
+  const previewKey = statusData?.restoring ? "restoring" : "cold";
+  if (!statusData || statusData.frozen || writeInFlight || !panelOpen || preview) showFreezeConfirmation(false);
+  const stopped = !!statusData?.frozen || statusData?.enabled === false;
+  capsule.dataset.frozen = String(stopped && !!selectedId);
   if (!selectedId) {
+    capsule.title = t("controls");
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
     capsuleText.textContent = t(connected ? "controls" : "connecting");
     if (connected && sessions.length) capsuleText.textContent = panelOpen
@@ -1016,23 +1161,33 @@ function renderStatus() {
     return;
   }
   targetIdEl.textContent = selectedId; targetIdEl.title = selectedId;
-  const busy = !!writeInFlight, usable = !!statusData && statusData.sessionId === selectedId;
+  const busy = !!writeInFlight, usable = !preview && !!statusData && statusData.sessionId === selectedId;
   const disabled = usable && statusData.enabled === false;
-  sessionToggle.disabled = !connected || !usable || busy;
-  sessionToggle.textContent = t(usable ? (disabled ? "enableSession" : "disableSession") : "loading");
+  $("session-data").hidden = !usable;
+  $("session-preview").hidden = !preview;
+  $("session-preview").textContent = preview ? t(previewKey + "Hint") : "";
+  sessionToggle.hidden = !disabled;
+  sessionToggle.disabled = !connected || !disabled || busy;
   sessionToggle.setAttribute("aria-label", sessionToggle.textContent + " · " + selectedId);
+  $("disable-row").hidden = !usable || disabled;
+  disableSession.disabled = !connected || !usable || disabled || busy;
+  disableSession.setAttribute("aria-label", t("disableSession") + " · " + selectedId);
+  freezeButton.hidden = preview;
+  freezeButton.dataset.frozen = String(usable && statusData.frozen);
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
   freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
   freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
-  stateBadge.textContent = usable
+  stateBadge.textContent = preview ? t(previewKey) : usable
     ? t(disabled ? "off" : "on") + " · " + t(statusData.frozen ? "frozen" : "notFrozen")
     : t("loading");
-  stateBadge.dataset.frozen = String(usable && statusData.frozen);
+  stateBadge.dataset.frozen = String(usable && stopped);
   for (const button of presetButtons) {
     button.disabled = !connected || !usable || busy;
+    button.title = t(POLICY_LABELS[button.dataset.preset] + "Hint");
     button.setAttribute("aria-pressed", String(usable && statusData.presetOverride !== false && statusData.preset === button.dataset.preset));
   }
+  $("policy-hint").textContent = usable && PRESETS.includes(statusData.preset) ? t(POLICY_LABELS[statusData.preset] + "Hint") : "";
   currentPresetEl.textContent = "";
   if (usable && typeof statusData.presetOverride === "boolean") {
     currentPresetEl.textContent = t(statusData.presetOverride ? "presetPinned" : "presetFollowing") + " · " + policyName(statusData.preset);
@@ -1066,12 +1221,13 @@ function renderStatus() {
       + " · " + formatRatio(statusData.activeTokens / statusData.window);
   }
   const suffix = disabled ? " · " + t("off") : usable && statusData.frozen ? " · " + t("frozen") : "";
-  const summary = usable
+  const summary = preview ? shortId(selectedId) + " · " + t(previewKey) : usable
     ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · " + t("cache") + " " + formatRatio(statusData.cacheHitRate) + suffix
     : shortId(selectedId) + " · " + t("loading");
-  statusDot.dataset.state = !errorBox.hidden ? "error" : usable && statusData.frozen ? "frozen" : "";
+  statusDot.dataset.state = !errorBox.hidden ? "error" : usable && stopped ? "frozen" : "";
   capsuleText.textContent = summary;
-  capsule.title = selectedId + (usable ? " · " + t("preset") + " " + policyName(statusData.preset) : "");
+  capsule.title = selectedId + (usable ? " · " + t("preset") + " " + policyName(statusData.preset) + suffix
+    : " · " + t(preview ? previewKey : "loading"));
   capsule.setAttribute("aria-label", "Live Compact " + summary + " · " + t(panelOpen ? "collapse" : "expand"));
 }
 function renderAll() { renderSessionList(); renderStatus(); renderAdvanced(); }
@@ -1081,6 +1237,7 @@ function selectSession(sessionId) {
     clearError(); void fetchStatus(); return;
   }
   selectedId = sessionId;
+  $("session-advanced").open = false;
   targetEpoch += 1; statusGeneration += 1;
   readInFlight = null; writeInFlight = null; statusData = null;
   clearError(); report("loading");
@@ -1145,7 +1302,7 @@ async function fetchStatus() {
 }
 
 async function sendAction(action, preset) {
-  if (!connected || !selectedId || !statusData || writeInFlight || document.hidden) return;
+  if (!connected || !selectedId || !statusData || statusData.cold || statusData.restoring || writeInFlight || document.hidden) return;
   if (action === "preset") {
     if (preset !== "inherit" && !PRESETS.includes(preset)) return;
   } else if (!["enable", "disable", "freeze", "unfreeze"].includes(action)) return;
@@ -1174,6 +1331,10 @@ async function sendAction(action, preset) {
       writeInFlight = null;
       renderStatus();
       if (action === "freeze" && panelOpen) freezeButton.focus();
+      if (panelOpen && (!document.activeElement || document.activeElement === document.body)) {
+        if (action === "disable" && !sessionToggle.hidden) sessionToggle.focus();
+        if (action === "enable" && sessionToggle.hidden) $("session-settings").focus();
+      }
       if (!capsule.hidden || !errorBox.hidden) void fetchStatus();
     }
   }
@@ -1228,6 +1389,33 @@ advancedEl.addEventListener("toggle", () => {
   if (advancedEl.open && !prefLoaded) void loadPreferences();
   renderAdvanced();
 });
+routes.addEventListener("toggle", renderAdvanced);
+routeAdd.addEventListener("click", event => {
+  if (!event.isTrusted || routeAdd.disabled) return;
+  const rows = parseField(ROUTES).rows;
+  editRoutes([...rows, { provider: "", model: "" }]);
+  $("route-" + rows.length + "-provider").focus();
+});
+routeReset.addEventListener("click", event => {
+  if (!event.isTrusted || routeReset.disabled) return;
+  draft[ROUTES] = "";
+  renderAdvanced();
+  $("routes-title").focus();
+});
+fixField.addEventListener("click", event => {
+  if (!event.isTrusted || fixField.hidden) return;
+  const name = fixField.dataset.field;
+  let target;
+  if (name === ROUTES) {
+    routes.open = true;
+    target = routes.querySelector('input[aria-invalid="true"]') ?? routeReset;
+  } else {
+    const refs = fieldControls.get(name);
+    target = refs.custom && !refs.custom.hidden ? refs.custom : refs.control;
+  }
+  target.closest(".adv-group").open = true;
+  target.focus();
+});
 saveAdvancedButton.addEventListener("click", event => { if (event.isTrusted) void savePreferences(); });
 discardAdvancedButton.addEventListener("click", event => {
   if (!event.isTrusted || prefSaving) return;
@@ -1245,7 +1433,10 @@ refreshStatusButton.addEventListener("click", event => {
   if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
 });
 sessionToggle.addEventListener("click", event => {
-  if (event.isTrusted && statusData) void sendAction(statusData.enabled === false ? "enable" : "disable");
+  if (event.isTrusted && statusData?.enabled === false) void sendAction("enable");
+});
+disableSession.addEventListener("click", event => {
+  if (event.isTrusted && !disableSession.disabled) void sendAction("disable");
 });
 freezeButton.addEventListener("click", event => {
   if (!event.isTrusted || !connected || !statusData || writeInFlight || document.hidden || !panelOpen) return;
@@ -1300,7 +1491,7 @@ applyEffectiveLocale();
 
 async function initialize() {
   const result = await request("ui/initialize", {
-    protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: "1.3.1" }, appCapabilities: {},
+    protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: ${scriptData(ENGINE_VERSION)} }, appCapabilities: {},
   });
   applyHostContext(result.hostContext);
   send({ method: "ui/notifications/initialized", params: {} });

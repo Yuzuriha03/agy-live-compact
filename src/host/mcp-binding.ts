@@ -30,10 +30,10 @@ function sha256(value: string): string {
   return crypto.createHash("sha256").update(value).digest("hex");
 }
 
-function canonicalJsonValue(value: unknown): unknown {
+export function canonicalJsonValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalJsonValue);
   if (isRecord(value)) {
-    const out: Record<string, unknown> = {};
+    const out: Record<string, unknown> = Object.create(null);
     for (const key of Object.keys(value).sort()) {
       const v = canonicalJsonValue(value[key]);
       if (v !== undefined) out[key] = v;
@@ -70,7 +70,7 @@ export function mcpBindingFingerprint(args: Record<string, unknown> | undefined)
       return row;
     });
   }
-  for (const key of ["stageTitle", "summary"] as const) {
+  for (const key of ["stageTitle", "title", "summary"] as const) {
     if (typeof args[key] === "string") picked[key] = args[key];
   }
   if (Array.isArray(args.sections)) picked.sections = canonicalJsonValue(args.sections);
@@ -98,6 +98,10 @@ function isContextToolName(name: string, server?: string): boolean {
   const bare = clean.startsWith("spine/") ? clean.slice("spine/".length) : clean;
   if (CONTEXT_ACTIONS.has(bare.toLowerCase())) return isSpineServer(server);
   return /^mcp_[A-Za-z0-9_-]+_spine_(?:context|live_compact_context|read|find|fold|replace)$/i.test(clean);
+}
+
+export function isSpineContextTool(name: string): boolean {
+  return /^(?:(?:spine\/|mcp_[A-Za-z0-9_-]+_spine_)?(?:context|live_compact_context))$/i.test(name.trim());
 }
 
 function parseArgsObject(value: unknown): Record<string, unknown> | undefined {
@@ -184,12 +188,30 @@ function loadActiveBindings(shadowDir: string): Array<{ file: string; record: Bi
   return active;
 }
 
-function metaIdentity(meta: unknown): { conversationId?: string; callId?: string } {
-  if (!isRecord(meta)) return {};
-  const scoped = isRecord(meta["agy-live-compact"]) ? meta["agy-live-compact"] : undefined;
-  const conversationId = cleanString(meta.conversationId ?? scoped?.conversationId);
-  const callId = cleanString(meta.callId ?? scoped?.callId);
-  return { ...(conversationId ? { conversationId } : {}), ...(callId ? { callId } : {}) };
+export function mcpTransportIdentity(meta: unknown): { conversationId?: string; callId?: string } {
+  if (meta == null) return {};
+  if (!isRecord(meta)) throw Error("Invalid MCP transport metadata");
+  const scoped = meta["agy-live-compact"];
+  if (scoped !== undefined && !isRecord(scoped)) throw Error("Invalid MCP transport metadata");
+  const identity: { conversationId?: string; callId?: string } = {};
+  for (const key of ["conversationId", "callId", "rootCallId", "parentCallId"] as const) {
+    const top = meta[key];
+    const nested = scoped?.[key];
+    if (top !== undefined && nested !== undefined &&
+        (typeof top !== "string" || typeof nested !== "string" || top.trim() !== nested.trim())) {
+      throw Error("Conflicting MCP transport identity");
+    }
+    if (key !== "conversationId" && key !== "callId") continue;
+    if (top === undefined && nested === undefined) continue;
+    const id = cleanString(top !== undefined ? top : nested);
+    // An explicitly invalid identity must not fall back to a pending
+    // same-argument call in an unrelated session.
+    if (!id || (key === "conversationId" && (!validId(id) || id === "__doctor__"))) {
+      throw Error("Invalid MCP transport identity");
+    }
+    identity[key] = id;
+  }
+  return identity;
 }
 
 // Called from PreToolUse. Fail-open on I/O errors so hooks never break tool calls.
@@ -261,10 +283,7 @@ export function resolveMcpBinding(
   meta: unknown,
 ): string | undefined {
   if (typeof shadowDir !== "string" || !shadowDir.trim()) return undefined;
-  const identity = metaIdentity(meta);
-  if (identity.conversationId && !validId(identity.conversationId)) {
-    throw new Error("Invalid MCP conversation identity in transport metadata");
-  }
+  const identity = mcpTransportIdentity(meta);
   const fingerprint = mcpBindingFingerprint(args);
   const records = loadActiveBindings(shadowDir);
 

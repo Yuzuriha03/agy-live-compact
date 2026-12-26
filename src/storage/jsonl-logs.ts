@@ -68,12 +68,13 @@ function appendBoundedJsonlDirect(
   }
 }
 
-function appendBoundedJsonl(shadowDir: string, fileName: string, record: Record<string, unknown>, capBytes = ONE_MIB): void {
+function appendBoundedJsonl(shadowDir: string, fileName: string, record: Record<string, unknown>, capBytes = ONE_MIB): boolean {
   try {
-    if (!ensureSecureSpineDir(shadowDir)) return;
-    appendBoundedJsonlDirect(shadowDir, fileName, record, capBytes);
+    if (!ensureSecureSpineDir(shadowDir)) return false;
+    return appendBoundedJsonlDirect(shadowDir, fileName, record, capBytes);
   } catch {
     // Non-blocking audit log write
+    return false;
   }
 }
 
@@ -106,9 +107,29 @@ export function logSpineDecisionJsonl(
     tokensAfter?: number;
     saved?: number;
     rewrite?: number;
+  } | {
+    conversationKey: string;
+    phase: "append-only";
+    appendOnlyGuard: boolean;
+    reason: string;
+  } | {
+    conversationKey: string;
+    phase: "engine";
+    trigger: "mid-turn" | "turn-end";
+    stepEndSeq: number;
+    engine: string;
+    source: string;
+    provider: string;
+    model: string;
+    appendOnlyGuard: boolean;
+    cacheEconomicsActive: boolean;
+    configuredTurnEndMinGain: number;
+    effectiveTurnEndMinGain: number;
+    gainGuardReason: string;
+    maxRewriteRatio: number;
   }
-): void {
-  appendBoundedJsonl(shadowDir, "spine-decisions.jsonl", entry, ONE_MIB);
+): boolean {
+  return appendBoundedJsonl(shadowDir, "spine-decisions.jsonl", entry, ONE_MIB);
 }
 
 export function logSpineMaintenanceJsonl(

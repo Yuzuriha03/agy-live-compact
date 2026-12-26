@@ -4,20 +4,32 @@ import type { PenroRuntimeController } from "../economics/penro-estimators.js";
 import type { DualProtocolGeminiPayload, GeminiContent } from "../types.js";
 import { estimateMessage, estimateToolsTokens } from "../upstream/token-meter/estimate.js";
 
+export function requestProvider(payload: DualProtocolGeminiPayload, urlPath = ""): string {
+  for (const value of [payload.provider, payload.request?.provider]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  const route = urlPath.split("?", 1)[0]!;
+  const codeAssist = route ? route.startsWith("/v1internal") || route.includes("v1internal:")
+    : Array.isArray(payload.request?.contents);
+  return codeAssist ? "antigravity" : "gemini";
+}
+
 // The route, system prompt and schemas define the price of the request.
 // Per-HTTP IDs, timestamps and session IDs are not part of this envelope.
-export function measureHeader(payload: DualProtocolGeminiPayload, model: string) {
+export function measureHeader(payload: DualProtocolGeminiPayload, model: string, urlPath = "") {
   const body = payload.request ?? payload;
   const { systemInstruction, tools, toolConfig, generationConfig, cachedContent } = body;
   const header = sha256Hex(JSON.stringify([
-    model, payload.provider, payload.project, systemInstruction,
+    model, requestProvider(payload, urlPath), payload.project, systemInstruction,
     tools, toolConfig, generationConfig, cachedContent,
   ]));
   const content = (systemInstruction?.parts ?? []).map(part =>
     typeof part.text === "string" ? { type: "text", text: part.text } : part
   );
-  const tokens = estimateMessage({ role: "system", content }) + estimateToolsTokens({ tools });
-  return { header, tokens };
+  const systemMessage = { role: "system" as const, content };
+  const systemTokens = estimateMessage(systemMessage);
+  const tokens = systemTokens + estimateToolsTokens({ tools });
+  return { header, tokens, systemMessage: systemTokens ? systemMessage : undefined };
 }
 
 export function surfaceTokens(contents: GeminiContent[]): number {
@@ -35,8 +47,9 @@ export function usageAdjustment(
 ): number {
   const anchor = runtime.usageAnchor;
   if (!anchor) return 0;
-  if (anchor.header === header && anchor.count <= contents.length &&
-      anchor.prefix === sha256Hex(fingerprints.slice(0, anchor.count).join(","))) {
+  const samePrefix = anchor.header === header && anchor.count <= contents.length &&
+    anchor.prefix === sha256Hex(fingerprints.slice(0, anchor.count).join(","));
+  if (samePrefix) {
     // Only a newly appended assistant message represents the billed output.
     // A resend or a user-only append has no new assistant node.
     const next = contents[anchor.count];
@@ -50,7 +63,8 @@ export function usageAdjustment(
   runtime.latest = 0;
   runtime.latestFromUsage = false;
   runtime.lastOutputTokens = undefined;
-  runtime.grant = null;
+  // An underpriced usage sample does not invalidate an unchanged fold grant.
+  if (!samePrefix) runtime.grant = null;
   runtime.policy.resetStepBaseline();
   return 0;
 }

@@ -303,11 +303,19 @@ function invokeMcpRpc(requests, extraEnv = {}) {
     env: { ...childEnv, ...extraEnv },
   });
   assert.equal(res.status, 0, `MCP exited ${res.status}: ${res.stderr}`);
-  return res.stdout
+  const replies = res.stdout
     .trim()
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line));
+  // A rejected request may finish before an earlier async archive lookup.
+  const byId = new Map(replies.map(reply => [reply.id, reply]));
+  assert.equal(byId.size, requests.length);
+  assert.equal(replies.length, requests.length);
+  return requests.map(({ id }) => {
+    assert.ok(byId.has(id), "Missing MCP response " + id);
+    return byId.get(id);
+  });
 }
 
 await runTest("L1 ingress archival (PostToolUse) and MCP recall: structured JSON/NDJSON, error excerpt, beta-binomial reread & strict session isolation", () => {
@@ -569,11 +577,11 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
 
     const contentsTurn1 = [
       { role: "user", parts: [{ text: "必须保留 config.yaml，开始检查全部模块。" }] },
-      ...mkToolRound(1, 28000),
-      ...mkToolRound(2, 28000),
-      ...mkToolRound(3, 28000),
-      ...mkToolRound(4, 28000),
-      ...mkToolRound(5, 28000),
+      ...mkToolRound(1, 46000),
+      ...mkToolRound(2, 46000),
+      ...mkToolRound(3, 46000),
+      ...mkToolRound(4, 46000),
+      ...mkToolRound(5, 46000),
       ...mkToolRound(6, 12000),
       { role: "model", parts: [{ text: "第一阶段检查完毕。" }] },
       { role: "user", parts: [{ text: "现在进入第二阶段重构。" }] },
@@ -592,6 +600,7 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
     const cutsNew1 = Number(resp1.headers["x-spine-cuts-new"]);
     const before1 = Number(resp1.headers["x-spine-tokens-before"]);
     const after1 = Number(resp1.headers["x-spine-tokens-after"]);
+    assert.ok(before1 > 50000, "Cold cloud history must reach the tested 50K surface");
     assert.ok(cutsNew1 >= 1, `Expected >= 1 localCut via plan.js, got ${cutsNew1} (skip=${resp1.headers["x-spine-skip-reason"]})`);
     assert.ok(after1 < before1, `Expected token reduction (${before1} -> ${after1})`);
 
@@ -684,6 +693,11 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
     assert.ok(findResult.matches.some((m) => m.id === startGroupId));
 
     // Test `action: "fold"` with `changes: [{ start_id, end_id, text }]`
+    const foldChanges = [{
+      start_id: startGroupId,
+      end_id: endGroupId,
+      text: "调研阶段摘要：确认 module_10 与 module_11 检查均退出 0，保留全部接口约束。",
+    }];
     const foldRpc = invokeMcpRpc(
       [
         {
@@ -694,13 +708,7 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
             name: "context",
             arguments: {
               action: "fold",
-              changes: [
-                {
-                  start_id: startGroupId,
-                  end_id: endGroupId,
-                  text: "调研阶段摘要：确认 module_10 与 module_11 检查均退出 0，保留全部接口约束。",
-                },
-              ],
+              changes: foldChanges,
               conversationId: "conv_penro_fold",
             },
           },
@@ -726,7 +734,7 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
               name: "mcp_agy-live-compact_spine_context",
               args: {
                 action: "fold",
-                changes: [{ start_id: startGroupId, end_id: endGroupId, text: "调研阶段摘要..." }],
+                changes: foldChanges,
               },
             },
           },

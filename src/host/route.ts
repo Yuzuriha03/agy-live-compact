@@ -1,15 +1,25 @@
 import type { DualProtocolGeminiPayload, GeminiContent, GeminiPart, LiveCompactSettings } from "../types.js";
+import type { PenroRuntimeController } from "../economics/penro-estimators.js";
+import { logSpineDecisionJsonl } from "../storage/jsonl-logs.js";
 import { appendOnlyReason } from "../upstream/penro-route.js";
 import { resolveEngine } from "../upstream/plan.js";
 
 function replayBlock(part: GeminiPart) {
-  if (part.thought || (typeof part.thoughtSignature === "string" && part.thoughtSignature.trim())) {
-    return { ...part, type: "reasoning", signature: part.thoughtSignature || part.signature };
+  // Gemini also signs ordinary text and tool calls. Only a reasoning block
+  // turns a thought signature into evidence of protected replay.
+  if (part.type === "redacted_thinking") return part;
+  if (part.thought === true || part.type === "reasoning" || part.type === "thinking") {
+    const type = part.type === "thinking" ? "thinking" : "reasoning";
+    const signature = typeof part.thoughtSignature === "string" && part.thoughtSignature.trim()
+      ? part.thoughtSignature : part.signature;
+    return { ...part, type, signature };
   }
   if (part.functionCall) {
     const { functionCall, ...extra } = part;
     const { id, name, args, ...opaque } = functionCall;
-    if (Object.keys(extra).length || Object.keys(opaque).length) return part;
+    // Keep opaque fields for the stricter stateless Responses check, and
+    // preserve block alignment for index-bound replay metadata.
+    if (Object.keys(extra).length || Object.keys(opaque).length) return { ...part, type: "tool-call" };
     return { type: "tool-call", id, name, arguments: JSON.stringify(args ?? {}) };
   }
   return typeof part.text === "string" ? { type: "text", ...part } : part;
@@ -26,7 +36,7 @@ function replayMessage(message: GeminiContent) {
   return { ...metadata, role: "assistant", content: parts.map(replayBlock) };
 }
 
-export function requestGuard(
+export function bindRequestGuard(
   contents: GeminiContent[],
   settings: LiveCompactSettings,
   model: string,
@@ -38,10 +48,12 @@ export function requestGuard(
     ...envelope,
     model,
     provider: envelope?.provider ?? envelope?.request?.provider,
-    api: envelope?.api ?? envelope?.apiType ?? envelope?.request?.api ?? envelope?.request?.apiType,
+    api: envelope?.api ?? envelope?.request?.api,
+    adapter: envelope?.adapter ?? envelope?.request?.adapter,
+    apiType: envelope?.apiType ?? envelope?.request?.apiType,
   };
-  // The HTTP snapshot is immutable for this check. Each new request gets a
-  // fresh session, so replay permission never survives a changed prefix.
+  // DSH binds replay permission to one session object and surface generation.
+  // Keep that identity from request preparation through the first replacement.
   const session = {
     id: sessionId,
     requestHeader: () => ({ config: route }),
@@ -52,9 +64,37 @@ export function requestGuard(
       return { type: message?.role === "assistant" ? "assistant/message" : "message", data: { message } };
     },
   };
-  return appendOnlyReason({}, { session }, settings.appendOnlyReasoningGuard, {
+  const reason = appendOnlyReason({}, { session }, settings.appendOnlyReasoningGuard, {
     ...route, sessionId: envelope?.sessionId ?? envelope?.session_id, messages,
   }, undefined, settings.statelessResponsesRoutes);
+  return {
+    reason,
+    afterReplacement() {
+      session.surface.contentGeneration++;
+      return appendOnlyReason({}, { session }, settings.appendOnlyReasoningGuard,
+        undefined, undefined, settings.statelessResponsesRoutes);
+    },
+  };
+}
+
+export function requestGuard(...args: Parameters<typeof bindRequestGuard>) {
+  return bindRequestGuard(...args).reason;
+}
+
+export function updateRequestGuard(
+  runtime: PenroRuntimeController, settings: LiveCompactSettings, conversationKey: string,
+  reason: ReturnType<typeof appendOnlyReason>,
+) {
+  const active = Boolean(reason);
+  if (active) runtime.grant = null;
+  const previous = runtime.appendOnlyReason ?? (runtime.appendOnly ? "unknown" : null);
+  if (previous !== reason) {
+    const logged = logSpineDecisionJsonl(settings.shadowDir, {
+      conversationKey, phase: "append-only", appendOnlyGuard: active, reason: reason ?? "inactive",
+    });
+    if (logged) runtime.appendOnlyReason = reason;
+  }
+  runtime.appendOnly = active;
 }
 
 export function resolveRequestEngine(

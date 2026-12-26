@@ -1,0 +1,279 @@
+import {
+  bindMaintenance, CUT_SKIPPED, explainMidTurn, localCardPricer, projectedDrain, reserveStep, tokenThresholdReason, TODO_SPLIT,
+  MID_TURN_STEP_GAP, URGENT_TOKENS, type CheckpointMessage, type TurnEndGuard,
+} from "dsh:planner";
+import { createGeminiDshSession, estimateDshSurfaceMessage } from "../cutter/gemini-surface-session.js";
+import type { PenroRuntimeController } from "../economics/penro-estimators.js";
+import { observeBatch } from "../upstream/penro-economics.js";
+import { checkpointPointers, type BuiltCardResult } from "../upstream/plan.js";
+import { paused } from "../upstream/penro-controls.js";
+import { OFFICIAL_COMPACTION_KIND } from "../upstream/cooldown.js";
+import { surfaceTokens } from "./request-meter.js";
+import { logSpineDecisionJsonl, logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
+import type { GeminiContent, LiveCompactSettings, SessionRuntimeState } from "../types.js";
+import { effectiveSessionSettings } from "./session-controls.js";
+import { withShadowDirectory } from "./dsh-shadow.js";
+
+export type { TurnEndGuard } from "dsh:planner";
+
+interface Candidate {
+  prefix: number;
+  tokens: number;
+  cutId: string;
+  card: BuiltCardResult;
+  reminders: GeminiContent[];
+  toolMessages: Array<{ toolCallId: string; content: unknown; missingRaw: boolean }>;
+  todoSplit?: boolean;
+}
+
+export interface PricedCard {
+  framedText: string;
+  replacementMsgs: GeminiContent[];
+  saved: number;
+  rewrite: number;
+}
+
+// A Gemini user message carries all checkpoint text blocks in a single
+// string. Retained host reminders are sent and billed with the replacement.
+function wireCard(message: CheckpointMessage, reminders: GeminiContent[]) {
+  const framedText = message.content.map((part, index) =>
+    index === 1 && part.text.startsWith("\n") ? part.text.slice(1) : part.text).join("\n");
+  const replacementMsgs: GeminiContent[] = [{ role: "user", parts: [{ text: framedText }] }, ...reminders];
+  return { framedText, replacementMsgs };
+}
+
+interface Selection {
+  settings: ReturnType<typeof import("../upstream/settings.js").readSettings>;
+  midTurn: boolean;
+  engine: LiveCompactSettings["engine"];
+  drain: boolean;
+  totalTokens: number;
+  turnEnd?: TurnEndGuard;
+  diagnostics: { subReason?: string };
+}
+
+interface Request<Chunk extends Candidate> {
+  synchronous: boolean;
+  signal?: AbortSignal;
+  working: GeminiContent[];
+  settings: LiveCompactSettings;
+  sess: SessionRuntimeState;
+  penro: PenroRuntimeController;
+  key: string;
+  nowMs: number;
+  midTurn: boolean;
+  turnBase: number | null;
+  wireFingerprint: string;
+  header: { requestHeader(): unknown; requestContext(): unknown };
+  route: { engine: string; source: string };
+  measure(): number;
+  guard(): boolean;
+  select(options: Selection): Chunk | null;
+  commit(chunk: Chunk & PricedCard, trigger: "mid-turn" | "turn-end"): { ok: boolean; reason?: string };
+}
+
+type EngineLog = Extract<Parameters<typeof logSpineDecisionJsonl>[1], { phase: "engine" }>;
+type Decision = EngineLog | {
+  phase: "cut" | "cut-skip" | "maintenance-skip"; reason?: string; subReason?: string;
+  before?: number; after?: number; saved?: number; totalTokens?: number;
+};
+
+// Adapt a stateless Gemini request to DSH's live step boundary. The original
+// engine owns admission, the drain loop, cooldown and rewrite accounting.
+export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>) {
+  const { settings, sess, penro, midTurn, working, nowMs } = input;
+  if (input.signal?.aborted) return { count: 0, reason: "maintenance-aborted" };
+  const conversationKey = sess.conversationId;
+  const trigger = midTurn ? "mid-turn" : "turn-end";
+  const minTokens = midTurn ? Math.max(settings.minTokens, settings.midTurnMinTokens ?? URGENT_TOKENS) : settings.minTokens;
+  const threshold = midTurn ? Math.max(minTokens, URGENT_TOKENS) : minTokens;
+  function thresholdReason() {
+    const totalTokens = input.measure();
+    const code = tokenThresholdReason({ totalTokens }, { minTokens: threshold, bigGate: settings.stopCutCeiling });
+    return code === "below-min-tokens" ? `below-threshold(${totalTokens}<${threshold})` : code;
+  }
+  // reserveStep is process-local. A different Bridge can already have
+  // committed the same host step and persisted its cursor.
+  if (sess.lastCutStep === sess.stepCountEst) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
+  const view = createGeminiDshSession(working, conversationKey);
+  const last = view.events.at(-1)!;
+  const turn = last.turn ?? 1;
+  const step = sess.stepCountEst + 1;
+  const end = { seq: last.seq + 1, type: "step/end", data: { turn, step: step - 1 } };
+  const pending = sess.skipNextCutForOfficialCompaction;
+  // A confirmed checkpoint may have no wrapper on the wire. Its virtual
+  // node is visible to cooldown.js only, never to the content selector.
+  const checkpoint = { type: "user/message", data: { source: { kind: OFFICIAL_COMPACTION_KIND } },
+    time: sess.lastOfficialCompactionMs, seq: 0 };
+  const session = {
+    ...view.session, ...input.header,
+    id: input.key + "\0" + step,
+    seq: end.seq + 1,
+    firstLiveSeq: pending ? 0 : end.seq,
+    surface: { nodes: pending || sess.lastOfficialCompactionMs ? [0, ...view.session.surface.nodes] : view.session.surface.nodes },
+    eventAt(seq: number) {
+      if (seq === 0) return checkpoint;
+      if (seq === end.seq) return end;
+      const event = view.session.eventAt(seq);
+      return event?.data.source && (event.data.source as { kind?: string }).kind === OFFICIAL_COMPACTION_KIND
+        ? { ...event, time: sess.lastOfficialCompactionMs || undefined } : event;
+    },
+  };
+  const agent = { session, status: "running" };
+  const budget = {
+    turn, nextStep: sess.lastMidTurnAttemptStep + MID_TURN_STEP_GAP + 1,
+    charges: penro.midTurnCharges.map(row => ({ ...row, step: row.step + 1 })),
+    after: penro.midTurnAfterTokens, spent: 0, step: 0,
+  };
+  const state = {
+    key: conversationKey, turnBase: input.turnBase, midTurnBudget: budget,
+    maintenanceAbort: { signal: input.signal ?? new AbortController().signal },
+  };
+  const observation: { reason?: string } = {};
+  let skipDecision: Decision | undefined;
+  let reason: string | undefined;
+  let count = 0;
+  let rewrite = 0;
+  const services = {
+    session, nowMs, observedCache: penro.observedCache,
+    selectNewestChunk(_session: unknown, _measurement: unknown, _key: string, options: Selection) {
+      state.maintenanceAbort.signal.throwIfAborted();
+      const chunk = input.select(options);
+      state.maintenanceAbort.signal.throwIfAborted();
+      if (!chunk) return null;
+      return Object.assign(chunk, { [TODO_SPLIT]: chunk.todoSplit });
+    },
+    shadowDirectory: () => settings.shadowDir,
+    observeBatch(_state: unknown, _session: unknown, notes: object[], kind: string) {
+      if (process.env.SPINE_OBSERVE_CUTS === "1") {
+        withShadowDirectory(settings.shadowDir, () => observeBatch(penro.cutUsage ??= {}, {
+          surface: { contentGeneration: input.wireFingerprint },
+        }, notes, kind));
+      }
+    },
+  };
+  const methods = bindMaintenance(services, input.synchronous);
+  const engine = {
+    ...methods,
+    liveConfig: {
+      ...settings, minTokens,
+      chunkMin: settings.chunkMinTokens, chunkMax: settings.chunkMaxTokens, bigGate: settings.stopCutCeiling,
+    },
+    config: settings,
+    ctx: { tokenMeter: { measure: () => ({ totalTokens: input.measure() }), estimateMessage: estimateDshSurfaceMessage } },
+    stateFor: () => state,
+    engineFor: () => input.route,
+    appendOnlyGuard: input.guard,
+    standDown: () => settings.standDown,
+    pendingCatchups: new Map(),
+    catalogCache: [],
+    // AGY captures originals synchronously before handing off this request.
+    flushPendingCaptures() {},
+    ensurePruneGuard() {},
+    rememberPrefix() {},
+    runDriverMaintenance(_agent: unknown, signal: AbortSignal, _turn: number, stepEndSeq: number) {
+      // tryMidTurnCut combines the driver's signal with its pre-step timeout.
+      // finishTurn consumes this signal and adds its own maintenance timeout.
+      state.maintenanceAbort.signal = signal;
+      sess.lastMidTurnAttemptStep = sess.stepCountEst;
+      return this.finishTurn(agent, view.events, { stoppingTurn: turn, stepEndSeq, skipCapture: true, observation });
+    },
+    recordDecision(_state: unknown, entry: Decision) {
+      if (entry.phase === "engine") {
+        logSpineDecisionJsonl(settings.shadowDir, { ...entry, conversationKey, stepEndSeq: sess.stepCountEst });
+        return;
+      }
+      if (entry.reason === "official-checkpoint") sess.skipNextCutForOfficialCompaction = false;
+      if (entry.phase === "cut" && entry.saved) {
+        logSpineDecisionJsonl(settings.shadowDir, {
+          ...entry, conversationKey, phase: "cut", result: "committed", trigger, reason: trigger + "-committed",
+          tokensBefore: entry.before, tokensAfter: entry.after, saved: entry.saved, rewrite, stepEndSeq: sess.stepCountEst,
+        });
+      } else {
+        skipDecision = entry;
+        reason = entry.reason === "official-checkpoint" ? "official-compaction-skip-once" :
+          entry.reason === "cooldown" ? "official-compaction-cooldown" : entry.subReason ?? entry.reason;
+      }
+    },
+    commitSelectedSpan(_agent: unknown, chunk: Chunk, signal: AbortSignal, options: Selection) {
+      signal.throwIfAborted();
+      const active = effectiveSessionSettings(settings, conversationKey);
+      if (paused(active)) {
+        reason = active.enabled === false ? "session-disabled" : "frozen";
+        return CUT_SKIPPED;
+      }
+      const pointers = checkpointPointers(chunk.cutId, chunk.toolMessages);
+      const missing = new Set(chunk.toolMessages.filter(message => message.missingRaw)
+        .map(message => `无完整备份 [${message.toolCallId}]`));
+      if (missing.size) pointers.text = [pointers.text, ...missing].join("\n");
+      const meter = {
+        estimateMessage: (message: CheckpointMessage) => surfaceTokens(wireCard(message, chunk.reminders).replacementMsgs),
+      };
+      const skip = (why: string): typeof CUT_SKIPPED => {
+        reason = why;
+        return CUT_SKIPPED;
+      };
+      const price = localCardPricer(settings.cardUsage).call(
+        { ctx: { tokenMeter: meter }, recordDecision: this.recordDecision },
+        state, session, chunk, options, pointers, !missing.size, skip,
+      );
+      if (price === CUT_SKIPPED) return price;
+      const card = wireCard(price.checkpointMessage, chunk.reminders);
+      const { estimatedSaved: saved, estimatedRewrite } =
+        projectedDrain(options.totalTokens, chunk, chunk.tokens - price.framedTokens, []);
+      signal.throwIfAborted();
+      const result = input.commit(Object.assign(chunk, card, { saved, rewrite: estimatedRewrite }), trigger);
+      if (!result.ok) {
+        reason = result.reason ?? "shadow-backup-failed";
+        return false;
+      }
+      count++;
+      rewrite = estimatedRewrite;
+      price.afterCommit();
+      return true;
+    },
+  };
+
+  const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst);
+  if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
+  function finish() {
+    if (midTurn) {
+      if (!budget.step && !reason) {
+        reason = thresholdReason() ?? explainMidTurn(session, last, step, budget, settings, input.measure());
+      }
+      penro.midTurnCharges = budget.charges.map(row => ({ ...row, step: row.step - 1 }));
+      penro.midTurnAfterTokens = budget.after;
+      sess.rollingCutCount = budget.charges.length;
+      sess.rollingRewriteTokens = budget.charges.reduce((sum, row) => sum + row.rewrite, 0);
+    } else if (count || observation.reason) {
+      logSpineMaintenanceJsonl(settings.shadowDir, {
+        conversationKey, operation: "turn-end-drain", status: observation.reason ? "failed" : "completed",
+        cuts: count, reason: observation.reason,
+      });
+    }
+    reason ??= observation.reason?.startsWith("summary is not smaller than the shadowed content")
+      ? "card-not-smaller" : observation.reason;
+    if (reason === "below-min-tokens") reason = thresholdReason();
+    if (!count && reason) logSpineDecisionJsonl(settings.shadowDir, {
+      ...skipDecision,
+      conversationKey, phase: "cut-skip", trigger, result: "skipped", reason, tokensBefore: input.measure(),
+    });
+    return { count, reason: count ? undefined : reason };
+  }
+  const release = () => {
+    reservation.committed = count > 0;
+    reservation.finish();
+  };
+  try {
+    const result = midTurn
+      ? engine.tryMidTurnCut({ agent, turn, step, signal: state.maintenanceAbort.signal }, session.seq)
+      : engine.finishTurn(agent, view.events, { stoppingTurn: turn, skipCapture: true, observation });
+    if (result instanceof Promise) return result.then(finish).finally(release);
+    const completed = finish();
+    release();
+    return completed;
+  } catch (error) {
+    release();
+    throw error;
+  }
+}

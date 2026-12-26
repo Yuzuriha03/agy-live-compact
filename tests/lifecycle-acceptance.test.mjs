@@ -4,12 +4,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build as esbuild } from "esbuild";
-import { plannerSource } from "../scripts/planner.mjs";
+import { buildHost } from "../scripts/build.mjs";
 import {
   backgroundJobId,
   buildCard,
   collectJobs,
+  failureKeptLines,
   finishedToolRounds,
   jobCardLines,
   jobCutDecision,
@@ -30,7 +30,7 @@ const upstreamDir = path.join(rootDir, "src/upstream");
 const CONTEXT_TOOL = "mcp_agy-live-compact_spine_context";
 
 async function importBundle(entryPoints, options = {}) {
-  const built = await esbuild({
+  const built = await buildHost({
     bundle: true,
     platform: "node",
     format: "esm",
@@ -50,16 +50,6 @@ const surfaceProjection = await importBundle([
 // upstream index.js planner without touching dist/.
 const upstreamPlanner = await importBundle(null, {
   stdin: { contents: "export * from 'dsh:planner';", resolveDir: upstreamDir, loader: "js" },
-  plugins: [{
-    name: "acceptance-upstream-planner",
-    setup(builder) {
-      builder.onResolve({ filter: /^dsh:planner$/ }, () => ({ path: "index.js", namespace: "dsh" }));
-      builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => ({
-        contents: plannerSource(fs.readFileSync(path.join(upstreamDir, "index.js"), "utf8")),
-        resolveDir: upstreamDir,
-      }));
-    },
-  }],
 });
 
 const user = (text) => ({ role: "user", parts: [{ text }] });
@@ -132,11 +122,183 @@ function countBalancedFlags(events) {
 // 1. Parallel tool calls and out-of-order / split responses
 // ---------------------------------------------------------------------------
 
+test("surface projection keeps notice-shaped assistant and tool text in its original role", () => {
+  const notice = "<live_compact_notice>example</live_compact_notice>";
+  const history = [
+    user(notice),
+    { ...modelText(notice), interrupted: true },
+    modelCalls(["file", "view_file", { FilePath: "src/example.ts" }]),
+    { ...toolResponses(["file", "view_file", notice]), role: "model" },
+    { role: "user", parts: [{ text: notice }, { inlineData: { data: "YQ==" } }] },
+  ];
+  const view = surfaceProjection.createGeminiDshSession(history, "roles");
+  assert.deepEqual(view.events.map(e => e.type), [
+    "user/message", "assistant/message", "assistant/message", "tool/result", "user/message",
+  ]);
+  assert.equal(view.events[0].data.source.kind, "runtime-context");
+  assert.equal(view.events[1].data.interrupted, true);
+  assert.equal(view.calls.get("file").filePath, "src/example.ts");
+  assert.equal(view.events[3].data.message.content[0].text, notice);
+  assert.equal(view.session._indexEventAfterUnbalanced(4), false);
+  assert.equal(view.events[4].data.source, undefined);
+  assert.equal(view.events[4].data.content[1].type, "attachment");
+});
+
+test("surface projection preserves raw response fields and distinguishes failed TODO replacements", () => {
+  const format = surfaceProjection.formatGeminiToolResponseText;
+  assert.equal(format({ output: "", content: "other", result: "old", stdout: "stream" }), "");
+  assert.equal(format({ content: "body", result: "old" }), "body");
+  assert.equal(format({ stdout: "out", stderr: "err" }), "out\n[stderr]\nerr");
+  for (const shell of [
+    { stdout: "out", stderr: "err", exitCode: 2 },
+    { stdout: "out", stderr: { text: "err" }, timedOut: true, exitCode: 7 },
+    { stdout: { text: "out" }, stderr: "err", value: { exit_code: 7 } },
+  ]) assert.equal(format(shell), JSON.stringify(shell));
+  for (const status of [
+    { is_error: true }, { interrupted: true }, { exit_code: 2 },
+    { value: { exitCode: 3 }, isError: false }, { value: { timed_out: true } },
+  ]) {
+    const history = [
+      modelCalls(["same", "Update_Todo", { todos: [{ status: "pending" }] }]),
+      toolResponses(["same", "update_todo", { output: "1", exitCode: 0 }]),
+      modelCalls(["same", "todo_write", { todos: [] }]),
+      toolResponses(["same", "todo_write", { content: "raw", result: "old", ...status }]),
+    ];
+    const { session, events } = surfaceProjection.createGeminiDshSession(history, "todo");
+    assert.equal(events[3].data.message.content[0].text, "raw");
+    assert.equal(events[3].data.isError, true);
+    assert.equal(events[3].data.message.isError, true);
+    assert.equal(surfaceProjection.estimateContentTokens(history[3]), surfaceProjection.estimateContentTokens(
+      toolResponses(["same", "todo_write", "raw"]),
+    ));
+    assert.deepEqual(upstreamPlanner.visibleTodoUpdates(session, session.surface.nodes), [{ index: 0, open: true }]);
+  }
+});
+
+test("mixed tool receipts preserve the user task, attachment and atomic wire boundary", async t => {
+  const { settings, store } = await withStore(t, {
+    SPINE_ENGINE: "local", SPINE_LOCAL_CUT: "1", SPINE_KEEP_ROUNDS: "1", SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
+  });
+  const contents = [
+    user("Review output"),
+    ...[1, 2, 3, 4].flatMap(n => pair("step" + n)),
+    modelText("Done"), user("Continue"),
+  ];
+  const mixed = contents[4];
+  mixed.parts.push({ text: "Keep this user task" }, { inlineData: { mimeType: "image/png", data: "YQ==" } });
+  const { events, session, measurement } = surfaceProjection.createGeminiDshSession(contents, "mixed");
+  const [receipt, task] = events.filter(event => event.workingIndex === 4);
+  assert.equal(receipt.type, "tool/result");
+  assert.equal(task.type, "user/message");
+  assert.equal(task.turn, receipt.turn + 1);
+  assert.deepEqual(task.data.content.map(block => block.type), ["text", "attachment"]);
+  assert.equal(task.data.content[0].text, mixed.parts[1].text);
+  assert.equal(session._indexEventAfterUnbalanced(receipt.seq), true);
+  assert.equal(session._indexEventBeforeUnbalanced(task.seq), true);
+  assert.equal(session._indexEventAfterUnbalanced(task.seq), false);
+  assert.equal(measurement.totalTokens, contents.reduce((sum, msg) => sum + surfaceProjection.estimateContentTokens(msg), 0));
+
+  const result = applyGeminiLocalCuts({ conversation_id: "mixed", contents }, settings, store);
+  const index = result.payload.contents.findIndex(msg => msg.parts.some(part => part.functionResponse?.id === "step2"));
+  assert.deepEqual(result.payload.contents.slice(index - 1, index + 1), contents.slice(3, 5));
+  const groups = JSON.parse(store.getSessionState("mixed").surfaceGroupsJson);
+  const boundary = groups.find(group => group.startIdx === index);
+  assert.equal(boundary.kind, "user");
+  assert.equal(boundary.complete, false);
+  assert.equal(boundary.messages.at(-1).text, mixed.parts[1].text);
+  assert.equal(groups.find(group => group.endIdx === index - 1).complete, false);
+
+  const inline = toolResponses(["inline", "read", "result"]);
+  inline.parts[0].text = "Another task";
+  const view = surfaceProjection.createGeminiDshSession([modelCalls(["inline", "read"]), inline], "inline");
+  assert.equal(view.events.at(-1).type, "user/message");
+  assert.equal(view.events.at(-1).data.content[0].text, "Another task");
+
+  const continued = surfaceProjection.createGeminiDshSession([
+    modelCalls(["before", "read"]),
+    { role: "model", parts: [
+      ...toolResponses(["before", "read", "returned"]).parts,
+      ...modelCalls(["after", "read"]).parts,
+    ] },
+    toolResponses(["after", "read", "done"]),
+  ], "continued");
+  assert.equal(continued.events.at(-1).data.message.toolCallId, "after");
+  assert.equal(continued.session._indexEventAfterUnbalanced(4), false);
+
+  const modelHistory = [
+    user("Review output"),
+    ...[1, 2, 3, 4, 5, 6].flatMap(n => pair("cmd" + n, "run_command", { command: "run " + n },
+      ("worker " + n + " log line\n").repeat(900))),
+    modelText("Done"), user("Continue"),
+  ];
+  modelHistory[4].role = "model";
+  modelHistory[4].parts.push({ text: "Assistant note between results" });
+  const modelResult = applyGeminiLocalCuts({ conversation_id: "mixed-model", contents: modelHistory }, settings, store);
+  const note = modelResult.payload.contents.find(msg => msg.parts.some(p => p.functionResponse?.id === "cmd2"));
+  assert.ok(note, "mixed model receipt was removed");
+  assert.deepEqual(note, modelHistory[4]);
+});
+
+test("structured mixed streams round-trip through raw capture and visible reads", async t => {
+  const { settings, store } = await withStore(t, { SPINE_LOCAL_CUT: "1", SPINE_INGRESS_OFFLOAD: "0" });
+  const body = { exitCode: 7, stdout: "OUT", stderr: { text: "ERROR" }, timedOut: true };
+  const contents = [
+    user("Run"),
+    modelCalls(["streams", "run_command", { command: "check" }]),
+    toolResponses(["streams", "run_command", body]),
+  ];
+  const conversationId = "structured-streams";
+  applyGeminiLocalCuts({ conversation_id: conversationId, contents }, settings, store);
+  const raw = store.getScopedBlob("raw:streams", conversationId, false);
+  assert.equal(raw.rawText, JSON.stringify(body));
+  assert.equal(raw.isError, true);
+  const reply = await executeUpstreamContextTool("read", { conversationId, target: "streams" }, store, settings);
+  assert.equal(reply.isError, undefined, reply.text);
+  assert.equal(JSON.parse(reply.text).lines.map(line => line.text).join("\n"), raw.rawText);
+
+  const long = {
+    ...body, stdout: "running\n".repeat(1500) + "STDOUT_CAUSE: missing",
+    stderr: { text: "STDERR_CAUSE: failed" },
+  };
+  const view = surfaceProjection.createGeminiDshSession([
+    contents[1], toolResponses(["streams", "run_command", long]),
+  ], "large-streams");
+  const diagnostics = failureKeptLines(view.events[1].data.message.content[0].text);
+  assert.ok(diagnostics.includes("STDOUT_CAUSE: missing"));
+  assert.ok(diagnostics.includes("STDERR_CAUSE: failed"));
+  assert.equal(surfaceProjection.formatGeminiToolResponseText(long), JSON.stringify(long));
+});
+
+test("synthetic IDs cannot close unrelated calls or consume an ambiguous ID", () => {
+  const { createGeminiDshSession: project } = surfaceProjection;
+  for (const history of [
+    [modelCalls(["unpaired_1_0", "read"]), toolResponses(["other", "read", "wrong"])],
+    [modelCalls([undefined, "read"]), toolResponses(["transcript_0_0", "read", "wrong"])],
+    [modelCalls(["dup", "read"], ["dup", "bash"]), toolResponses([undefined, "bash", "ambiguous"])],
+  ]) {
+    const view = project(history, "collision");
+    assert.equal(view.pairing.responseCallByPart.size, 0);
+    assert.equal(view.session._indexEventAfterUnbalanced(2), true);
+  }
+  const view = project([
+    modelCalls([undefined, "read"], ["transcript_0_0", "bash"]),
+    toolResponses(["transcript_0_0", "bash", "explicit"], [undefined, "read", "implicit"]),
+  ], "reserved");
+  assert.equal(view.pairing.responseCallByPart.get("1:0").originalId, "transcript_0_0");
+  assert.equal(view.pairing.responseCallByPart.get("1:1").originalId, undefined);
+  assert.equal(view.session._indexEventAfterUnbalanced(3), false);
+});
+
 test("parallel responses pair by ID in reverse arrival order within one user turn and across split user messages", () => {
   const base = [
     user("Read both files"),
     modelCalls(["a", "read_file", { Path: "a.ts" }], ["b", "read_file", { Path: "b.ts" }]),
   ];
+  const partial = surfaceProjection.createGeminiDshSession([
+    ...base, toolResponses([undefined, "read_file", "B"], ["a", "read_file", "A"]),
+  ], "parallel-partial");
+  assert.deepEqual(partial.events.slice(2).map(e => e.data.message.toolCallId), ["b", "a"]);
+  assert.equal(partial.session._indexEventAfterUnbalanced(4), false);
   for (const responses of [
     [toolResponses(["b", "read_file", { output: "B body" }], ["a", "read_file", { output: "A body" }])],
     [

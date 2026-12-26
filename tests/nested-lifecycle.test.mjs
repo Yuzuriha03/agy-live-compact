@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { spawn } from "node:child_process";
 import http from "node:http";
@@ -11,7 +12,7 @@ import {
 } from "../dist/agy-live-compact.mjs";
 import { importHost } from "./import-host.mjs";
 
-const { classifyFoldExecution, contextFromMcpMeta, isToolCallSealed } = await importHost("tool-lifecycle");
+const { classifyFoldExecution, contextFromMcpMeta, isToolCallSealed, sealOuterCallId } = await importHost("tool-lifecycle");
 const bundlePath = path.resolve(import.meta.dirname, "../dist/agy-live-compact.mjs");
 const CONTEXT_TOOL = "mcp_agy-live-compact_spine_context";
 
@@ -113,6 +114,12 @@ test("fold lifecycle classifier covers direct, parallel, nested, sealed and abor
   const ac = new AbortController();
   ac.abort(Error("stop"));
   rejected({ transport: "host-tool", callId: "c1", signal: ac.signal }, "aborted");
+});
+
+test("later programs cannot reopen a sealed outer call in a long session", () => {
+  const runtime = { sealedOuterCallIds: [] };
+  for (let index = 0; index <= 256; index++) sealOuterCallId(runtime, "outer-" + index);
+  assert.equal(isToolCallSealed(runtime, ptcExec("outer-0", "later")), true);
 });
 
 test("JSON-RPC _meta parser ignores non-whitelisted fields and untrusted shapes", () => {
@@ -300,6 +307,49 @@ test("aborted execution signal rejects fold/find before side effects and direct 
     assert.ok(res.text.length > 0, action + " must return an error message");
   }
   assert.equal(store.getStats(settings).byKind.fold.count, 0);
+});
+
+test("invalid reverse MCP lookups mark their route after cancellation checks and before validation", async t => {
+  const { store, settings, fixture } = await makeHarness(t);
+  for (const [action, invalid] of [
+    ["read", { target: null, ref: "fold:index" }],
+    ["find", { queries: "evidence", query: "evidence" }],
+  ]) {
+    const { id } = await fixture("reverse-" + action);
+    const before = store.getSessionState(id).penroStateJson;
+    const call = exec => executeUpstreamContextTool(action, { conversationId: id, ...invalid }, store, settings, exec);
+    const exec = { transport: "mcp-direct", callId: "agy-mcp-" + action };
+    assert.equal((await call({ ...exec, signal: AbortSignal.abort(Error("cancelled")) })).text, "cancelled");
+    assert.equal(store.getSessionState(id).penroStateJson, before);
+    const result = await call(exec);
+    assert.equal(result.isError, true);
+    const state = JSON.parse(store.getSessionState(id).penroStateJson);
+    assert.equal(state.grant, null);
+    assert.equal(state.state.bridgeRoutes.length, 1);
+  }
+});
+
+test("hook-only fold and replace respect cancellation, solo calls and nested seals", async t => {
+  const { store, settings } = await makeHarness(t);
+  const conversationId = "hook-only-lifecycle";
+  const args = { conversationId, summary: "Archive the completed step." };
+  const nested = ptcExec("outer", "outer:1");
+  const cancelled = await executeUpstreamContextTool("replace", args, store, settings, {
+    ...nested, signal: AbortSignal.abort(Error("cancelled")),
+  });
+  assert.deepEqual(cancelled, { isError: true, text: "cancelled" });
+  const bundled = await executeUpstreamContextTool("fold", args, store, settings, {
+    ...nested, siblingCallIds: ["outer:2"],
+  });
+  assert.equal(bundled.text, "Fold must be called alone");
+  assert.equal(store.getStats(settings).byKind.fold.count, 0);
+  const folded = await executeUpstreamContextTool("replace", args, store, settings, nested);
+  assert.equal(folded.isError, undefined, folded.text);
+  for (const action of ["read", "find", "fold", "replace"]) {
+    const result = await executeUpstreamContextTool(action, args, store, settings, ptcExec("outer", "outer:2"));
+    assert.equal(result.text, "Fold must be called alone");
+  }
+  assert.equal(store.getStats(settings).byKind.fold.count, 1);
 });
 
 test("grant.parallel from Bridge observation rejects explicit-exec fold before writes", async (t) => {
@@ -516,6 +566,330 @@ test("overlapping concurrent folds on one conversation both reject with zero wri
   assert.equal(okC.isError, undefined, okC.text);
 });
 
+test("find returns readable raw targets and preserves long-line selectors across repeated IDs", async t => {
+  const { store, settings, fixture } = await makeHarness(t);
+  const { id, allGroups } = await fixture("find-raw");
+  const call = async (action, args) => {
+    const result = await executeUpstreamContextTool(action, { conversationId: id, ...args }, store, settings);
+    assert.equal(result.isError, undefined, result.text);
+    return JSON.parse(result.text);
+  };
+  const save = (refId, rawText) => {
+    const kind = refId.startsWith("raw:") ? "cut" : "ingress";
+    assert.ok(store.saveBlob({ conversationId: id, refId, rawText, kind, toolName: "execute_bash" }).ok);
+  };
+  const marker = "raw-original-needle";
+  const raw = "\n" + "x".repeat(500) + marker;
+  const messages = allGroups.flatMap(group => group.messages);
+  const tools = messages.filter(message => message.role === "tool");
+  tools[0].toolCallId = "same";
+  tools[1].toolCallId = "same";
+  tools[1].text = raw;
+  tools[2].toolCallId = "changed";
+  const project = () => store.upsertSessionState({
+    ...store.getSessionState(id), surfaceGroupsJson: JSON.stringify(allGroups),
+  });
+  project();
+  for (const name of ["same", "changed", "hidden", "shadowed"]) save("raw:" + name, raw);
+  save("ingress:shadowed", "different archived content");
+  save("ingress:public", raw);
+  const search = async () => (await call("find", { queries: [marker] })).archiveMatches;
+  const before = store.getSessionState(id).recallCount;
+  const hits = await search();
+  assert.equal(store.getSessionState(id).recallCount, before);
+  const repeated = "same#S" + (messages.indexOf(tools[1]) + 1);
+  assert.deepEqual(hits.map(hit => hit.refId).sort(), ["hidden", "ingress:public", repeated]);
+  for (const hit of hits) {
+    assert.equal(hit.line, 2);
+    assert.ok(hit.column > 0);
+    const page = await call("read", { target: hit.refId + "#L" + hit.line, column: hit.column });
+    assert.ok(page.lines[0].text.includes(marker));
+  }
+  const inFlight = search();
+  tools[1].text = raw + " changed while finding";
+  project();
+  assert.equal((await inFlight).some(hit => hit.refId === repeated), false);
+  tools[1].text = raw;
+  tools[0].toolCallId = "other";
+  project();
+  assert.ok((await search()).some(hit => hit.refId === "same"));
+  tools[1].text = raw + " changed tail";
+  project();
+  assert.equal((await search()).some(hit => hit.refId === "same"), false);
+  assert.ok(store.findMatches([marker], id).some(hit => hit.refId === "raw:same"));
+});
+
+test("Bridge replay preserves readable repeated results after projection removal", async t => {
+  const { store, settings } = await makeHarness(t);
+  const conversationId = "bridge-repeated-raw";
+  const active = { ...settings, localCut: true, stageFold: false, ingressOffload: false };
+  const contents = [user("go")];
+  for (const output of ["first", "second"]) {
+    contents.push(modelCalls(["x", "execute_bash", { command: "pwd" }]),
+      toolResponses(["x", "execute_bash", { output: "needle\n" + output }]));
+  }
+  const send = () => applyGeminiLocalCuts({
+    conversation_id: conversationId, model: "gemini-2.5-pro", contents,
+  }, active, store);
+  send();
+  send();
+  const read = target => executeUpstreamContextTool("read", { conversationId, target }, store, active);
+  for (const projected of [true, false]) {
+    if (!projected) store.upsertSessionState({ ...store.getSessionState(conversationId), surfaceGroupsJson: "" });
+    assert.match((await read("x")).text, /x#S3, x#S5$/);
+    const found = await executeUpstreamContextTool("find", { conversationId, queries: ["needle"] }, store, active);
+    assert.deepEqual(JSON.parse(found.text).archiveMatches.map(hit => hit.refId).sort(), ["x#S3", "x#S5"]);
+    assert.equal(JSON.parse((await read("x#S3#L2")).text).lines[0].text, "first");
+    assert.equal(JSON.parse((await read("x#S5#L2")).text).lines[0].text, "second");
+    for (const target of ["x#S2", "x#S4", "raw:x#B5", "x#B5"]) assert.equal((await read(target)).isError, true);
+  }
+  // Identical numbers from a Hook step and a Bridge message cannot select a unique event.
+  assert.ok(store.saveBlob({
+    conversationId, refId: "raw:x#S5", kind: "cut", toolName: "execute_bash", rawText: "needle\nsecond",
+    meta: { rawToolResult: true, stepIdx: 5 },
+  }).ok);
+  assert.equal((await read("x#S5")).isError, true);
+  assert.match((await read("x")).text, /x#S3$/);
+});
+
+test("find uses stored Hook steps for unprojected raw results, including zero and ambiguous steps", async t => {
+  const { store, settings } = await makeHarness(t);
+  const conversationId = "unprojected-search";
+  const call = async (action, args) => {
+    const result = await executeUpstreamContextTool(action, { conversationId, ...args }, store, settings);
+    assert.equal(result.isError, undefined, result.text);
+    return JSON.parse(result.text);
+  };
+  for (const [id, stepIdx] of [["repeat", 9], ["ambiguous", 0]]) {
+    assert.ok(store.saveBlob({
+      conversationId, refId: "raw:" + id, kind: "cut", toolName: "bash",
+      rawText: "first\nraw line", meta: { rawToolResult: true, stepIdx: 0 },
+    }).ok);
+    assert.ok(store.saveBlob({
+      conversationId, refId: "ingress:" + id, kind: "ingress", toolName: "bash",
+      rawText: "second\ningress line", meta: { stepIdx, resultFrom: stepIdx, preview: "preview" },
+    }).ok);
+  }
+  const raw = await call("find", { queries: ["raw line"] });
+  assert.deepEqual(raw.archiveMatches.map(hit => hit.refId), ["repeat#S0"]);
+  const [hit] = raw.archiveMatches;
+  const page = await call("read", { target: hit.refId + "#L" + hit.line });
+  assert.deepEqual(page.lines, [{ line: 2, text: "raw line" }]);
+  const ingress = await call("find", { queries: ["ingress line"] });
+  assert.deepEqual(ingress.archiveMatches.map(item => item.refId).sort(), ["ingress:ambiguous", "ingress:repeat"]);
+});
+
+test("find returns only inherited raw results readable under the child session", async t => {
+  const { store, settings } = await makeHarness(t);
+  const parentId = "search-parent";
+  const childId = "search-child";
+  const refId = "raw:inherited";
+  assert.ok(store.saveBlob({
+    conversationId: parentId, refId, kind: "cut", toolName: "bash",
+    rawText: "parent\npre-fork-needle", meta: { rawToolResult: true, stepIdx: 0 },
+  }).ok);
+  const blob = store.getScopedBlob(refId, parentId, false);
+  const metaSha256 = createHash("sha256").update(blob.metaJson).digest("hex");
+  assert.ok(store.saveForkLineage(childId, {
+    parentId, boundary: 2, grants: [{ ownerId: parentId, refId, sha256: blob.sha256, metaSha256, step: 0 }],
+  }));
+  const find = async () => {
+    const result = await executeUpstreamContextTool("find", {
+      conversationId: childId, queries: ["pre-fork-needle"],
+    }, store, settings);
+    assert.equal(result.isError, undefined, result.text);
+    return JSON.parse(result.text).archiveMatches ?? [];
+  };
+  // A local ID with no unique selector fills the storage hit limit. Those
+  // unreadable lines must not displace the child's readable inherited hit.
+  assert.ok(store.saveBlob({
+    conversationId: childId, refId: "raw:ambiguous", kind: "cut", toolName: "bash",
+    rawText: "pre-fork-needle\n".repeat(20), meta: { rawToolResult: true },
+  }).ok);
+  assert.ok(store.saveBlob({
+    conversationId: childId, refId: "ingress:ambiguous", kind: "ingress", toolName: "bash", rawText: "other",
+  }).ok);
+  assert.equal(store.findMatches(["pre-fork-needle"], childId).length, 20);
+  const [hit] = await find();
+  assert.match(hit.refId, /^inherited(?:#S0)?$/);
+  const read = await executeUpstreamContextTool("read", {
+    conversationId: childId, target: hit.refId, offset: hit.line,
+  }, store, settings);
+  assert.equal(read.isError, undefined, read.text);
+  assert.deepEqual(JSON.parse(read.text).lines, [{ line: 2, text: "pre-fork-needle" }]);
+  assert.ok(store.saveBlob({
+    conversationId: childId, refId: "ingress:inherited", kind: "ingress", toolName: "bash", rawText: "local result",
+  }).ok);
+  assert.deepEqual(await find(), []);
+});
+
+test("find continues past full pages of unreadable local candidates", async t => {
+  const { store, settings } = await makeHarness(t);
+  const conversationId = "local-search-pages";
+  const rows = [{ refId: "raw:visible", rawText: "needle readable original", kind: "cut" }];
+  for (let index = 0; index < 42; index++) {
+    rows.push(
+      { refId: "raw:stale" + index, rawText: "needle", kind: "cut" },
+      { refId: "ingress:stale" + index, rawText: "unrelated", kind: "ingress" },
+    );
+  }
+  assert.ok(store.saveBlobsAtomic(rows.map(row => ({
+    ...row, conversationId, toolName: "bash", meta: { rawToolResult: row.kind === "cut", stepIdx: 0 },
+  }))).ok);
+  const found = await executeUpstreamContextTool("find", { conversationId, queries: ["needle"] }, store, settings);
+  assert.deepEqual(JSON.parse(found.text).archiveMatches.map(hit => hit.refId), ["visible"]);
+});
+
+test("unprojected parent and child results use distinct authorized Hook steps in read and find", async t => {
+  const { store, settings } = await makeHarness(t);
+  const parentId = "fork-origin";
+  const conversationId = "fork-current";
+  const save = (owner, refId, rawText, stepIdx) => {
+    assert.ok(store.saveBlob({
+      conversationId: owner, refId, kind: "cut", toolName: "bash", rawText,
+      meta: { rawToolResult: true, stepIdx },
+    }).ok);
+  };
+  const grants = [];
+  for (const [id, step] of [["ambiguous", 1], ["forktool", 4]]) {
+    const refId = "raw:" + id;
+    save(parentId, refId, id === "ambiguous" ? "needle\n".repeat(20) : "parent\nneedle original", step);
+    const blob = store.getScopedBlob(refId, parentId, false);
+    const metaSha256 = createHash("sha256").update(blob.metaJson).digest("hex");
+    grants.push({ ownerId: parentId, refId, sha256: blob.sha256, metaSha256, step });
+  }
+  assert.ok(store.saveForkLineage(conversationId, { parentId, boundary: 6, grants }));
+  save(conversationId, "raw:forktool", "child\nneedle new", 7);
+  save(conversationId, "raw:forktool#S10", "parent\nneedle original", 10);
+  // This row claims a pre-fork step and cannot disambiguate either owner.
+  save(conversationId, "raw:ambiguous", "needle\n".repeat(20), 2);
+  const read = target => executeUpstreamContextTool("read", { conversationId, target }, store, settings);
+  assert.match((await read("forktool")).text, /forktool#S4, forktool#S7, forktool#S10/);
+  for (const target of ["forktool#S5", "forktool#S6", "ambiguous#S1", "ambiguous#S2"]) {
+    assert.equal((await read(target)).isError, true, target);
+  }
+  const found = await executeUpstreamContextTool("find", { conversationId, queries: ["needle"] }, store, settings);
+  const hits = JSON.parse(found.text).archiveMatches;
+  assert.deepEqual(hits.map(hit => hit.refId).sort(), ["forktool#S10", "forktool#S4", "forktool#S7"]);
+  assert.equal(hits.at(-1).refId, "forktool#S4", "local hits retain priority");
+  for (const hit of hits) {
+    const result = await read(hit.refId + "#L" + hit.line);
+    assert.equal(JSON.parse(result.text).lines[0].text, hit.refId === "forktool#S7" ? "needle new" : "needle original");
+  }
+});
+
+test("forked Bridge read and find retain verified parent positions independently of Hook steps", async t => {
+  const { store, settings } = await makeHarness(t);
+  const parentId = "fork-bridge-parent";
+  const conversationId = "fork-bridge-child";
+  const refId = "raw:x";
+  assert.ok(store.saveBlob({
+    conversationId: parentId, refId, kind: "cut", toolName: "execute_bash",
+    rawText: "needle parent", meta: { rawToolResult: true, stepIdx: 1 },
+  }).ok);
+  const original = store.getScopedBlob(refId, parentId, false);
+  const metaSha256 = createHash("sha256").update(original.metaJson).digest("hex");
+  const grant = { ownerId: parentId, refId, sha256: original.sha256, metaSha256, step: 1 };
+  const lineage = { parentId, boundary: 4, grants: [grant] };
+  assert.ok(store.saveForkLineage(conversationId, lineage));
+  const active = { ...settings, stageFold: false, localCut: true, ingressOffload: false };
+  const run = output => [
+    modelCalls(["x", "execute_bash", { command: "pwd" }]), toolResponses(["x", "execute_bash", { output }]),
+  ];
+  const call = (id, action, args) => executeUpstreamContextTool(action, { conversationId: id, ...args }, store, active);
+  for (const contents of [
+    [user("go"), ...run("needle parent"), user("child"), ...run("needle child")],
+    [user("new request")],
+  ]) {
+    applyGeminiLocalCuts({ conversation_id: conversationId, model: "gemini-2.5-pro", contents }, active, store);
+    const read = target => call(conversationId, "read", { target });
+    assert.match((await read("x")).text, /x#S3, x#S6$/);
+    assert.equal((await read("x#S1")).isError, true);
+    assert.equal(JSON.parse((await read("x#S3")).text).lines[0].text, "needle parent");
+    assert.equal(JSON.parse((await read("x#S6")).text).lines[0].text, "needle child");
+    const found = await call(conversationId, "find", { queries: ["needle"] });
+    assert.deepEqual(JSON.parse(found.text).archiveMatches.map(hit => hit.refId), ["x#S6", "x#S3"]);
+  }
+  const largeChild = "fork-bridge-preview";
+  assert.ok(store.saveForkLineage(largeChild, lineage));
+  const childText = "needle large child\n" + "large body\n".repeat(20000);
+  for (const contents of [
+    [user("go"), ...run("needle parent"), user("child"), ...run(childText)],
+    [user("new request")],
+  ]) {
+    applyGeminiLocalCuts({ conversation_id: largeChild, model: "gemini-2.5-pro", contents },
+      { ...active, ingressOffload: true, auto: false }, store);
+    assert.equal(store.getScopedBlob("ingress:x", largeChild, false)?.rawText, childText);
+    const read = target => call(largeChild, "read", { target, limit: 1 });
+    assert.match((await read("x")).text, /x#S3, x#S6$/);
+    assert.equal((await read("x#S1")).isError, true);
+    assert.equal(JSON.parse((await read("x#S3")).text).lines[0].text, "needle parent");
+    assert.equal(JSON.parse((await read("x#S6")).text).lines[0].text, "needle large child");
+    const found = await call(largeChild, "find", { queries: ["needle"] });
+    assert.deepEqual(JSON.parse(found.text).archiveMatches.map(hit => hit.refId), ["ingress:x", "x#S3"]);
+  }
+  for (const [id, inheritedResult] of [
+    ["missing-link", undefined],
+    ["wrong-boundary", { ...grant, boundary: 8, resultSeq: 3 }],
+    ["wrong-digest", { ...grant, boundary: 4, resultSeq: 3, metaSha256: "0".repeat(64) }],
+  ]) {
+    assert.ok(store.saveForkLineage(id, lineage));
+    assert.ok(store.saveBlob({
+      conversationId: id, refId: "raw:x#B6", kind: "cut", toolName: "execute_bash", rawText: "needle child",
+      meta: { rawToolResult: true, source: "bridge", resultSeq: 6, resultFrom: 5, resultOrdinal: 1, inheritedResult },
+    }).ok);
+    for (const target of ["x#S1", "x#S3", "x#S6"]) assert.equal((await call(id, "read", { target })).isError, true);
+    assert.equal(JSON.parse((await call(id, "find", { queries: ["needle"] })).text).archiveMatches, undefined);
+    const previewOwner = id + "-preview";
+    assert.ok(store.saveForkLineage(previewOwner, lineage));
+    assert.ok(store.saveBlob({
+      conversationId: previewOwner, refId: "ingress:x", kind: "ingress", toolName: "execute_bash", rawText: "needle child",
+      meta: { source: "bridge", resultSeq: 6, resultFrom: 5, resultOrdinal: 1, inheritedResult,
+        preview: "card", previewSha256: createHash("sha256").update("card").digest("hex") },
+    }).ok);
+    for (const target of ["x#S1", "x#S3", "x#S6"]) {
+      assert.equal((await call(previewOwner, "read", { target })).isError, true);
+    }
+  }
+});
+
+test("pressure ingress coalesces with only its verified Hook original and preserves both selectors", async t => {
+  const { store, settings } = await makeHarness(t);
+  const conversationId = "pressure-bridge";
+  const rawCallBinding = "a".repeat(64);
+  const read = target => executeUpstreamContextTool("read", { conversationId, target }, store, settings);
+  for (const [id, extra] of [
+    ["linked", {}], ["different-call", { rawCallBinding: "b".repeat(64) }],
+    ["wrong-step", { hookStepIdx: 2 }], ["ordinary", { reason: "large-hard-cap" }],
+  ]) {
+    const base = { conversationId, toolName: "run_code", rawText: "same" };
+    assert.ok(store.saveBlob({ ...base, refId: "raw:" + id, kind: "cut",
+      meta: { rawToolResult: true, stepIdx: 0, rawCallBinding },
+    }).ok);
+    assert.ok(store.saveBlob({ ...base, refId: "ingress:" + id, kind: "ingress",
+      meta: { source: "bridge", resultFrom: 2, resultSeq: 3, resultOrdinal: 0, reason: "append-only-pressure",
+        hookStepIdx: 0, rawCallBinding, ...extra },
+    }).ok);
+    if (id !== "linked") assert.match((await read(id)).text, /Ambiguous tool call ID/);
+  }
+  for (const target of ["linked", "linked#S0", "linked#S3"]) {
+    assert.equal(JSON.parse((await read(target)).text).lines[0].text, "same");
+  }
+});
+
+test("find cancellation during execution preserves the reason and skips retry bookkeeping", async t => {
+  const { store, settings, fixture } = await makeHarness(t);
+  const { id } = await fixture("cancel-find");
+  const before = store.getSessionState(id).penroStateJson;
+  const abort = new AbortController();
+  const pending = executeUpstreamContextTool("find", { conversationId: id, queries: ["evidence"] }, store, settings, {
+    transport: "host-tool", callId: "find", signal: abort.signal,
+  });
+  abort.abort(Error("cancelled during search"));
+  assert.deepEqual(await pending, { isError: true, text: "cancelled during search" });
+  assert.equal(store.getSessionState(id).penroStateJson, before);
+});
+
 test("find retry bookkeeping after await never clobbers a state commit made while find was in flight", async (t) => {
   const { store, settings, fixture } = await makeHarness(t);
 
@@ -641,6 +1015,22 @@ test("real MCP stdio transport enforces _meta solo context, persists nested seal
   try {
     const init = await client.request(1, "initialize", { protocolVersion: "2024-11-05" });
     assert.equal(init.result.serverInfo.version, settings.version ?? init.result.serverInfo.version);
+    const listed = await client.request("schema", "tools/list", {});
+    const schema = listed.result.tools.find(tool => tool.name === "context").inputSchema;
+    assert.equal(schema.additionalProperties, false);
+    assert.equal(schema.properties.changes.items.additionalProperties, false);
+    const invalidAction = await client.request("invalid-action", "tools/call", {
+      name: "context", _meta: { conversationId: fxMetaPar.id },
+      arguments: { action: ["replace"], changes: fxMetaPar.changes },
+    });
+    assert.equal(invalidAction.result.content[0].text, "Unsupported action");
+    const conflict = await client.request("conflicting-identity", "tools/call", {
+      name: "context",
+      _meta: { conversationId: fxMetaPar.id, callId: "host-call", "agy-live-compact": { callId: "other-call" } },
+      arguments: { action: "find", queries: ["evidence"] },
+    });
+    assert.equal(conflict.result.isError, true);
+    assert.equal(conflict.result.content[0].text, "Unknown or unavailable session archive");
 
     // 1) Parallel siblings supplied only via transport _meta are rejected with zero fold writes.
     const parRes = await client.request(2, "tools/call", {
