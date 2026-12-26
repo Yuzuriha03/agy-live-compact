@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { build } from "esbuild";
+import { POLICY_PRIORS } from "../src/upstream/penro-estimators.js";
 import { readable as renderReadableBody, recoverBody as recoverReadableBody } from "../src/upstream/penro-structure-view.js";
 import {
   collectReadTargets,
@@ -41,10 +42,10 @@ const readBundle = await build({
     setup(builder) {
       builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, (args) => {
         const source = fs.readFileSync(args.path, "utf8");
-        const anchor = "lookup(session, key, resultSeq).split";
+        const anchor = "lookup(session, key, resultSeq)";
         assert.ok(source.includes(anchor), "penro-vault lookup binding anchor must exist");
         return {
-          contents: source.replace(anchor, "session.text.split"),
+          contents: source.replace(anchor, "session"),
           resolveDir: path.dirname(args.path),
           loader: "js",
         };
@@ -331,6 +332,12 @@ test("archive miss reporting and MCP recall feedback follow upstream pending sem
     let hydrated = app.hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, state.penroStateJson);
     assert.equal(hydrated.pending.has("ingress:proof-1"), true);
 
+    const empty = await app.executeUpstreamContextTool(
+      "read", { conversationId, target: "proof-1", query: "not present" }, store, settings,
+    );
+    assert.deepEqual(JSON.parse(empty.text).lines, []);
+    assert.deepEqual(JSON.parse(store.getSessionState(conversationId).penroStateJson).pending, [["ingress:proof-1", 1]]);
+
     const ok = await app.executeUpstreamContextTool(
       "read",
       { conversationId, target: "ingress:proof-1#L1" },
@@ -342,6 +349,11 @@ test("archive miss reporting and MCP recall feedback follow upstream pending sem
     state = store.getSessionState(conversationId, settings.mode);
     hydrated = app.hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, state.penroStateJson);
     assert.equal(hydrated.pending.has("ingress:proof-1"), false);
+    const alias = await app.executeUpstreamContextTool(
+      "read", { conversationId, target: "proof-1#L2" }, store, settings,
+    );
+    assert.equal(JSON.parse(alias.text).lines[0].text, "beta");
+    assert.equal(JSON.parse(store.getSessionState(conversationId).penroStateJson).est.archiveMisses, 0);
 
     // Non-ingress archive recall counts as an archive miss, and the helper
     // deduplicates per-turn misses on the experimental preset.
@@ -370,4 +382,57 @@ test("archive miss reporting and MCP recall feedback follow upstream pending sem
   } finally {
     store.close();
   }
+});
+
+test("latest persists one miss per archive per turn and ages it after quiet work", async t => {
+  let store;
+  t.after(() => store?.close());
+  const dir = await makeTemp(t, "agy-v131-recall-");
+  const settings = { ...app.loadSettings({ SPINE_SHADOW_DIR: dir, SPINE_MODE: "penro" }), preset: "latest" };
+  store = await app.openSpineStore(dir);
+  const conversationId = "conv_v131_pages";
+  const turn = text => app.applyGeminiLocalCuts({
+    conversation_id: conversationId,
+    contents: [{ role: "user", parts: [{ text }] }],
+  }, settings, store);
+  const session = () => store.getSessionState(conversationId);
+  const state = () => JSON.parse(session().penroStateJson);
+  const read = async (target, extra = {}) => {
+    const page = await app.executeUpstreamContextTool("read", { conversationId, target, ...extra }, store, settings);
+    assert.ok(!page.isError, page.text);
+    const result = JSON.parse(page.text);
+    assert.equal("source" in result, false);
+    return result;
+  };
+  turn("first request");
+  for (const refId of ["fold:a", "fold:b"]) {
+    assert.ok(store.saveBlob({
+      refId, conversationId, kind: "fold", toolName: "live_compact_context",
+      rawText: "one\ntwo\nthree", isError: false, meta: { catalog: "index" },
+    }).ok);
+  }
+  await read("fold:a:catalog#L1");
+  assert.deepEqual((await read("fold:a", { query: "absent" })).lines, []);
+  assert.equal(state().est.archiveMisses, 0);
+  const page = await read("fold:a", { limit: 1 });
+  const tau = state().est.tau;
+  await read("fold:a", { offset: page.nextOffset, limit: 1 });
+  await read("[shadow:fold:a#L3]");
+  await read("fold:a", { query: "two" });
+  assert.equal(state().est.tau, tau);
+  assert.equal(state().est.archiveMisses, 1);
+  assert.equal(session().recallCount, 6);
+  await read("fold:b");
+  assert.equal(state().est.archiveMisses, 2);
+  turn("second request");
+  assert.equal(state().est.archiveMisses, 2);
+  await read("fold:a");
+  assert.equal(state().est.archiveMisses, 3);
+  turn("quiet request");
+  const runtime = app.hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, session().penroStateJson);
+  runtime.policy.decide([{ id: "u", kind: "user", tokens: 100, complete: true }], 30000);
+  store.upsertSessionState({ ...session(), penroStateJson: app.serializePenroRuntime(runtime) });
+  turn("after quiet work");
+  assert.equal(state().est.archiveMisses, 3 * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY);
+  assert.equal(state().state.archiveMissCount, 3);
 });

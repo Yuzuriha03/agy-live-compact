@@ -41,7 +41,7 @@ const hostBindingsPlugin = {
       return { contents: source, resolveDir: upstream };
     });
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => ({
-      contents: replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq).split", "session.text.split"),
+      contents: replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq)", "session"),
       resolveDir: upstream,
     }));
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {

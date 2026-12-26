@@ -43,7 +43,7 @@ async function importPlanner() {
       });
       builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => ({
         contents: replaceOnce(sources.get("penro-vault.js"),
-          "lookup(session, key, resultSeq).split", "session.text.split"),
+          "lookup(session, key, resultSeq)", "session"),
         resolveDir: upstream,
       }));
       builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {

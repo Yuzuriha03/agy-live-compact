@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -17,17 +16,14 @@ function gitBlobSha1(text) {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
-test("Upstream Thunder path matches the pinned v1.3.0 source manifest", () => {
-  assert.equal(manifest.version, "1.3.0");
-  assert.equal(manifest.revision, "7d8e09b1b94831970fd31526c86d8ad23a591e73");
-  assert.equal(
-    gitBlobSha1(readFileSync(join(upstreamDir, "thunder.js"), "utf8")),
-    manifest.files["thunder.js"],
-  );
-  assert.equal(
-    gitBlobSha1(readFileSync(join(upstreamDir, "index.js"), "utf8")),
-    manifest.files["index.js"],
-  );
+test("Upstream Thunder path matches the pinned v1.3.1 source manifest", () => {
+  assert.equal(manifest.version, "1.3.1");
+  assert.equal(manifest.revision, "e48a8f404c15f4d06e39dce4675bfd4d94c0c956");
+  const snapshots = readdirSync(upstreamDir).filter(file => file.endsWith(".js"));
+  assert.deepEqual(Object.keys(manifest.files).sort(), snapshots.sort());
+  for (const [file, hash] of Object.entries(manifest.files)) {
+    assert.equal(gitBlobSha1(readFileSync(join(upstreamDir, file))), hash, file);
+  }
 });
 
 test("sharedPrefixLength handles empty inputs and 64-character chunk boundaries", () => {
@@ -126,79 +122,82 @@ test("buildSendLess formats facts and truncates prose on code point boundaries",
   assert.equal(defaultCap.split("\n").at(-1).length, 128000);
 });
 
-// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.3.0 checkout.
+// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.3.1 checkout.
 function findEngineReference() {
   const candidate = process.env.SPINE_UPSTREAM_REF_DIR;
   if (!candidate) return;
   const reference = resolve(candidate);
-  for (const file of ["index.js", "thunder.js", "plan.js"]) {
-    assert.equal(gitBlobSha1(readFileSync(join(reference, file), "utf8")), manifest.files[file]);
+  assert.equal(JSON.parse(readFileSync(join(reference, "package.json"), "utf8")).version, manifest.version);
+  for (const [file, hash] of Object.entries(manifest.files)) {
+    const source = readFileSync(join(reference, file), "utf8").replace(/\r\n/g, "\n");
+    assert.equal(gitBlobSha1(source), hash, file);
   }
-  assert.ok(existsSync(join(reference, "test/helpers/runtime.mjs")));
+  assert.ok(existsSync(join(reference, "test/helpers/hybrid.mjs")));
   return reference;
 }
 
 test("upstream DSH Live Compact uses one model read for each Thunder path (attach or send-less)", async (t) => {
   const reference = findEngineReference();
   if (!reference) {
-    t.skip("Pinned DSH v1.3.0 engine checkout with node_modules is unavailable; pure-function checks still ran.");
+    t.skip("Pinned DSH v1.3.1 engine checkout with node_modules is unavailable; pure-function checks still ran.");
     return;
   }
 
-  const tempDir = mkdtempSync(join(tmpdir(), "thunder-accept-"));
-
-  const runnerPath = join(tempDir, "runner.mjs");
-  try {
   const runnerSource = `
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
-import { join } from "node:path";
+import { createSystemMessage, createAssistantMessage } from "@deepseek-ai/dsh-llm";
+import { setup } from "./test/helpers/hybrid.mjs";
+import { messageText } from "./plan.js";
+import { decideThunder } from "./thunder.js";
+import { loadBase } from "./adapter.js";
 
-const ref = ${JSON.stringify(reference)};
-const load = (rel) => import(pathToFileURL(join(ref, rel)).href);
-const { runtime, fixture } = await load("test/helpers/runtime.mjs");
-const { messageText } = await load("plan.js");
-const { decideThunder } = await load("thunder.js");
-const { loadBase } = await load("adapter.js");
 const { BasicCompactionEngine } = await loadBase();
-
 const results = {};
 
-function makeHarness(env = {}) {
+async function makeHarness(env = {}) {
   const state = { calls: [], officialInputs: [], reply: "Summary of completed task." };
-  const t = { _after: null, after(fn) { this._after = fn; } };
-  const h = runtime(t, {
-    modelTransport: (options) => ({
-      async *[Symbol.asyncIterator]() {
-        state.calls.push(options.messages.map((m) => ({ role: m.role, text: messageText(m) })));
-        if (state.reply !== null) {
-          yield { type: "text-delta", index: 0, text: state.reply };
-        }
-        yield { type: "finish", reason: { kind: "stop" } };
-      },
-    }),
+  let cleanup;
+  const t = { after(fn) { cleanup = fn; } };
+  delete process.env.SPINE_THUNDER;
+  delete process.env.SPINE_THUNDER_MODEL;
+  Object.assign(process.env, env);
+
+  // Upstream setup handles both the original Session and the split 0.4 store.
+  const { engine, agent, session, llm, meter, append, begin, round, nextStep } = await setup(t, {
+    summarizationProvider: "fixture", summarizationModel: "mock-model",
   });
-  // runtime() clears SPINE_* variables on creation, so apply scenario env afterwards.
-  for (const [key, value] of Object.entries(env)) {
-    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  agent.options.model = "mock-model";
+  llm.stream = async function* (options) {
+    state.calls.push(options.messages.map((m) => ({ role: m.role, text: messageText(m) })));
+    if (state.reply !== null) yield { type: "text-delta", index: 0, text: state.reply };
+    yield { type: "finish", reason: { kind: "stop" } };
+  };
+  llm.streamWithRegistration = llm.stream;
+
+  append("system/message", { message: createSystemMessage("runtime fixture") }, { surfaceOp: "append" });
+  begin("读取日志并继续当前任务。");
+  round("long", "INFO fixture heartbeat ok\\n".repeat(300), "read", { file_path: "ledger.txt" });
+  for (let index = 0; index < 3; index++) {
+    round("short-" + index, "INFO fixture heartbeat ok", "shell", { command: "echo fixture" });
   }
-  return { state, h, cleanup: () => t._after() };
-}
+  const finalStep = nextStep();
+  append("step/start", finalStep);
+  append("assistant/message", {
+    ...finalStep, stream: [],
+    message: createAssistantMessage({
+      content: [{ type: "text", text: "本轮结束。" }], source: agent.options,
+    }),
+  }, { surfaceOp: "append" });
+  append("step/end", finalStep);
 
-function makeAgentAndInput(f) {
-  const agent = { ...f.agent(), options: { provider: "fixture", model: "mock-model" } };
-  const messages = f.session.deriveMessages();
-  return { agent, input: { messages, tools: [] } };
-}
-
-function makeEngine(h, state) {
-  const { engine } = h.engine({ summarizationProvider: "fixture", summarizationModel: "mock-model" });
   const original = engine.summarizeOfficial.bind(engine);
   engine.summarizeOfficial = async (input, ...rest) => {
     state.officialInputs.push(input.messages.length);
     return original(input, ...rest);
   };
-  return engine;
+  const input = { messages: session.deriveMessages(), tools: [] };
+  const summaries = () => session.snapshotEvents().filter((event) => event.type === "compaction/summary");
+  return { state, engine, agent, input, summaries, meter, cleanup };
 }
 
 const signal = () => new AbortController().signal;
@@ -207,11 +206,8 @@ const signal = () => new AbortController().signal;
 {
   delete process.env.SPINE_THUNDER;
   delete process.env.SPINE_THUNDER_MODEL;
-  const { state, h, cleanup } = makeHarness();
+  const { state, engine, agent, input, cleanup } = await makeHarness();
   try {
-    const f = h.use(fixture());
-    const engine = makeEngine(h, state);
-    const { agent, input } = makeAgentAndInput(f);
     engine.stateFor(agent).lastPrefix = input.messages.map(messageText).join("\\n\\n");
     engine.stateFor(agent).lastPrefixTokens = 10;
     const result = await engine.summarize(input, agent, signal());
@@ -227,11 +223,8 @@ const signal = () => new AbortController().signal;
 
 // 2. SPINE_THUNDER=1 with empty lastPrefix (first compaction): single model read, slim payload only.
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1", SPINE_THUNDER_MODEL: undefined });
+  const { state, engine, agent, input, summaries, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const engine = makeEngine(h, state);
-    const { agent, input } = makeAgentAndInput(f);
     const result = await engine.summarize(input, agent, signal());
     const diag = () => JSON.stringify({ officialInputs: state.officialInputs, callLens: state.calls.map((c) => c.length), firstTwo: state.calls[0]?.slice(0, 2) });
     assert.equal(state.calls.length, 1, "send-less must issue exactly one model read: " + diag());
@@ -243,18 +236,15 @@ const signal = () => new AbortController().signal;
     assert.ok(slim.includes("Uncovered prose to summarize:"));
     assert.ok(slim.startsWith("读取日志并继续当前任务。"));
     assert.equal(result.summary[0].text, "Summary of completed task.");
-    assert.equal(f.summaries().length, 0, "summarize() itself does not commit host compaction events");
+    assert.equal(summaries().length, 0, "summarize() itself does not commit host compaction events");
     results.firstStepSendLess = { modelReads: state.calls.length, sentMessages: state.calls[0].length };
   } finally { await cleanup(); }
 }
 
 // 3. Tail append keeps previous-prefix ratio = 1 -> attach; rewritten history head -> send-less.
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1", SPINE_THUNDER_MODEL: undefined });
+  const { state, engine, agent, input, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const { engine } = h.engine({ summarizationProvider: "fixture", summarizationModel: "mock-model" });
-    const { agent, input } = makeAgentAndInput(f);
     const joined = input.messages.map(messageText).join("\\n\\n");
     const st = engine.stateFor(agent);
     st.lastPrefix = joined;
@@ -284,11 +274,8 @@ const signal = () => new AbortController().signal;
 
 // 4. Model selection env: 27b honors 80k cap, flash ignores it.
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1" });
+  const { state, engine, agent, input, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const { engine } = h.engine({ summarizationProvider: "fixture", summarizationModel: "mock-model" });
-    const { agent, input } = makeAgentAndInput(f);
     const st = engine.stateFor(agent);
     st.lastPrefix = input.messages.map(messageText).join("\\n\\n");
 
@@ -316,11 +303,8 @@ const signal = () => new AbortController().signal;
 
 // 5. Local approved card cut bypasses official summarization and the Thunder path.
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1", SPINE_THUNDER_MODEL: undefined });
+  const { state, engine, agent, input, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const { engine } = h.engine({ summarizationProvider: "fixture", summarizationModel: "mock-model" });
-    const { agent, input } = makeAgentAndInput(f);
     const result = await engine.summarize({
       ...input,
       liveCompact: { card: { ok: true, text: "LOCAL_APPROVED_CARD", needsBackup: false } },
@@ -334,15 +318,12 @@ const signal = () => new AbortController().signal;
 
 // 6. Fail-closed guards: empty host summary and the DSH Live Compact guard for unusable summaries throw without committing.
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1", SPINE_THUNDER_MODEL: undefined });
+  const { state, engine, agent, input, summaries, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const { engine } = h.engine({ summarizationProvider: "fixture", summarizationModel: "mock-model" });
-    const { agent, input } = makeAgentAndInput(f);
 
     state.reply = null; // model stream finishes with no text blocks
     await assert.rejects(engine.summarize(input, agent, signal()), /summarization produced no text summary content/);
-    assert.equal(f.summaries().length, 0);
+    assert.equal(summaries().length, 0);
 
     // Patch BasicCompactionEngine.prototype.summarize in this child process to exercise the DSH Live Compact guard.
     const original = BasicCompactionEngine.prototype.summarize;
@@ -352,23 +333,20 @@ const signal = () => new AbortController().signal;
     } finally {
       BasicCompactionEngine.prototype.summarize = original;
     }
-    assert.equal(f.summaries().length, 0);
+    assert.equal(summaries().length, 0);
     results.failClosed = true;
   } finally { await cleanup(); }
 }
 
 // 7. rememberPrefix upstream behavior: records only when SPINE_THUNDER=1, joins with single "\\n".
 {
-  const { state, h, cleanup } = makeHarness({ SPINE_THUNDER: "1", SPINE_THUNDER_MODEL: undefined });
+  const { state, engine, agent, input, meter, cleanup } = await makeHarness({ SPINE_THUNDER: "1" });
   try {
-    const f = h.use(fixture());
-    const engine = makeEngine(h, state);
-    const { agent, input } = makeAgentAndInput(f);
     engine.rememberPrefix(agent);
     const st = engine.stateFor(agent);
     const expectedSingleNewline = input.messages.map(messageText).join("\\n");
     assert.equal(st.lastPrefix, expectedSingleNewline);
-    assert.equal(st.lastPrefixTokens, f.measure().totalTokens);
+    assert.equal(st.lastPrefixTokens, meter.measure(agent.session).totalTokens);
 
     process.env.SPINE_THUNDER = "0";
     engine.rememberPrefix(agent);
@@ -401,12 +379,12 @@ delete process.env.SPINE_THUNDER;
 delete process.env.SPINE_THUNDER_MODEL;
 console.log(JSON.stringify(results));
 `;
-  writeFileSync(runnerPath, runnerSource, "utf8");
 
   const cleanEnv = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.startsWith("SPINE_")),
   );
-  const run = spawnSync(process.execPath, [runnerPath], {
+  const run = spawnSync(process.execPath, ["--input-type=module"], {
+    input: runnerSource,
     cwd: reference,
     env: cleanEnv,
     windowsHide: true,
@@ -423,7 +401,4 @@ console.log(JSON.stringify(results));
   assert.equal(results.localCutBypassesThunder, true);
   assert.equal(results.failClosed, true);
   assert.equal(results.rememberPrefixSemantics, true);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  }
 });

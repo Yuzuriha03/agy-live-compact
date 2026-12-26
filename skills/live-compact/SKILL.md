@@ -1,14 +1,18 @@
 ---
 name: live-compact
-description: Show Live Compact statistics, freeze or resume compression, or choose the Penro preset for this AGY conversation.
+description: Show Live Compact statistics, enable, disable or freeze compression, or choose the Penro preset for this AGY conversation.
 ---
 
 # Session commands
 
-Use the hook status from the current invocation. In the user's language, report the session policy, freeze state and requested statistics. Archive search and recall work while frozen.
+Use the hook status from this invocation. Report session enablement, freeze state, policy and requested statistics on separate lines in the user's language. Compression runs when enabled and unfrozen. Recall remains available when paused or disabled.
+
 | Command | Effect |
 | --- | --- |
 | `/live-compact status` | Show usage, context window, savings by layer, estimated cost savings and KV cache hit rate. Mark unavailable values as unknown. |
+| `/live-compact disable` | Disable this session's compression and preserve its freeze state. |
+| `/live-compact enable` | Enable this session's compression and preserve its freeze state. |
+| `/live-compact preset inherit` | Follow the global setting and its future changes. |
 | `/live-compact freeze` | Pause compression. |
 | `/live-compact unfreeze` | Clear the pause and resume compression if enabled. |
 | `/live-compact preset latest` | Use Automatic. `vnext` is an alias. |

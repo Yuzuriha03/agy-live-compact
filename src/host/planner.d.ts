@@ -6,9 +6,11 @@ declare module "dsh:planner" {
   export function protectedTodoIndex(updates: Todo[], start: number, end: number): number;
   export interface DrainNote { kind: "cut"; saved: number }
   interface DrainBatch { estimatedSaved: number; estimatedRewrite: number }
+  export function routePressureLimit(agent: unknown, config: unknown, request?: unknown): number;
+  export function roomToDefer(agent: unknown, config: unknown, settings: unknown, total: number, growth: number): boolean;
   export function turnEndGainFloor(agent: unknown, config: unknown, settings: unknown, total: number, growth: number): number;
   export function projectedDrain(total: number, chunk: { prefix: number }, saved: number, following: DrainNote[]): DrainBatch;
-  export function lowGainBatch(batch: DrainBatch, floor: number): boolean;
+  export function lowGainBatch(batch: DrainBatch, guard: { minGain: number; maxRewriteRatio: number }): boolean;
   export function officialSummaryOverflow(error: unknown): boolean;
   export const TODO_SPLIT: unique symbol;
   export const URGENT_TOKENS: number;

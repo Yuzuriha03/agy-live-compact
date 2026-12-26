@@ -22,7 +22,7 @@ import type {
 } from "../types.js";
 import { writeSpineStatsSnapshot } from "./jsonl-logs.js";
 import {
-  PRUNE_MARKER as PRUNE_MARKER_TEXT,
+  hasPruneMarker,
   prunedTextContradictsOriginal,
   verifyRawText,
 } from "../upstream/raw.js";
@@ -563,6 +563,42 @@ function extractSavedTokensFromMeta(metaJson: string): number {
   }
 }
 
+// Keep cumulative counts permanently, but bound replay detection per session.
+// Only rotated archives need receipts. Current and legacy blobs are their own receipts.
+const INGRESS_REPLAY_WINDOW = 1024;
+
+interface IngressHistory {
+  offloads: number;
+  savedTokens: number;
+  recent: Record<string, number>;
+}
+
+function emptyIngressHistory(): IngressHistory {
+  return { offloads: 0, savedTokens: 0, recent: {} };
+}
+
+function retainIngress(history: IngressHistory, ref: string, saved: number): void {
+  if (Object.hasOwn(history.recent, ref)) return;
+  history.offloads++;
+  history.savedTokens += saved;
+  history.recent[ref] = saved;
+  const refs = Object.keys(history.recent);
+  if (refs.length > INGRESS_REPLAY_WINDOW) delete history.recent[refs[0]!];
+}
+
+function mergeIngress(target: IngressHistory, source: IngressHistory): void {
+  target.offloads += source.offloads;
+  target.savedTokens += source.savedTokens;
+  for (const [ref, saved] of Object.entries(source.recent)) {
+    if (Object.hasOwn(target.recent, ref)) {
+      target.offloads--;
+      target.savedTokens -= saved;
+    }
+  }
+  const merged = { ...source.recent, ...target.recent };
+  target.recent = Object.fromEntries(Object.entries(merged).slice(-INGRESS_REPLAY_WINDOW));
+}
+
 function sliceBlobText(
   blob: ShadowBlobRecord,
   opts: ReadSliceOptions,
@@ -749,6 +785,11 @@ class SqliteSpineStore implements ISpineStore {
 
       CREATE INDEX IF NOT EXISTS idx_blobs_conv ON shadow_blobs(conversation_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_blobs_lru  ON shadow_blobs(created_at, total_bytes);
+
+      CREATE TABLE IF NOT EXISTS evicted_ingress (
+        conversation_id TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL
+      ) STRICT;
 
       CREATE TABLE IF NOT EXISTS spine_cuts (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -944,6 +985,13 @@ class SqliteSpineStore implements ISpineStore {
           )
           .run(a, c);
         this.db.prepare("UPDATE shadow_blobs SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
+        const source = this.ingressHistory(a);
+        if (source) {
+          const target = this.ingressHistory(c) ?? emptyIngressHistory();
+          mergeIngress(target, source);
+          this.writeIngressHistory(c, target);
+          this.db.prepare("DELETE FROM evicted_ingress WHERE conversation_id = ?").run(a);
+        }
         this.db.prepare("UPDATE spine_cuts SET conversation_key = ? WHERE conversation_key = ?").run(c, a);
         this.db.prepare("UPDATE pending_stage_folds SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
         this.db.prepare("UPDATE OR IGNORE session_checkpoints SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
@@ -982,10 +1030,11 @@ class SqliteSpineStore implements ISpineStore {
       .prepare(
         `SELECT 1 AS present FROM session_state WHERE conversation_id = ?
          UNION ALL SELECT 1 AS present FROM shadow_blobs WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM evicted_ingress WHERE conversation_id = ?
          UNION ALL SELECT 1 AS present FROM spine_cuts WHERE conversation_key = ?
          LIMIT 1`
       )
-      .get(canonical, canonical, canonical);
+      .get(canonical, canonical, canonical, canonical);
     return Boolean(row);
   }
 
@@ -1202,7 +1251,7 @@ class SqliteSpineStore implements ISpineStore {
         .get(canonicalConv, input.refId);
       let clean = input.rawText;
       if (isRawToolArchive(input.refId, input.meta)) {
-        if (clean.includes(PRUNE_MARKER_TEXT)) {
+        if (hasPruneMarker(clean)) {
           // raw.js verifyExistingAgainstBody(): an unproven pruned body can
           // only be a retry of an existing original whose head/tail agree.
           if (!existingRawRow) return { ok: false, reason: "archive-already-pruned" };
@@ -1885,7 +1934,7 @@ class SqliteSpineStore implements ISpineStore {
       }
 
       const allBlobs = this.db
-        .prepare("SELECT rowid, conversation_id, ref_id, total_bytes, meta_json FROM shadow_blobs ORDER BY created_at ASC, rowid ASC")
+        .prepare("SELECT rowid, conversation_id, kind, ref_id, total_bytes, meta_json FROM shadow_blobs ORDER BY created_at ASC, rowid ASC")
         .all();
       const cutRefs = this.db
         .prepare("SELECT conversation_key, cut_id, card_text FROM spine_cuts")
@@ -1895,7 +1944,7 @@ class SqliteSpineStore implements ISpineStore {
         conversationId: String(b.conversation_id), refId: String(b.ref_id), metaJson: String(b.meta_json ?? "{}"),
       })));
 
-      const victims: Array<{ rowid: unknown; bytes: number }> = [];
+      const victims = [];
       let evictableBytes = 0;
       for (const b of allBlobs) {
         const conv = String(b.conversation_id);
@@ -1904,7 +1953,7 @@ class SqliteSpineStore implements ISpineStore {
           continue;
         }
         const tb = Number(b.total_bytes ?? 0);
-        victims.push({ rowid: b.rowid, bytes: tb });
+        victims.push(b);
         evictableBytes += tb;
       }
 
@@ -1914,14 +1963,22 @@ class SqliteSpineStore implements ISpineStore {
       }
 
       let evictedCount = 0;
+      const histories = new Map<string, IngressHistory>();
       const delStmt = this.db.prepare("DELETE FROM shadow_blobs WHERE rowid = ?");
       for (const v of victims) {
         if (currentBytes <= targetBytes) break;
+        if (v.kind === "ingress" && String(v.ref_id).startsWith("ingress:")) {
+          const id = String(v.conversation_id);
+          const history = histories.get(id) ?? this.ingressHistory(id) ?? emptyIngressHistory();
+          retainIngress(history, String(v.ref_id), extractSavedTokensFromMeta(String(v.meta_json)));
+          histories.set(id, history);
+        }
         delStmt.run(v.rowid);
-        currentBytes -= v.bytes;
+        currentBytes -= Number(v.total_bytes);
         evictedCount++;
       }
 
+      for (const [id, history] of histories) this.writeIngressHistory(id, history);
       if (evictedCount > 0) {
         try {
           this.db.exec("PRAGMA incremental_vacuum(64);");
@@ -1930,7 +1987,9 @@ class SqliteSpineStore implements ISpineStore {
         }
       }
       return { ok: currentBytes <= targetBytes, evictedCount, remainingBytes: Math.max(0, currentBytes) };
-    } catch {
+    } catch (error) {
+      // Roll back archive removal and its receipts together.
+      if (this.transactionDepth) throw error;
       return { ok: false, evictedCount: 0, remainingBytes: targetBytes + 1 };
     }
   }
@@ -1968,12 +2027,33 @@ class SqliteSpineStore implements ISpineStore {
     })));
   }
 
+  private ingressHistory(id: string): IngressHistory | undefined {
+    const row = this.db.prepare("SELECT state_json FROM evicted_ingress WHERE conversation_id = ?").get(id);
+    return row ? JSON.parse(String(row.state_json)) : undefined;
+  }
+
+  private writeIngressHistory(id: string, history: IngressHistory): void {
+    this.db.prepare(`INSERT INTO evicted_ingress (conversation_id, state_json) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET state_json = excluded.state_json`).run(id, JSON.stringify(history));
+  }
+
   public sessionIngress(id: string) {
+    const canonical = this.resolveCanonicalSessionId(id);
+    // Read both sources in a single snapshot so a concurrent rotation cannot count twice.
     const rows = this.db.prepare(`
-      SELECT meta_json FROM shadow_blobs
-      WHERE conversation_id = ? AND kind = 'ingress' AND ref_id LIKE 'ingress:%'`).all(id);
-    const savedTokens = rows.reduce((sum, row) => sum + extractSavedTokensFromMeta(String(row.meta_json)), 0);
-    return { offloads: rows.length, savedTokens };
+      SELECT NULL AS ref_id, state_json AS meta_json FROM evicted_ingress WHERE conversation_id = ?
+      UNION ALL
+      SELECT ref_id, meta_json FROM shadow_blobs
+      WHERE conversation_id = ? AND kind = 'ingress' AND ref_id GLOB 'ingress:*'`).all(canonical, canonical);
+    const summary = rows.find(row => row.ref_id === null);
+    const history: IngressHistory = summary ? JSON.parse(String(summary.meta_json)) : emptyIngressHistory();
+    let { offloads, savedTokens } = history;
+    for (const row of rows) {
+      if (row.ref_id === null || Object.hasOwn(history.recent, String(row.ref_id))) continue;
+      offloads++;
+      savedTokens += extractSavedTokensFromMeta(String(row.meta_json));
+    }
+    return { offloads, savedTokens };
   }
 
   public getStats(settings: LiveCompactSettings): SpineStatsSummary {
@@ -2189,6 +2269,7 @@ class FileSpineStore implements ISpineStore {
 
   private readState(): {
     blobs: Record<string, ShadowBlobRecord>;
+    evictedIngress?: Record<string, IngressHistory>;
     cuts: SpineCutRecord[];
     pendingFolds: Record<string, PendingStageFoldRecord>;
     aliases: Record<string, string>;
@@ -2209,6 +2290,7 @@ class FileSpineStore implements ISpineStore {
         : {};
       return {
         blobs: parsed.blobs ?? {},
+        evictedIngress: parsed.evictedIngress,
         cuts: parsed.cuts ?? [],
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
@@ -2240,6 +2322,13 @@ class FileSpineStore implements ISpineStore {
         if (existing && existing.sha256 !== b.sha256) return;
       }
       state.aliases[a] = c;
+      const receipts = state.evictedIngress;
+      const source = receipts?.["session:" + a];
+      if (receipts && source) {
+        const target = receipts["session:" + c] ??= emptyIngressHistory();
+        mergeIngress(target, source);
+        delete receipts["session:" + a];
+      }
       if (state.checkpoints["session:" + a]) {
         state.checkpoints["session:" + c] ??= state.checkpoints["session:" + a]!;
         delete state.checkpoints["session:" + a];
@@ -2280,7 +2369,8 @@ class FileSpineStore implements ISpineStore {
     const canonical = this.resolveCanonicalSessionId(id);
     const state = this.readState();
     if (state.sessions && Object.prototype.hasOwnProperty.call(state.sessions, canonical)) return true;
-    return Object.values(state.blobs).some(b => b.conversationId === canonical) ||
+    return Boolean(state.evictedIngress?.["session:" + canonical]) ||
+      Object.values(state.blobs).some(b => b.conversationId === canonical) ||
       state.cuts.some(c => c.conversationKey === canonical);
   }
 
@@ -2514,7 +2604,7 @@ class FileSpineStore implements ISpineStore {
       const existing = state.blobs[key] || pending.find((p) => p.key === key)?.record;
       let clean = input.rawText;
       if (isRawToolArchive(input.refId, input.meta)) {
-        if (clean.includes(PRUNE_MARKER_TEXT)) {
+        if (hasPruneMarker(clean)) {
           if (!existing) return { ok: false, reason: "archive-already-pruned" };
           if (prunedTextContradictsOriginal(clean, existing.rawText)) {
             return { ok: false, reason: "duplicate-tool-call-id" };
@@ -2585,7 +2675,7 @@ class FileSpineStore implements ISpineStore {
       for (const [k, b] of entries) {
         if (total <= this.maxBytes) break;
         if (protectedConvs.has(b.conversationId) || protectedPairs.has(this.blobKey(b.conversationId, b.refId))) continue;
-        delete state.blobs[k];
+        this.evictBlob(state, k, b);
         total -= this.totalEntryBytes(b);
       }
       if (total > this.maxBytes) return { ok: false, reason: "eviction-failed" };
@@ -2809,6 +2899,15 @@ class FileSpineStore implements ISpineStore {
     return this.withFileLock(() => this.evictToBudgetLocked(targetBytes, protectedConversationId));
   }
 
+  private evictBlob(state: ReturnType<FileSpineStore["readState"]>, key: string, blob: ShadowBlobRecord): void {
+    if (blob.kind === "ingress" && blob.refId.startsWith("ingress:")) {
+      state.evictedIngress ??= {};
+      const history = state.evictedIngress["session:" + blob.conversationId] ??= emptyIngressHistory();
+      retainIngress(history, blob.refId, extractSavedTokensFromMeta(blob.metaJson));
+    }
+    delete state.blobs[key];
+  }
+
   private evictToBudgetLocked(
     targetBytes: number,
     protectedConversationId?: string
@@ -2836,7 +2935,7 @@ class FileSpineStore implements ISpineStore {
     let evicted = 0;
     for (const [k, b] of victims) {
       if (total <= targetBytes) break;
-      delete state.blobs[k];
+      this.evictBlob(state, k, b);
       total -= this.totalEntryBytes(b);
       evicted++;
     }
@@ -2876,12 +2975,17 @@ class FileSpineStore implements ISpineStore {
   }
 
   public sessionIngress(id: string) {
-    const entries = Object.values(this.readState().blobs)
-      .filter(b => b.conversationId === id && b.kind === "ingress" && b.refId.startsWith("ingress:"));
-    return {
-      offloads: entries.length,
-      savedTokens: entries.reduce((sum, b) => sum + extractSavedTokensFromMeta(b.metaJson), 0),
-    };
+    const state = this.readState();
+    const canonical = state.aliases[id] ?? id;
+    const history = state.evictedIngress?.["session:" + canonical] ?? emptyIngressHistory();
+    let { offloads, savedTokens } = history;
+    for (const blob of Object.values(state.blobs)) {
+      if (blob.conversationId !== canonical || blob.kind !== "ingress" || !blob.refId.startsWith("ingress:")) continue;
+      if (Object.hasOwn(history.recent, blob.refId)) continue;
+      offloads++;
+      savedTokens += extractSavedTokensFromMeta(blob.metaJson);
+    }
+    return { offloads, savedTokens };
   }
 
   public getStats(settings: LiveCompactSettings): SpineStatsSummary {

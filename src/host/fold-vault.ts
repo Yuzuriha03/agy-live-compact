@@ -19,6 +19,7 @@ interface VaultScope {
 }
 
 type ArchiveSpec = ReturnType<typeof parseArchiveTargetSpec>;
+type ContentObserver = (source: string) => void;
 interface VerifiedInherited {
   blob: ShadowBlobRecord;
   meta: Record<string, unknown>;
@@ -142,9 +143,11 @@ function readLocalArchive(
   key: string,
   catalog: boolean,
   args: ReadArguments,
+  onContent?: ContentObserver,
 ) {
   const data = loadArchive(session, key);
-  return readUpstreamArchivePage(archiveSource(key, catalog, data.record, data.text, session.id), args);
+  const text = archiveSource(key, catalog, data.record, data.text, session.id);
+  return readUpstreamArchivePage(text, args, catalog ? undefined : data.source, onContent);
 }
 
 function checkpointTarget(message: SerializedSurfaceGroup["messages"][number]): { refId: string; rowTarget: string } | undefined {
@@ -199,6 +202,7 @@ function readBareTool(
   session: { id: string },
   spec: ArchiveSpec,
   args: ReadArguments,
+  onContent?: ContentObserver,
 ) {
   // AGY has no DSH event log. Sequence numbers refer to the current projected
   // surface position, preserving the existing #S selector coordinates.
@@ -232,10 +236,10 @@ function readBareTool(
       throw Error("Ambiguous tool result; select a distinct archived target");
     }
     if (inheritedMatch && inherited) {
-      return readUpstreamArchivePage(inherited.blob.rawText, args);
+      return readUpstreamArchivePage(inherited.blob.rawText, args, refId, onContent);
     }
     if (localMatch) {
-      return readUpstreamArchivePage(localBlob!.rawText, args);
+      return readUpstreamArchivePage(localBlob!.rawText, args, refId, onContent);
     }
     // A preview card is only evidence of an original, never the original body.
     if (looksLikeIngressPreview(spec.key, selected.message.text)) denied();
@@ -244,10 +248,10 @@ function readBareTool(
     // Without a visible selector, only an unambiguous grant with no local
     // collision may supply the inherited original.
     if (scope.store.getScopedBlob(refId, scope.conversationId, false)) denied();
-    return readUpstreamArchivePage(inherited.blob.rawText, args);
+    return readUpstreamArchivePage(inherited.blob.rawText, args, refId, onContent);
   }
 
-  return readLocalArchive(session, spec.key, false, args);
+  return readLocalArchive(session, spec.key, false, args, onContent);
 }
 
 // The host commits the entire batch to SQLite once DSH has validated all spans.
@@ -284,27 +288,33 @@ export function loadArchive(session: { id: string } | string, target: string) {
   const scope = vaultScope.getStore();
   if (!scope || scope.conversationId !== id) denied();
   const pending = scope.staged.find(write => write.refId === target);
-  if (pending) return verifyLoaded(pending.meta, pending.rawText);
+  if (pending) return verifyLoaded(pending.meta, pending.rawText, pending.refId);
   const blob = scope.store.getScopedBlob(target, id, false);
   if (!blob) denied();
-  return verifyLoaded(JSON.parse(blob.metaJson), blob.rawText);
+  return verifyLoaded(JSON.parse(blob.metaJson), blob.rawText, blob.refId);
 }
 
 // New archives carry sid/target/sha256/bytes (upstream penro-vault.js commit
 // record). Verify those fields when present so older host blobs stay readable.
-function verifyLoaded(record: Record<string, unknown>, text: string) {
+function verifyLoaded(record: Record<string, unknown>, text: string, source: string) {
   if (typeof record.sha256 === "string" && record.sha256 !== sha256Hex(text)) denied();
   if (typeof record.bytes === "number" && record.bytes !== Buffer.byteLength(text)) denied();
-  return { record, text };
+  return { record, text, source };
 }
 
-export function readArchive(session: { id: string }, args: ReadArguments) {
+export function readArchive(
+  session: { id: string },
+  args: ReadArguments,
+  _estimate?: unknown,
+  _origin?: unknown,
+  onContent?: ContentObserver,
+) {
   const spec = parseArchiveTargetSpec(args.target);
   if (spec.key === "fold:index" || !spec.key.includes(":")) {
     const scope = vaultScope.getStore();
     if (!scope || scope.conversationId !== session.id || spec.catalog) denied();
     if (spec.key === "fold:index") return readUpstreamArchivePage(readFoldIndex(scope), args);
-    return readBareTool(scope, session, spec, args);
+    return readBareTool(scope, session, spec, args, onContent);
   }
 
   const scope = vaultScope.getStore();
@@ -324,10 +334,10 @@ export function readArchive(session: { id: string }, args: ReadArguments) {
         inherited.blob.rawText,
         inherited.blob.conversationId,
       );
-      return readUpstreamArchivePage(source, args);
+      return readUpstreamArchivePage(source, args, spec.catalog ? undefined : spec.key, onContent);
     }
   }
-  return readLocalArchive(session, spec.key, spec.catalog, args);
+  return readLocalArchive(session, spec.key, spec.catalog, args, onContent);
 }
 
 // Shadow counters are computed from committed rows in the host store.

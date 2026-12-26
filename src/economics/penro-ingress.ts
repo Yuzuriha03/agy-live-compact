@@ -36,6 +36,18 @@ function normalizeToolName(name: string): string {
   return Object.hasOwn(aliases, clean) ? aliases[clean]! : clean;
 }
 
+// Keep the archive binding stable for previews saved before the search
+// pressure exception existed. Translate AGY names only for policy evaluation.
+function policyToolName(name: string): string {
+  const normalized = normalizeToolName(name);
+  switch (normalized) {
+    case "grep_search": return "grep";
+    case "find_by_name": return "glob";
+    case "list_directory": return "ls";
+    default: return normalized;
+  }
+}
+
 function sameToolName(a: string, b: string): boolean {
   return normalizeToolName(a).toLowerCase() === normalizeToolName(b).toLowerCase();
 }
@@ -103,7 +115,10 @@ export function extractToolResultEnvelope(
     return {
       text: JSON.stringify(response),
       isError: explicitIsError ?? false,
-      value: { kind: "foreground", exitCode: response.exitCode, ...(stdout || stderr ? { stdout, stderr } : {}) },
+      value: {
+        ...response, kind: response.kind ?? "foreground", exitCode: response.exitCode,
+        ...(stdout || stderr ? { stdout, stderr } : {}),
+      },
     };
   }
   return { isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError) };
@@ -197,6 +212,7 @@ export interface IngressInput {
   settings: LiveCompactSettings;
   sessionState: SessionRuntimeState;
   runtime?: PenroRuntimeController;
+  guardedPressure?: { limit: number; used: () => number };
   model?: string;
   // Transport/host-supplied PTC dispatches for a run_code outer call. Never
   // read these from model-authored tool arguments.
@@ -223,7 +239,7 @@ function toDispatchEvents(callId: string, records: readonly IngressPtcDispatch[]
   return records.map(record => {
     const data: Record<string, unknown> = { ...(record.data ?? {}) };
     const rawName = data.name ?? record.name ?? "";
-    data.name = typeof rawName === "string" ? normalizeToolName(rawName) : rawName;
+    data.name = typeof rawName === "string" ? policyToolName(rawName) : rawName;
     data.arguments = data.arguments ?? record.arguments ?? record.args ?? {};
     if (data.subCallId === undefined && record.subCallId !== undefined) data.subCallId = record.subCallId;
     if (data.isError === undefined && record.isError !== undefined) data.isError = record.isError;
@@ -254,13 +270,13 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
     thresholdTokens: 0,
     reason: "ingress-disabled",
   };
-  if (settings.standDown || !settings.ingressOffload || !rawText) return result;
+  if (settings.standDown || settings.enabled === false || !settings.ingressOffload || !rawText) return result;
   if (settings.frozen) {
     result.reason = "frozen";
     return result;
   }
 
-  const name = normalizeToolName(toolName);
+  const name = policyToolName(toolName);
   const runtime = input.runtime ?? hydratePenroRuntime(
     settings, input.model, settings.contextWindow, undefined, sessionState.penroStateJson
   );
@@ -287,8 +303,17 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
   const outerDispatches = name === "run_code" ? ptcDispatches(session, callId) : [];
   const readLike = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name) ||
     (outerDispatches.length > 0 && outerDispatches.every(event => ptcReads.has(String(event.data.name))));
-  const engine: IngressEngine = {
+  const pressure = runtime.appendOnly && input.guardedPressure;
+  const engine: IngressEngine & {
+    avoidsGuardedPressure(agent: unknown, request: unknown, original: number, preview: number): boolean;
+  } = {
     thresholdTokens: 0,
+    avoidsGuardedPressure(_agent, request, original, preview) {
+      if (!pressure || pressure !== request || !(pressure.limit > 0)) return false;
+      const used = pressure.used();
+      return Number.isSafeInteger(used) && used >= 0 &&
+        used + original >= pressure.limit && used + preview < pressure.limit;
+    },
     stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
@@ -303,11 +328,17 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
     { content: [{ type: "text", text: rawText }], isError: explicitIsError, ...(input.resultValue ? { value: input.resultValue } : {}) },
     {
       ...runtime,
-      state: { ...(runtime.state ?? {}), frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen) },
+      state: {
+        ...runtime.state, frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
+        guardedRequest: pressure,
+      },
       latest: runtime.latest || sessionState.totalTokensEst,
       estimate: estimateTokens,
       sealed: () => isRecallTool(toolName, toolArgs),
-      log(_kind, details) { result.savedTokens = details.ingressSavedTokens; },
+      log(_kind, details) {
+        result.savedTokens = details.ingressSavedTokens;
+        if (details.reason) result.reason = details.reason;
+      },
     },
     settings
   ));
@@ -324,7 +355,9 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
   result.previewCard = response.content[0]!.text;
   result.previewTokens = estimateTokens(result.previewCard);
   result.updatedPenroJson = serializePenroRuntime(runtime);
-  result.reason = rawText.length > 200_000 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
+  if (result.reason !== "append-only-pressure") {
+    result.reason = rawText.length > 200_000 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
+  }
   return result;
 }
 

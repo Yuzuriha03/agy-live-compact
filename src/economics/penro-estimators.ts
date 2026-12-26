@@ -16,6 +16,9 @@ import type { UsageState } from "../upstream/penro-economics.js";
 /** Live control bag shared with the upstream controller (state.frozen/preset). */
 export type PenroRuntimeState = {
   frozen?: boolean;
+  enabled?: boolean;
+  provider?: string;
+  bridgeRoutes?: string[];
   preset?: string;
   archiveMissCount?: number;
   peakTokens?: number;
@@ -25,6 +28,7 @@ export type PenroRuntimeState = {
 };
 
 export interface SerializedFoldGrant {
+  observedCallId?: string;
   parallel?: boolean;
   decision: PolicyDecision;
   retry: boolean;
@@ -88,6 +92,7 @@ export interface PenroRuntimeController {
   latestFromUsage: boolean;
   lastOutputTokens: number | undefined;
   pending: Map<string, number>;
+  recalledThisTurn: Set<string>;
   lastRead: Map<string, number>;
   observedModelFps: string[];
   pendingReadSteps?: Array<[string, number]>;
@@ -119,6 +124,7 @@ interface PersistedPenroBlob {
   latestFromUsage: boolean;
   lastOutputTokens?: number;
   pending: Array<[string, number]>;
+  recalledThisTurn?: string[];
   lastRead: Array<[string, number]>;
   observedModelFps?: string[];
   pendingReadSteps?: Array<[string, number]>;
@@ -281,6 +287,7 @@ export function hydratePenroRuntime(
     usableWindow,
     cacheWriteMultiplier: 1,
     pending: new Map(),
+    recalledThisTurn: new Set(),
     lastRead: new Map(),
     observedModelFps: [],
     sealedOuterCallIds: [],
@@ -294,7 +301,7 @@ export function hydratePenroRuntime(
     grant: null,
     preset,
     frozen: Boolean(settings.frozen),
-    state: { frozen: Boolean(settings.frozen), preset },
+    state: { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset },
   };
 
   if (!persisted) {
@@ -306,9 +313,15 @@ export function hydratePenroRuntime(
   runtime.latestFromUsage = Boolean(persisted.latestFromUsage);
   runtime.lastOutputTokens = presetChanged ? undefined : persisted.lastOutputTokens;
   runtime.pending = new Map(Array.isArray(persisted.pending) ? persisted.pending : []);
+  if (!presetChanged && preset === "latest" && Array.isArray(persisted.recalledThisTurn)) {
+    for (const source of persisted.recalledThisTurn) {
+      if (runtime.recalledThisTurn.size >= 256) break;
+      if (typeof source === "string" && source.length <= 300) runtime.recalledThisTurn.add(source);
+    }
+  }
   runtime.lastRead = new Map(Array.isArray(persisted.lastRead) ? persisted.lastRead : []);
   runtime.observedModelFps = Array.isArray(persisted.observedModelFps) ? persisted.observedModelFps : [];
-  if (!presetChanged && !settings.frozen && Array.isArray(persisted.pendingReadSteps)) {
+  if (!presetChanged && !settings.frozen && settings.enabled !== false && Array.isArray(persisted.pendingReadSteps)) {
     runtime.pendingReadSteps = persisted.pendingReadSteps.filter(row =>
       Array.isArray(row) && typeof row[0] === "string" && Number.isSafeInteger(row[1])).slice(-1024);
   }
@@ -335,6 +348,10 @@ export function hydratePenroRuntime(
     runtime.foldRejections = persisted.foldRejections;
   }
   if (persisted.state) {
+    if (typeof persisted.state.provider === "string") runtime.state!.provider = persisted.state.provider;
+    if (Array.isArray(persisted.state.bridgeRoutes)) {
+      runtime.state!.bridgeRoutes = persisted.state.bridgeRoutes.filter(route => typeof route === "string");
+    }
     for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions"] as const) {
       const value = finiteNumber(persisted.state[key]);
       if (value !== undefined && value >= 0 && Number.isSafeInteger(value)) runtime.state![key] = value;
@@ -413,6 +430,7 @@ export function serializePenroRuntime(runtime: PenroRuntimeController, activeMod
     latestFromUsage: runtime.latestFromUsage,
     lastOutputTokens: runtime.lastOutputTokens,
     pending: [...runtime.pending.entries()].slice(-256),
+    recalledThisTurn: [...runtime.recalledThisTurn],
     lastRead: [...runtime.lastRead.entries()].slice(-1024),
     observedModelFps: runtime.observedModelFps,
     pendingReadSteps: runtime.pendingReadSteps,
@@ -521,6 +539,7 @@ function observer(runtime: PenroRuntimeController) {
   Object.assign(controller, runtime.foldRejections);
   controller.steps = runtime.steps;
   controller.pending = runtime.pending;
+  controller.recalledThisTurn = runtime.recalledThisTurn;
   controller.lastRead = runtime.lastRead;
   controller.policy = runtime.policy;
   return controller;
@@ -627,10 +646,15 @@ export function observeAssistantSteps(
   runtime.steps = controller.steps;
 }
 
-export function recordRecallFeedback(runtime: PenroRuntimeController, target: string): void {
+export function recordRecallFeedback(runtime: PenroRuntimeController, target: string, source?: string): void {
   // Upstream execute("read") counts feedback only after a successful read.
   // Callers invoke this helper only on success, mirroring upstream ordering.
   const controller = observer(runtime);
+  if (runtime.policy.settings.preset === "latest") {
+    if (source?.startsWith("ingress:")) controller.recordReread(source);
+    else if (source) controller.recordArchiveMiss(source);
+    return;
+  }
   const base = target.split("#")[0]!;
   const key = base.startsWith("ingress:") ? base : "ingress:" + base;
   if (base.startsWith("ingress:") || runtime.pending.has(key)) controller.recordReread(key);

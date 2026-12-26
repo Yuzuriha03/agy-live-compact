@@ -63,6 +63,60 @@ test("v13 defaults: preset latest, hysteresis 2, frozen false, no stand-down", (
   assert.equal(s.activeWorkHysteresis, 2);
   assert.equal(s.frozen, false);
   assert.equal(s.standDown, false);
+  assert.equal(s.enabled, true);
+  assert.equal(s.showStatusPill, true);
+  assert.deepEqual(s.statelessResponsesRoutes, []);
+  assert.equal(s.turnEndMinGain, undefined);
+});
+
+test("v1.3.1 turn-end guard distinguishes absent, explicit zero and positive thresholds", t => {
+  const dir = tempDir(t);
+  const env = baseEnv(dir);
+  const inherited = { ...env, SPINE_TURN_END_MIN_GAIN: "9000" };
+  for (const value of [null, "", " ", false, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    writeSettings(dir, { turnEndMinGain: value });
+    assert.equal(loadSettings(env).turnEndMinGain, undefined);
+    assert.equal(loadSettings(inherited).turnEndMinGain, 9000);
+  }
+  writeSettings(dir, { advanced: { limits: { turnEndMinGain: 0 } } });
+  assert.equal(loadSettings(inherited).turnEndMinGain, 0);
+  writeSettings(dir, { turnEndMinGain: "12000", limits: { turnEndMinGain: 0 } });
+  assert.equal(loadSettings(inherited).turnEndMinGain, 12000);
+  writeSettings(dir, {});
+  assert.equal(loadSettings({ ...env, SPINE_TURN_END_MIN_GAIN: "0" }).turnEndMinGain, 0);
+});
+
+test("v1.3.1 stateless replay requires explicit provider and model pairs", t => {
+  const dir = tempDir(t);
+  const route = { provider: "MyProvider", model: "exact-model" };
+  writeSettings(dir, { statelessResponsesRoutes: route });
+  assert.deepEqual(loadSettings(baseEnv(dir)).statelessResponsesRoutes, []);
+  writeSettings(dir, { statelessResponsesRoutes: [
+    null, "MyProvider", { provider: route.provider }, { model: route.model },
+    { ...route, model: " " }, { ...route, provider: 1 }, { ...route, extra: true },
+  ] });
+  assert.deepEqual(loadSettings(baseEnv(dir)).statelessResponsesRoutes, [route]);
+});
+
+test("v1.3.1 preferences can hide the status pill and restore automatic turn-end protection", async t => {
+  const { sessionPreferences } = await importBundled("config/preferences.ts");
+  const dir = tempDir(t);
+  const routes = [{ provider: "Provider", model: "model" }];
+  writeSettings(dir, { limits: { turnEndMinGain: "0" }, statelessResponsesRoutes: routes });
+  const initial = await sessionPreferences(dir);
+  assert.deepEqual(initial.values, { turnEndMinGain: 0 });
+  assert.equal(initial.defaults.showStatusPill, true);
+  await assert.rejects(sessionPreferences(dir, initial.revision, { showStatusPill: "false" }));
+  const saved = await sessionPreferences(dir, initial.revision, { showStatusPill: false, turnEndMinGain: null });
+  assert.deepEqual(saved.values, { showStatusPill: false });
+  const settings = loadSettings(baseEnv(dir));
+  assert.equal(settings.showStatusPill, false);
+  assert.equal(settings.enabled, true);
+  assert.equal(settings.turnEndMinGain, undefined);
+  assert.deepEqual(settings.statelessResponsesRoutes, routes);
+  await sessionPreferences(dir, saved.revision, { showStatusPill: null, turnEndMinGain: 0 });
+  assert.equal(loadSettings(baseEnv(dir)).showStatusPill, true);
+  assert.equal(loadSettings(baseEnv(dir)).turnEndMinGain, 0);
 });
 
 test("Gemini policy uses the original DSH model key, independently of displayed savings", t => {

@@ -1,6 +1,6 @@
 ---
 name: live-compact-doctor
-description: Diagnose agy-live-compact storage, SQLite FTS5, WSL filesystem safety, GB18030 decoding, Bridge availability, session freeze/preset controls and observed generation traffic.
+description: Diagnose agy-live-compact storage, SQLite FTS5, WSL filesystem safety, GB18030 decoding, Bridge availability, session controls and observed generation traffic.
 ---
 
 # Diagnose Live Compact
@@ -37,6 +37,8 @@ If sends increase without successes, check for pending, interrupted or failed re
 ## Inspect the session
 
 For an explicit ID use `node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json`. If unknown, have the user select the conversation in **Live Compact**. Never infer it from recency. `frozen: true` pauses ingress, cuts and folds. Recall and native compaction remain available. Confirm `unfreeze` only after a successful response. The preset affects fold savings and search limits. `maxOverflowRetries` controls one explicit overflow retry (0 or 1). AGY selects models and manages other retries.
+
+Check `enabled` separately. `enable` restores a disabled session. A frozen session also needs `unfreeze` to resume compression.
 
 ## When the instance shows no traffic
 

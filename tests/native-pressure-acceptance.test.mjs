@@ -7,11 +7,9 @@ import { test } from "node:test";
 
 const WORKER = `
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { setup } from './test/helpers/hybrid.mjs';
 import Engine from './index.js';
+import compaction from '@deepseek-ai/dsh-compaction-basic/package.json' with { type: 'json' };
 import * as sessions from '@deepseek-ai/dsh-session';
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
 
@@ -32,8 +30,6 @@ function count(events, type) {
 }
 
 async function makeFixture({ engineConfig, contextWindow, mockText, warnings }) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'native-pressure-'));
-  process.env.SPINE_SHADOW_DIR = join(root, 'shadow');
   let afterFn;
   const fakeT = { after(fn) { afterFn = fn; } };
   const x = await setup(fakeT, { auto: false, ...engineConfig });
@@ -60,7 +56,20 @@ function addLargeRounds(x, prefix, count = 5) {
 }
 
 async function preStep(x, signal = new AbortController().signal) {
-  return x.ctx.waterfall('agent/pre-step', { agent: x.agent, messages: [], signal, step: 1 }, () => ({ kind: 'accept', messages: [] }));
+  return x.ctx.waterfall('agent/pre-step', {
+    agent: x.agent, modelSelection: x.agent.options, messages: [], signal, step: 1,
+  }, () => ({ kind: 'accept', messages: [] }));
+}
+
+async function restoreSession(x) {
+  const events = x.session.snapshotEvents();
+  if (sessions.Session) return sessions.Session.create(x.session.id, events);
+  const { Session } = await import('@deepseek-ai/dsh-session-store');
+  const { ArraySessionData } = await import('@deepseek-ai/dsh-session-data');
+  const data = new ArraySessionData({
+    header: x.session.header, events: [...events], inheritedEventCount: x.session.inheritedEventCount,
+  }, x.ctx.sessionData);
+  return Session.fromData(data, { mode: 'restore' });
 }
 
 function summarize(events, x) {
@@ -131,7 +140,7 @@ async function aboveThresholdScenario() {
 
     // Old-session restoration: a newly constructed Session from the durable
     // snapshot must measure identically and compact again under fresh pressure.
-    const restored = sessions.Session.create(x.session.id, x.session.snapshotEvents());
+    const restored = await restoreSession(x);
     const restoredBefore = x.meter.measure(x.session).totalTokens;
     assert.equal(x.meter.measure(restored).totalTokens, restoredBefore);
     const append = (type, data, opts = {}) => restored.append(type, data, opts);
@@ -212,13 +221,18 @@ async function overflowScenario() {
     warnings,
     contextWindow: 200000,
     mockText: OVERFLOW_SUMMARY,
-    engineConfig: { localCut: false, thresholdRatio: 0.9, retainTokens: 500, headroomTokens: 200, maxTokens: 400, compactionRetries: 0 },
+    engineConfig: { localCut: false, thresholdRatio: 0.9, retainTokens: 500, headroomTokens: 200, maxTokens: 400, maxOverflowRetries: 1 },
   });
   try {
     x.begin('Investigate overflow fixture');
     for (let i = 0; i < 3; i += 1) x.round('large-' + i, 'diagnostic evidence ' + i + '\\n' + 'x'.repeat(2600));
     const before = x.meter.measure(x.session).totalTokens;
-    const result = await x.ctx.waterfall('agent/request-error', { agent: x.agent, failure: { code: 'CONTEXT_WINDOW_EXCEEDED' }, signal: new AbortController().signal }, () => ({ kind: 'fail' }));
+    // DSH 0.4 delivers overflow through its unified request-finish event.
+    const finish = compaction.version.startsWith('0.4.');
+    const failure = { code: 'CONTEXT_WINDOW_EXCEEDED' };
+    const event = finish ? { reason: { kind: 'error', failure } } : { failure };
+    const result = await x.ctx.waterfall(finish ? 'agent/request-finish' : 'agent/request-error',
+      { agent: x.agent, ...event, signal: new AbortController().signal }, () => ({ kind: 'fail' }));
     assert.deepEqual(result, { kind: 'retry' });
     const after = x.meter.measure(x.session).totalTokens;
     assert.ok(after < before, 'overflow recovery must shrink the surface');
@@ -261,9 +275,12 @@ test("the upstream engine triggers native compaction under context pressure", { 
   }
 
   const manifest = JSON.parse(readFileSync(join(refDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.3.0", "reference checkout must be the pinned dsh-live-compact 1.3.0 tree");
+  assert.equal(manifest.version, "1.3.1", "reference checkout must be the pinned dsh-live-compact 1.3.1 tree");
   const source = JSON.parse(readFileSync(new URL("../src/upstream/source.json", import.meta.url), "utf8"));
-  assert.equal(gitBlobSha1(join(refDir, "index.js")), source.files["index.js"], "reference index.js must match the vendored upstream blob");
+  assert.equal(manifest.version, source.version);
+  for (const [file, hash] of Object.entries(source.files)) {
+    assert.equal(gitBlobSha1(join(refDir, file)), hash, `reference ${file} must match the vendored upstream blob`);
+  }
 
   const child = spawnSync(process.execPath, ["--input-type=module", "-e", WORKER], {
     cwd: refDir,

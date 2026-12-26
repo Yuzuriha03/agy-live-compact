@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { loadSettings } from "../config/settings.js";
-import { probeBridgeHealth } from "../surfaces/bridge-manager.js";
+import { probeBridgeHealth, probeStartupCandidate } from "../surfaces/bridge-manager.js";
 import type { LiveCompactSettings } from "../types.js";
 import type { I18nKey } from "../i18n/en.js";
 import { openClientEndpoint } from "./endpoint.js";
@@ -265,10 +265,14 @@ async function adoptPreviousBridge(settings: LiveCompactSettings, state: Startup
   while (!signal.aborted) {
     const current = ownState(dir);
     if (current?.phase !== "on" || current.id !== id || current.port !== port || isPluginDisabled()) return;
-    const live = await ownedListener(current);
-    if (!live?.updateAvailable || live.liveUpgrade || !live.pid || !live.workerStartedAt) return;
+    const live = await probeStartupCandidate(port, dir, id);
+    if (!live.alive || live.owner !== "startup" || live.instance !== id || (live.liveUpgrade && !live.missingRecord) ||
+        !live.pid || !live.workerStartedAt || !live.bundleDigest || !/^[a-f0-9]{64}$/.test(live.bundleDigest)) return;
     if (live.activeRequests === 0 && (live.idleMs ?? 0) >= 1500) {
-      const handoff = { pid: live.pid, startedAt: live.workerStartedAt, digest };
+      const handoff = {
+        pid: live.pid, startedAt: live.workerStartedAt, digest,
+        workerDigest: live.bundleDigest, missingRecord: !!live.missingRecord,
+      };
       const result = await withProfileLock(dir, async () => {
         if (signal.aborted || isPluginDisabled() || digest !== bridgeBundleDigest()) return;
         const latest = ownState(dir);
@@ -304,9 +308,10 @@ export function startupCompanion(settings: LiveCompactSettings) {
       if (current.phase === "paused") {
         await enable(dir, current);
       } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
-        const existing = await ownedListener(current);
-        if (!existing) await windowsLogin("run", current);
-        else if (existing.updateAvailable && !existing.liveUpgrade) return current;
+        const existing = await probeStartupCandidate(current.port, dir, current.id);
+        if (!existing.alive) await windowsLogin("run", current);
+        else if (existing.owner === "startup" && existing.instance === current.id &&
+                 (!existing.liveUpgrade || existing.missingRecord)) return current;
       } else if (current.phase !== "off") {
         await restore(current);
       }

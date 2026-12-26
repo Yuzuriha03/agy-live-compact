@@ -23,7 +23,7 @@ const testHostPlugin = {
     });
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => {
       const source = fs.readFileSync(path.join(upstreamDir, "penro-vault.js"), "utf8");
-      return { contents: source.replace("lookup(session, key, resultSeq).split", "session.text.split"), resolveDir: upstreamDir };
+      return { contents: source.replace("lookup(session, key, resultSeq)", "session"), resolveDir: upstreamDir };
     });
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {
       let source = fs.readFileSync(path.join(upstreamDir, "penro-economics.js"), "utf8");

@@ -1,6 +1,8 @@
 declare module "*/upstream/penro-route.js" {
   export function appendOnlyReason(
-    engine: object, agent: { session: object }, mode: string, options: Record<string, unknown>,
+    engine: object, agent: { session: object; options?: object }, mode: string,
+    options?: Record<string, unknown>, selected?: object | null,
+    routes?: ReadonlyArray<{ provider: string; model: string }>,
   ): "forced" | "protected-replay" | "responses" | null;
 }
 
@@ -29,9 +31,15 @@ declare module "*/upstream/penro-economics.js" {
   export function observeUsage(state: UsageState, session: object, event: object): void;
 }
 
-declare module "*/upstream/raw.js" {
-  export function prunedTextContradictsOriginal(prunedText: string, originalText: string): boolean;
+declare module "*/upstream/prune-marker.js" {
   export const PRUNE_MARKER: string;
+  export function pruneMarkerPositions(text: unknown): number[];
+  export function hasPruneMarker(text: unknown): boolean;
+}
+
+declare module "*/upstream/raw.js" {
+  export { PRUNE_MARKER, hasPruneMarker } from "*/upstream/prune-marker.js";
+  export function prunedTextContradictsOriginal(prunedText: string, originalText: string): boolean;
   export function verifyRawText(
     record: { ok: boolean; toolCallId: string; path: string; sha256: string; bytes: number },
     text: string
@@ -41,7 +49,14 @@ declare module "*/upstream/raw.js" {
 declare module "*/upstream/penro-ingress.js" {
   export function offload(
     engine: import("../host/ingress-vault.js").IngressEngine,
-    exec: { name: string; callId: string; arguments: Record<string, unknown>; agent: { session: { id: string } } },
+    exec: {
+      name: string;
+      callId: string;
+      rootCallId?: string;
+      parent?: unknown;
+      arguments: Record<string, unknown>;
+      agent: { session: { id: string } };
+    },
     result: { content: Array<{ type: "text"; text: string }>; isError: boolean; value?: Record<string, unknown> },
     controller: {
       steps: number;
@@ -52,8 +67,8 @@ declare module "*/upstream/penro-ingress.js" {
       policy: import("*/upstream/penro-policy.js").PolicyController;
       estimate: (text: string) => number;
       sealed: () => boolean;
-      log: (kind: string, details: { ingressSavedTokens: number }) => void;
-      state?: { frozen?: boolean };
+      log: (kind: string, details: { target: string; ingressSavedTokens: number; reason?: "append-only-pressure" }) => void;
+      state?: { frozen?: boolean; enabled?: boolean; guardedRequest?: unknown };
     },
     settings: { ingressOffload: boolean; ingressMinTokens: number }
   ): { kind: "accept"; content: Array<{ type: "text"; text: string }> } | undefined;
@@ -61,10 +76,11 @@ declare module "*/upstream/penro-ingress.js" {
 
 declare module "*/upstream/penro-vault.js" {
   export function readArchive(
-    session: { text: string },
+    session: { text: string; source?: string },
     args: import("../host/read.js").ReadArguments,
     estimate: (text: string) => number,
-    origin?: unknown
+    origin?: undefined,
+    onContent?: (source: string) => void
   ): import("../host/read.js").ArchiveReadPage;
   export function archive(
     engine: unknown,
@@ -109,24 +125,37 @@ declare module "*/upstream/penro-presets.js" {
   };
 }
 
+declare module "*/upstream/penro-history.js" {
+  export function appendCutCheckpoint(session: object, message: object, options: object): unknown;
+  export function recordLocalCut(state: object, session: object, saved: number): void;
+  export function bindStats(state: object, session: object): void;
+  export function observePrompt(state: Record<string, unknown>, event: Record<string, unknown>): void;
+  export function restoreStats(state: object, session: object, meter: object, logger?: object): Promise<boolean>;
+}
+
 declare module "*/upstream/penro-controls.js" {
   export interface SessionControls {
     frozen?: boolean;
+    enabled?: boolean;
     preset?: "latest" | "paper-v1" | "experimental";
   }
+  export function paused(state?: { frozen?: boolean; enabled?: boolean }): boolean;
+  export function bindControls(state: object, session: object): void;
   export function readControls(
     key: string,
     logger: { warn?: (message: string) => void } | undefined,
     shadowDir: string
   ): SessionControls;
   export function changeControls(
-    state: { key: string; shadowDir: string; frozen?: boolean; preset?: string; turnEndPending?: boolean; penro?: unknown; maintenanceAbort?: { abort: () => void } },
+    state: { key: string; shadowDir: string; frozen?: boolean; enabled?: boolean; preset?: string; turnEndPending?: boolean; penro?: unknown; maintenanceAbort?: { abort: () => void } },
     agent: unknown,
     action: string,
     value?: unknown
   ): void;
-  export function observePrompt(state: Record<string, unknown>, event: Record<string, unknown>): void;
-  export function controlStatus(engine: unknown, agent: unknown, controller: unknown): Record<string, unknown>;
+  export { observePrompt } from "*/upstream/penro-history.js";
+  export function controlStatus(
+    engine: unknown, agent: unknown, controller: unknown, options?: { dock?: boolean }
+  ): Promise<Record<string, unknown> | null>;
 }
 
 declare module "*/upstream/penro-read-targets.js" {
@@ -598,6 +627,7 @@ declare module "*/upstream/plan.js" {
     engineMode?: "auto" | "cloud" | "local";
     provider?: string;
     baseURL?: string;
+    cacheObserved?: boolean;
     env?: Record<string, string | undefined>;
   }): { engine: "cloud" | "local"; source: string };
 }
@@ -606,7 +636,9 @@ declare module "*/upstream/settings.js" {
   export function routeSettings(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): {
     engineMode?: "auto" | "cloud" | "local";
     appendOnlyReasoningGuard: "auto" | "on" | "off";
+    statelessResponsesRoutes: Array<{ provider: string; model: string }>;
   };
+  export function turnEndGainSetting(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): number | undefined;
   export function engineConfig(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): {
     thresholdRatio: number;
     headroomTokens: number;
@@ -614,6 +646,7 @@ declare module "*/upstream/settings.js" {
   };
   export const DEFAULTS: Readonly<{
     minTokens: number;
+    turnEndMinGain: number;
     keepRounds: number;
     keepRoundTokens: number;
     pointerTokens: number;
@@ -634,6 +667,7 @@ declare module "*/upstream/settings.js" {
     penroPreset: string;
     activeWorkHysteresis: number;
     firstStepPrefix: boolean;
+    showStatusPill: boolean;
     localCut: boolean;
     ingressOffload: boolean;
     ingressMinTokens: number;
@@ -647,6 +681,7 @@ declare module "*/upstream/settings.js" {
     penroPreset: "latest" | "paper-v1" | "experimental";
     activeWorkHysteresis: number;
     firstStepPrefix: boolean;
+    showStatusPill: boolean;
     localCut: boolean;
     ingressOffload: boolean;
     ingressMinTokens: number;

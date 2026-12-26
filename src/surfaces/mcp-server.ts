@@ -24,13 +24,16 @@ import { checkpointTool } from "../host/checkpoint.js";
 import { inheritedMatches } from "../host/fork-search.js";
 import {
   contextFromMcpMeta,
+  FOLD_BRIDGE_ERROR,
   FOLD_SOLO_ERROR,
   hasToolExecutionConflict,
   isToolCallSealed,
+  observeMcpBridge,
   throwIfExecutionAborted,
   type ToolExecutionContext,
 } from "../host/tool-lifecycle.js";
 import { validId } from "../upstream/penro-ids.js";
+import { paused } from "../upstream/penro-controls.js";
 import { BridgeApp } from "./bridge-app.js";
 
 interface JsonRpcRequest {
@@ -103,8 +106,14 @@ const MCP_TOOLS = [
             type: "object",
             required: ["start_id", "text"],
             properties: {
-              start_id: { type: "string" },
-              end_id: { type: "string" },
+              start_id: {
+                type: "string",
+                description: 'First group ID. For notice A..B pass {"start_id":"A","end_id":"B"}. For a single ID omit end_id.',
+              },
+              end_id: {
+                type: "string",
+                description: 'Last group ID, inclusive. For A..B pass {"start_id":"A","end_id":"B"}. Omit end_id for a single entry.',
+              },
               text: {
                 anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
                 description: "Replacement summary text, or null to archive and delete the span (replace with a minimal tombstone).",
@@ -173,7 +182,7 @@ function resolveTransportConversationId(
   shadowDir: string,
   args: Record<string, unknown>,
   meta: unknown,
-): { conversationId: string } | { error: string } {
+): { conversationId: string; hostBound: boolean } | { error: string } {
   const unavailable = { error: "Unknown or unavailable session archive" } as const;
   if (meta !== undefined && meta !== null && !isRecord(meta)) return unavailable;
   const metaRecord = isRecord(meta) ? meta : {};
@@ -185,15 +194,17 @@ function resolveTransportConversationId(
   if (rawMetaConv !== undefined) {
     const hostConv = usableHostConversationId(rawMetaConv);
     if (!hostConv) return unavailable;
+    const canonical = store.resolveCanonicalSessionId(hostConv);
+    let hostBound = false;
     // Host identity wins, but still consume a matching PreToolUse one-time
     // binding so a post-hook or another MCP client cannot replay it.
     try {
-      resolveMcpBinding(shadowDir, args, metaRecord);
+      const matched = resolveMcpBinding(shadowDir, args, metaRecord);
+      hostBound = !!matched && store.resolveCanonicalSessionId(matched) === canonical;
     } catch {
       // Host transport identity is already authoritative.
     }
-    const canonical = store.resolveCanonicalSessionId(hostConv);
-    return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable;
+    return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical, hostBound } : unavailable;
   }
 
   let bound: string | undefined;
@@ -204,7 +215,7 @@ function resolveTransportConversationId(
   }
   if (!bound) return unavailable;
   const canonical = store.resolveCanonicalSessionId(bound);
-  return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable;
+  return validId(canonical) && canonical !== "__doctor__" ? { conversationId: canonical, hostBound: true } : unavailable;
 }
 
 // Tracks overlapping in-flight folds per store and conversation. A fold must be
@@ -228,6 +239,7 @@ export async function executeUpstreamContextTool(
     const resolved = resolveTransportConversationId(store, settings.shadowDir, args, mcpMeta);
     if ("error" in resolved) return { isError: true, text: resolved.error };
     activeConv = resolved.conversationId;
+    if (exec && resolved.hostBound) exec = { ...exec, hostBound: true };
   } else {
     const explicitConv =
       typeof args.conversationId === "string" && args.conversationId.trim()
@@ -259,11 +271,19 @@ export async function executeUpstreamContextTool(
         return { isError: true, text: FOLD_SOLO_ERROR };
       }
       const input = action === "read" ? { target: args.target } : args;
-      const result = checkpointTool(store, activeConv, input, sessionSettings.frozen);
+      const result = checkpointTool(store, activeConv, input, sessionSettings);
       return { text: JSON.stringify(result) };
     } catch (error) {
       return { isError: true, text: error instanceof Error ? error.message : "Checkpoint unavailable" };
     }
+  }
+
+  // An out-of-band lookup can still read archives. Persist the incompatible
+  // route even when the lookup misses or the next event runs in another host.
+  function rememberBridgeRoute() {
+    if (!observeMcpBridge(penro, exec, action)) return;
+    sess.penroStateJson = serializePenroRuntime(penro);
+    store.upsertSessionState(sess);
   }
 
   // ==================== ACTION: READ (`penro-vault.js` `readArchive`) ====================
@@ -278,6 +298,7 @@ export async function executeUpstreamContextTool(
       if (isToolCallSealed(penro, exec) || hasToolExecutionConflict(exec)) {
         return { isError: true, text: FOLD_SOLO_ERROR };
       }
+      rememberBridgeRoute();
       const spec = parseArchiveTargetSpec(target);
       // Let the native reader reject malformed limits and offsets instead of
       // silently converting them to a request for the first page.
@@ -286,11 +307,12 @@ export async function executeUpstreamContextTool(
       for (const key of ["offset", "limit", "query", "column"] as const) {
         if (args[key] !== undefined) readArgs[key] = args[key];
       }
+      let source: string | undefined;
       const { value: page } = runWithFoldVaultScope({ store, conversationId: activeConv }, () =>
-        readArchive({ id: activeConv }, readArgs)
+        readArchive({ id: activeConv }, readArgs, undefined, undefined, key => { source = key; })
       );
 
-      if (spec.key !== "fold:index") recordRecallFeedback(penro, spec.normalized);
+      if (spec.key !== "fold:index") recordRecallFeedback(penro, spec.normalized, source);
       const refreshedSess = store.getSessionState(activeConv, sessionSettings.mode);
       refreshedSess.recallCount++;
       refreshedSess.penroStateJson = serializePenroRuntime(penro);
@@ -342,6 +364,7 @@ export async function executeUpstreamContextTool(
     }
     let found: Awaited<ReturnType<typeof findGroups>>;
     try {
+      rememberBridgeRoute();
       found = await findGroups(penro, groups, sessionSettings, activeConv, stringQueries, exec);
     } catch (err) {
       if (exec?.aborted || exec?.signal?.aborted || (err as { name?: string })?.name === "AbortError") {
@@ -375,6 +398,9 @@ export async function executeUpstreamContextTool(
 
   // ==================== ACTION: FOLD / REPLACE (`penro-fold.js` lines 465–695) ====================
   if (action === "fold" || action === "replace") {
+    if (sessionSettings.enabled === false) {
+      return { isError: true, text: "Live Compact is disabled for this session" };
+    }
     if (sessionSettings.frozen) {
       return { isError: true, text: "Live Compact is frozen for this session" };
     }
@@ -458,7 +484,7 @@ export async function executeUpstreamContextTool(
           // Last synchronous guards before the atomic SQLite commit.
           throwIfExecutionAborted(exec);
           const currentSettings = effectiveSessionSettings(settings, activeConv);
-          if (currentSettings.frozen || currentSettings.preset !== sessionSettings.preset) {
+          if (paused(currentSettings) || currentSettings.preset !== sessionSettings.preset) {
             throw Error("Live Compact session settings changed");
           }
           const current = store.getSessionState(activeConv, sessionSettings.mode);
@@ -494,6 +520,10 @@ export async function executeUpstreamContextTool(
             } else {
               penro.grant = next.grant;
               penro.foldRejections = next.foldRejections;
+              if (err instanceof Error && err.message === FOLD_BRIDGE_ERROR) {
+                penro.state = next.state;
+                penro.noticeFingerprint = next.noticeFingerprint;
+              }
             }
             store.upsertSessionState({ ...fresh, penroStateJson: serializePenroRuntime(penro) });
           }

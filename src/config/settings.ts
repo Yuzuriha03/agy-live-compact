@@ -5,7 +5,9 @@ import type { CompactMode, EngineKind, FoldConservatism, LiveCompactSettings } f
 import { startupPort } from "../bridge/startup-state.js";
 import { resolveCooldownMs } from "../upstream/cooldown.js";
 import { resolveEngine } from "../upstream/plan.js";
-import { DEFAULTS, ENGINE_DEFAULTS, hybridSettings, readSettings, routeSettings } from "../upstream/settings.js";
+import {
+  DEFAULTS, ENGINE_DEFAULTS, HYBRID_DEFAULTS, hybridSettings, readSettings, routeSettings, turnEndGainSetting,
+} from "../upstream/settings.js";
 import { ensureShadowDir, shadowMaxBytes } from "../upstream/shadow.js";
 import {
   logSpineShadowFuseJsonl,
@@ -317,6 +319,7 @@ export function layerDefaults(configMode: unknown, env: NodeJS.ProcessEnv = proc
   const mode: CompactMode = name === "penro" || name === "classic" ? name : "fusion";
   return {
     mode,
+    showStatusPill: HYBRID_DEFAULTS.showStatusPill,
     localCut: parseBoolEnv(env.SPINE_LOCAL_CUT) ?? (mode !== "penro"),
     ingressOffload: parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) ?? (mode !== "classic"),
     stageFold: parseBoolEnv(env.SPINE_STAGE_FOLD) ?? (mode !== "classic"),
@@ -409,7 +412,6 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
       keepRoundTokens: cfg.keepRoundTokens,
       pointerTokens: cfg.pointerTokens,
       chunkMin: cfg.chunkMin ?? cfg.chunkMinTokens,
-      turnEndMinGain: cfg.turnEndMinGain,
       chunkMax: cfg.chunkMax ?? cfg.chunkMaxTokens,
       bigGate: explicitFileBigGate,
       cooldownMs: cfg.cooldownMs,
@@ -513,10 +515,12 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
 
   return {
     mode: defaults.mode,
+    enabled: true,
     standDown,
     preset,
     activeWorkHysteresis,
     frozen,
+    showStatusPill: upstreamHybrid.showStatusPill,
     firstStepPrefix: upstreamHybrid.firstStepPrefix,
     localCut: typeof cfg.localCut === "boolean" ? upstreamHybrid.localCut : defaults.localCut,
     ingressOffload: typeof cfg.ingressOffload === "boolean" ? upstreamHybrid.ingressOffload : defaults.ingressOffload,
@@ -541,7 +545,11 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     engine,
     engineMode: resolvedEngineMode,
     appendOnlyReasoningGuard: route.appendOnlyReasoningGuard,
-    turnEndMinGain: upstreamSpine.turnEndMinGain,
+    statelessResponsesRoutes: route.statelessResponsesRoutes
+      .filter(entry => isRecord(entry) && nonEmptyString(entry.provider) && nonEmptyString(entry.model))
+      .map(({ provider, model }) => ({ provider, model })),
+    // readSettings fills in zero, which would opt out of the automatic cache guard.
+    turnEndMinGain: turnEndGainSetting(cfg, env),
     cardUsage,
     thresholdRatio,
     summaryTriggerRatio: resolveThresholdRatio(cfg.thresholdRatio, env.SPINE_THRESHOLD_RATIO, 0.82),

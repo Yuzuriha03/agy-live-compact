@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +95,83 @@ test("exact user commands and CLI share state, embedded quotations do not change
   assert.equal(sessionStatus(store, settings, id).frozen, true);
   hook("/live-compact unfreeze");
   assert.equal(sessionStatus(store, settings, id).frozen, false);
+  assert.equal(cli("disable").enabled, false);
+  const message = hook("/live-compact status").injectSteps[0].systemMessage.systemMessage;
+  assert.match(message, /^Live Compact \{\n/);
+  assert.equal(JSON.parse(message.slice("Live Compact ".length)).enabled, false);
+  hook("/live-compact enable");
+  assert.equal(cli("status").enabled, true);
+});
+
+test("legacy controls, session enablement, freeze and inherited presets are independent", async t => {
+  const { dir, id, settings, store } = await fixture(t);
+  const change = (action, value) => applySessionControl(store, settings, id, action, value);
+  await change("freeze");
+  const folder = join(dir, "sessiona");
+  const file = join(folder, readdirSync(folder).find(name => name.startsWith("controls-")));
+  writeFileSync(file, JSON.stringify({ frozen: true, preset: "paper-v1" }));
+  assert.equal((await change("status")).enabled, true);
+  assert.equal((await change("disable")).frozen, true);
+  assert.equal((await change("unfreeze")).enabled, false);
+  const disabled = await change("status");
+  assert.equal(disabled.preset, "paper-v1");
+  assert.equal(disabled.presetOverride, true);
+  const payload = request(id, "disabled");
+  assert.deepEqual(applyGeminiLocalCuts(payload, settings, store).payload, request(id, "disabled"));
+  assert.equal(store.getScopedBlob("ingress:disabled", id, false), undefined);
+  const inherited = await change("preset", "inherit");
+  assert.equal(inherited.presetOverride, false);
+  assert.equal(inherited.preset, settings.preset);
+  assert.equal(inherited.enabled, false);
+  const changed = { ...settings, preset: "experimental" };
+  assert.equal(sessionStatus(store, changed, id).preset, "experimental");
+  assert.equal(sessionStatus(store, settings, "sessiona").enabled, true);
+  await change("freeze");
+  assert.equal((await change("enable")).frozen, true);
+  await assert.rejects(change("disable", "unexpected"), /Usage/);
+  assert.equal((await change("status")).enabled, true);
+});
+
+test("reopening a session restores layer savings and measured usage without crossing session IDs", async t => {
+  const { dir, id, settings, store } = await fixture(t);
+  const session = store.getSessionState(id);
+  const runtime = hydratePenroRuntime(settings, "gemini-4-neon", 123456);
+  Object.assign(runtime.state, { peakTokens: 2900, cacheReads: 600, promptTokens: 2400, nativeCompactions: 2 });
+  session.penroStateJson = serializePenroRuntime(runtime);
+  session.totalTokensEst = 2400;
+  store.upsertSessionState(session);
+  for (const [conversationId, savedTokens] of [[id, 300], ["sessiona", 17]]) {
+    assert.ok(store.saveBlob({
+      conversationId, refId: "ingress:shared", kind: "ingress", toolName: "bash",
+      rawText: "result", meta: { savedTokens },
+    }).ok);
+  }
+  for (const [cutId, triggerType, savedTokens] of [
+    ["cut_a", "turn-end", 50], ["fold_b", "stage-fold", 100], ["fold_ack_b", "stage-fold", 100],
+  ]) {
+    store.recordCut({
+      cutId, conversationKey: id, savedTokens, rewriteTokens: 0, createdAt: 1, triggerType,
+      startMsgFp: "start", endMsgFp: "end", cardText: "", pointerOnly: true, stepEndSeq: 0,
+    });
+  }
+  const reopened = await openSpineStore(dir);
+  try {
+    const status = sessionStatus(reopened, { ...settings, contextWindow: 0 }, id);
+    assert.deepEqual(status.savedByLayer, { offloads: 300, cuts: 50, folds: 100 });
+    assert.equal(status.savedTokens, 450);
+    assert.equal(status.folds, 1);
+    assert.equal(status.window, 123456);
+    assert.equal(status.activeTokens, 2400);
+    assert.equal(status.peakTokens, 2900);
+    assert.equal(status.cacheReadTokens, 600);
+    assert.equal(status.measuredPromptTokens, 2400);
+    assert.equal(status.cacheHitRate, 0.25);
+    assert.equal(status.nativeCompactions, 2);
+    const other = sessionStatus(reopened, settings, "sessiona");
+    assert.deepEqual(other.savedByLayer, { offloads: 17, cuts: 0, folds: 0 });
+    assert.equal(other.measuredPromptTokens, null);
+    assert.equal(other.cacheReadTokens, null);
+  } finally { reopened.close(); }
 });
 
 test("a mixed AGY tool step only contributes successful reads after matching receipts", async t => {
@@ -176,6 +253,13 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
     assert.equal((await call(control, { conversationId: id })).error.code, -32601);
     assert.ok((await call()).result.structuredContent.sessions.some(row => row.sessionId === id));
     assert.equal((await call(control)).result.structuredContent.frozen, true);
+    const disabled = (await call({ ...control, action: "disable" })).result.structuredContent;
+    assert.equal(disabled.enabled, false);
+    assert.equal(disabled.frozen, true);
+    const inherited = (await call({ ...control, action: "preset", preset: "inherit" })).result.structuredContent;
+    assert.equal(inherited.presetOverride, false);
+    assert.equal(inherited.enabled, false);
+    assert.equal((await call({ ...control, action: "enable" })).result.structuredContent.enabled, true);
     const action = "preferences";
     const initial = (await call({ action })).result.structuredContent;
     assert.deepEqual(initial.values, { penroPreset: "paper-v1" });
@@ -235,7 +319,7 @@ test("session savings price one cached reuse and charge overlapping rewrites onl
   assert.equal(quote("unknown-model"), null);
 });
 
-test("Bridge forwards a frozen body byte-for-byte; resumed traffic reports measured cache and savings", async t => {
+test("Bridge preserves frozen and disabled bodies byte-for-byte and resumes measured compression", async t => {
   const { settings, id, store, dir } = await fixture(t);
   const original = process.env.SPINE_SHADOW_DIR;
   process.env.SPINE_SHADOW_DIR = dir;
@@ -261,10 +345,15 @@ test("Bridge forwards a frozen body byte-for-byte; resumed traffic reports measu
     await applySessionControl(store, settings, id, "freeze");
     await send();
     assert.equal(bodies[0], body);
+    await applySessionControl(store, settings, id, "disable");
     await applySessionControl(store, settings, id, "unfreeze");
     await send();
-    assert.match(bodies[1], /shadow:ingress:large/);
-    assert.ok(bodies[1].length < body.length);
+    assert.equal(bodies[1], body);
+    assert.equal(sessionStatus(store, settings, id).offloads, 0);
+    await applySessionControl(store, settings, id, "enable");
+    await send();
+    assert.match(bodies[2], /shadow:ingress:large/);
+    assert.ok(bodies[2].length < body.length);
     const status = sessionStatus(store, settings, id);
     assert.equal(status.cacheHitRate, 0.25);
     assert.ok(status.savedTokens > 0);

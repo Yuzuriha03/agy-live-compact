@@ -66,7 +66,7 @@ const host = {
     builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => {
       // SQLite has already resolved and verified the session-scoped original.
       // The upstream reader owns range checks, Unicode splitting, and pagination.
-      const source = replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq).split", "session.text.split");
+      const source = replaceOnce(sources.get("penro-vault.js"), "lookup(session, key, resultSeq)", "session");
       return { contents: source, resolveDir: upstream };
     });
     // The plugin can serve more than one AGY profile in the same process.
@@ -77,7 +77,7 @@ const host = {
         "function location(key, root) {");
       source = replaceOnce(source, "readControls(key, logger) {\n  const { root, dir, file } = location(key);",
         "readControls(key, logger, shadowDir) {\n  const { root, dir, file } = location(key, shadowDir);");
-      source = replaceOnce(source, 'if (error.code === "ENOENT") return { frozen: false };',
+      source = replaceOnce(source, 'if (error.code === "ENOENT") return { frozen: false, enabled: true };',
         'if (error.code === "ENOENT") return {};');
       source = replaceOnce(source, "function saveControls(key, value) {\n  const { root, dir, file } = location(key);",
         "function saveControls(key, value, shadowDir) {\n  const { root, dir, file } = location(key, shadowDir);");

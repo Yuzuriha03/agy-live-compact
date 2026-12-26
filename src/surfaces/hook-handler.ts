@@ -7,7 +7,8 @@ import { evaluateHookFoldNotice, resolvePostToolResult } from "../host/hook-fold
 import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { observeForkLineage } from "../host/fork-lineage.js";
-import { applySessionControl, controlCommand, effectiveSessionSettings } from "../host/session-controls.js";
+import { applySessionControl, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
+import { paused } from "../upstream/penro-controls.js";
 import { logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
 import { openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
 import type {
@@ -129,7 +130,7 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
 
     let output: PostToolUseOutput = {};
     const active = effectiveSessionSettings(settings, conversationId);
-    if (event === "post-tool-use" && !active.frozen) {
+    if (event === "post-tool-use" && !paused(active)) {
       if (!bridgeActive) sess.stepCountEst = Math.max(sess.stepCountEst, (input.stepIdx ?? 0) + 1);
       output = onToolResult(input, sess, active, store);
     }
@@ -144,12 +145,13 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
         try {
           const { action, preset } = controlCommand(match[1] ?? "");
           const status = await applySessionControl(store, settings, conversationId, action, preset);
-          text = "Live Compact " + JSON.stringify(status);
+          text = formatSessionStatus(status);
         } catch {
-          text = "Live Compact command failed. Use status, freeze, unfreeze or preset latest|paper-v1|experimental.";
+          text = CONTROL_USAGE;
         }
         return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
       }
+      if (active.enabled === false) return {};
       const message = checkpointMessage(store, sess, active, input.transcriptPath);
       if (message) return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
     }

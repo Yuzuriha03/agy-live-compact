@@ -2,10 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { withProfileLock } from "../bridge/lifecycle.js";
+import { turnEndGainSetting } from "../upstream/settings.js";
 import { ADVANCED_GROUPS, flattenAdvancedGroups, layerDefaults } from "./settings.js";
 
 type Value = string | boolean | number;
-const allowed = new Set<string>(["localCut", ...Object.values(ADVANCED_GROUPS).flat()]);
+const booleanSettings = new Set(["showStatusPill", "localCut", "ingressOffload", "stageFold"]);
+const allowed = new Set<string>([...booleanSettings, ...Object.values(ADVANCED_GROUPS).flat()]);
 // AGY owns model selection and general-purpose retries. Only its explicit
 // context-overflow retry is handled by the adapter.
 allowed.delete("forceCurrentModel");
@@ -23,7 +25,7 @@ function uiLocale(value: unknown): string | null | undefined {
 
 function valid(name: string, value: unknown): value is Value {
   if (!allowed.has(name)) return false;
-  if (name === "localCut" || name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
+  if (booleanSettings.has(name)) return typeof value === "boolean";
   if (name === "penroPreset") return value === "latest" || value === "paper-v1" || value === "experimental" || value === "vnext";
   if (name === "foldConservatism" && (value === "auto" || value === "light" || value === "standard")) return true;
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
@@ -44,6 +46,8 @@ function readPreferences(file: string) {
   const raw: unknown = JSON.parse(text);
   if (!record(raw)) throw Error("Invalid settings file");
   const flat = flattenAdvancedGroups(raw);
+  // Accept legacy numeric strings, keeping inherited environment values out of the draft.
+  flat.turnEndMinGain = turnEndGainSetting(flat, {});
   const values: Record<string, Value> = {};
   const locale = uiLocale(raw.uiLocale);
   if (locale) values.uiLocale = locale;

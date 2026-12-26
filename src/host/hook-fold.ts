@@ -17,6 +17,7 @@ import {
   buildSurfaceGroups,
 } from "../economics/penro-fold.js";
 import { generateStageFoldNotice } from "./penro-session.js";
+import { setFoldProvider } from "./tool-lifecycle.js";
 import { requestGuard } from "./route.js";
 import { isRecallTool } from "../economics/penro-ingress.js";
 
@@ -484,7 +485,7 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
 } {
   const { transcriptPath, input, settings, sess, model } = params;
   const cleanOutput = params.outputResult;
-  if (!settings.stageFold || settings.standDown || settings.frozen) {
+  if (!settings.stageFold || settings.standDown || settings.frozen || settings.enabled === false) {
     return { text: cleanOutput, attachedNotice: false };
   }
   if (sess.gatewayActiveUntil > Date.now()) {
@@ -524,6 +525,7 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
       undefined,
       sess.penroStateJson
     );
+    setFoldProvider(runtime, input?._meta?.provider);
 
     for (let i = rawSteps.length - 1; i >= 0; i--) {
       const s = rawSteps[i]!;

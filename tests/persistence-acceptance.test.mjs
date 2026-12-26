@@ -525,7 +525,8 @@ test("upstream raw verification and shadow pruning/idempotence rules agree on by
     assert.equal(store.getScopedBlob("ingress:would_be_new", "raw-s", false), undefined);
     assert.equal(store.getScopedBlob(refId, "raw-s", false)?.rawText, original);
     assert.equal(store.getScopedBlob(refId, "raw-s", false)?.sha256, digest);
-    assert.equal(store.saveBlob({ refId: "raw:never_saved", conversationId: "raw-s", kind: "cut", toolName: "bash", rawText: `H${PRUNE_MARKER}T` }).ok, false);
+    assert.equal(store.saveBlob({ refId: "raw:never_saved", conversationId: "raw-s", kind: "cut", toolName: "bash", rawText: pruned }).ok, false);
+    assert.equal(store.saveBlob({ refId: "raw:quoted", conversationId: "raw-s", kind: "cut", toolName: "bash", rawText: `H${PRUNE_MARKER}T` }).ok, true);
 
     console.log(JSON.stringify({ metric: "upstream-raw", bytes, sha256: digest, verified: true, prunedMarkerIndex: firstIdx }));
   } finally {

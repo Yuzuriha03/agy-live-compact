@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { sha256Hex } from "./encoding.js";
 import { resolveAndBindConversationKey } from "../host/conversation.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
+import { setFoldProvider } from "../host/tool-lifecycle.js";
 import { measureHeader, surfaceTokens, usageAdjustment } from "../host/request-meter.js";
 import {
   hydratePenroRuntime,
@@ -20,6 +21,8 @@ import {
   reserveStep,
   lowGainBatch,
   projectedDrain,
+  roomToDefer,
+  routePressureLimit,
   turnEndGainFloor,
   type DrainNote,
   MID_TURN_STEP_GAP,
@@ -32,7 +35,7 @@ import {
   TODO_SPLIT,
 } from "dsh:planner";
 import { readSettings as readUpstreamSettings } from "../upstream/settings.js";
-import { PRUNE_MARKER } from "../upstream/raw.js";
+import { hasPruneMarker } from "../upstream/prune-marker.js";
 import { flushDrainStats } from "../upstream/shadow.js";
 import { observeBatch } from "../upstream/penro-economics.js";
 import {
@@ -77,8 +80,11 @@ export const SPINE_CARD_MARK = SPINE_EXTRACT_MARK;
 
 const MAX_ORDINARY_WINDOWS = 8;
 
-function isPruneMarkedText(text: string): boolean {
-  return text.includes(PRUNE_MARKER);
+interface TurnEndGuard {
+  minGain: number;
+  maxRewriteRatio: number;
+  id: string;
+  following?: DrainNote[];
 }
 
 export function computeCutSpanHash(span: GeminiContent[]): string {
@@ -503,7 +509,7 @@ interface EvaluatedGeminiChunk {
   todoSplit?: boolean;
   toolNames: string[];
   hasError: boolean;
-  toolMessages: Array<{ toolCallId: string; content: Array<{ type: "text"; text: string }> }>;
+  toolMessages: Array<{ toolCallId: string; missingRaw: boolean; content: Array<{ type: "text"; text: string }> }>;
 }
 
 /**
@@ -520,7 +526,8 @@ function selectNewestGeminiChunk(
     drain: boolean;
     totalTokens: number;
     contextWindow: number;
-    turnEnd?: { minGain: number; id: string; following?: DrainNote[] };
+    hasRaw: (callId: string) => boolean;
+    turnEnd?: TurnEndGuard;
     diagnostics?: { subReason?: string };
   }
 ): EvaluatedGeminiChunk | null {
@@ -557,7 +564,7 @@ function selectNewestGeminiChunk(
   }
   const spanSlice = working.slice(startIdx, endIdx + 1);
   const toolNames = new Set<string>();
-  const toolMessages: Array<{ toolCallId: string; content: Array<{ type: 'text'; text: string }> }> = [];
+  const toolMessages: EvaluatedGeminiChunk["toolMessages"] = [];
   let hasError = false;
   for (let idx = startIdx; idx <= endIdx; idx++) {
     const m = working[idx]!;
@@ -570,14 +577,19 @@ function selectNewestGeminiChunk(
         toolNames.add(p.functionResponse.name);
         const callId = p.functionResponse.id || p.functionResponse.name || ("seq_" + (idx + 1));
         if (!toolMessages.some((tm) => tm.toolCallId === callId)) {
-          toolMessages.push({ toolCallId: callId, content: [{ type: 'text', text }] });
+          const missingRaw = hasPruneMarker(text) && !options.hasRaw(callId);
+          toolMessages.push({ toolCallId: callId, missingRaw, content: [{ type: "text", text }] });
         }
       }
     }
   }
 
   const tempCutId = options.turnEnd?.id ?? crypto.randomUUID().slice(0, 12);
-  const pointersBlock = checkpointPointers(tempCutId, toolMessages).text;
+  const missing = toolMessages.filter(message => message.missingRaw);
+  const pointersBlock = [
+    checkpointPointers(tempCutId, toolMessages).text,
+    ...missing.map(message => `无完整备份 [${message.toolCallId}]`),
+  ].join("\n");
   const assemble = (b: string) => SPINE_CHECKPOINT_PREAMBLE + "\n\n" + SPINE_EXTRACT_MARK + "\n" +
     (b.startsWith(SPINE_EXTRACT_MARK + "\n") ? b.slice(SPINE_EXTRACT_MARK.length + 1) : b) + "\n" + pointersBlock;
   let bodyText = selected.card.text;
@@ -707,15 +719,16 @@ export function applyGeminiLocalCuts(
 
   const conversationKey = resolveAndBindConversationKey(payload, origContents, store);
   settings = effectiveSessionSettings(settings, conversationKey);
-  if (settings.frozen) {
+  if (settings.enabled === false || settings.frozen) {
+    const reason = settings.enabled === false ? "session-disabled" : "frozen";
     const tokens = headerTokens + surfaceTokens(origContents);
     logSpineDecisionJsonl(settings.shadowDir, {
       conversationKey, phase: "cut-skip", trigger: hasFunctionResponse(origContents.at(-1)!) ? "mid-turn" : "turn-end",
-      result: "skipped", reason: "frozen", tokensBefore: tokens,
+      result: "skipped", reason, tokensBefore: tokens,
     });
     return {
       payload, conversationKey, activeModel, replayedCuts: 0, newCuts: 0, stageFoldsBound: 0,
-      stageFoldNoticeAttached: false, beforeTokens: tokens, afterTokens: tokens, skipReason: "frozen",
+      stageFoldNoticeAttached: false, beforeTokens: tokens, afterTokens: tokens, skipReason: reason,
     };
   }
   if (conversationKey === "session-empty") {
@@ -814,9 +827,18 @@ export function applyGeminiLocalCuts(
     };
   }
 
-  const guard = requestGuard(origContents, settings, activeModel, payload);
+  const guard = requestGuard(origContents, settings, activeModel, payload, conversationKey);
   penro.appendOnly = Boolean(guard);
-  const route = resolveRequestEngine(settings, env.isCodeAssistV1Internal);
+  if (guard) penro.grant = null;
+  const suppliedProvider = payload.provider ?? payload.request?.provider;
+  const provider = typeof suppliedProvider === "string" ? suppliedProvider :
+    env.isCodeAssistV1Internal ? "antigravity" : "gemini";
+  // A hook projection has no HTTP route. Keep its grant on the AGY route
+  // when the same conversation arrives inside a Code Assist envelope.
+  setFoldProvider(penro, suppliedProvider ?? (urlPath ? provider : undefined));
+  const route = resolveRequestEngine(settings, env.isCodeAssistV1Internal, provider, penro.observedCache);
+  const config = { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow };
+  const session = { requestHeader: () => ({ config }), requestContext: () => config };
   settings = { ...settings, engine: route.engine };
   let working = cloneContents(origContents);
   // PreInvocation can observe the first user line before the first model call.
@@ -913,7 +935,8 @@ export function applyGeminiLocalCuts(
   observeAssistantSteps(penro, working, fingerprints, settings.shadowDir);
 
   // Register new offloads after the turn change expires earlier requests.
-  applyBridgeIngress(working, sess, settings, store, penro);
+  const pressureLimit = guard ? routePressureLimit({ session }, settings, config) : 0;
+  applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit });
 
   // Step 1: Replay committed cuts ONLY when the entire original span matches
   // `cutSpanHash`. Matching merely the first and last message fingerprints
@@ -1114,6 +1137,7 @@ export function applyGeminiLocalCuts(
     return finalizeAndMaybeAttachFoldNotice(0, "above-big-gate");
   }
 
+  const hasRaw = (callId: string) => Boolean(store.getScopedBlob(`raw:${callId}`, conversationKey, false));
   const writeChunk = (
     chunk: EvaluatedGeminiChunk,
     trigger: "mid-turn" | "turn-end"
@@ -1162,9 +1186,10 @@ export function applyGeminiLocalCuts(
           if (ingress.rawText === rawToolText || rawToolText.includes(`[shadow:${ingress.refId}]`)) continue;
           return { ok: false, saved: 0, rewrite, reason: "ingress-ref-conflict" };
         }
-        if (isPruneMarkedText(rawToolText)) {
-          sess.shadowWarnedOnce = true;
-          return { ok: false, saved: 0, rewrite, reason: "raw-already-pruned" };
+        if (tm.missingRaw) {
+          // The host already pruned this result. Preserve its visible excerpt
+          // in the cut archive without publishing it as a complete raw result.
+          continue;
         }
         blobs.push({
           refId: `raw:${tm.toolCallId}`,
@@ -1239,7 +1264,9 @@ export function applyGeminiLocalCuts(
       });
       return { ok: false, saved: 0, rewrite: 0, reason };
     };
-    if (effectiveSessionSettings(settings, conversationKey).frozen) return skip("frozen");
+    const active = effectiveSessionSettings(settings, conversationKey);
+    if (active.enabled === false) return skip("session-disabled");
+    if (active.frozen) return skip("frozen");
     const first = cutNotes.length === 0;
     if (first && sess.lastCutStep === sess.stepCountEst) return skip("step-already-committed");
     const reservation = first ? reserveStep({ id: store.dbPath + "\0" + conversationKey }, trigger, sess.stepCountEst) : null;
@@ -1294,6 +1321,7 @@ export function applyGeminiLocalCuts(
 
     const diagnostics: { subReason?: string } = {};
     const chunk = selectNewestGeminiChunk(working, settings, {
+      hasRaw,
       midTurn: true,
       drain: true,
       totalTokens: currentTokens,
@@ -1389,10 +1417,10 @@ export function applyGeminiLocalCuts(
   const drain = route.engine === "local" ? urgentLocal || Boolean(proxy && projected)
     : projected || turnSurfaceTokensInitial >= URGENT_TOKENS;
   const turnSettings = proxy && !urgentLocal ? { ...settings, engine: "cloud" as const } : settings;
-  const provider = payload.provider ?? (env.isCodeAssistV1Internal ? "code-assist" : "gemini");
-  const config = { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow };
-  const session = { requestHeader: () => ({ config }), requestContext: () => config };
-  const floor = turnEndGainFloor({ session }, settings, readSettingsForPlanner(settings), turnSurfaceTokensInitial, growth);
+  const plannerSettings = readSettingsForPlanner(settings);
+  const floor = turnEndGainFloor({ session }, settings, plannerSettings, turnSurfaceTokensInitial, growth);
+  const maxRewriteRatio = (route.engine === "cloud" || proxy) && settings.turnEndMinGain == null &&
+    roomToDefer({ session }, settings, plannerSettings, turnSurfaceTokensInitial, growth) ? 8 : 0;
 
   let turnEndCutsCommitted = 0;
   let lastTurnEndSkipReason: string | undefined;
@@ -1409,9 +1437,10 @@ export function applyGeminiLocalCuts(
     }
 
     const diagnostics: { subReason?: string } = {};
-    const turnEnd: { minGain: number; id: string; following?: DrainNote[] } | undefined =
-      pass === 0 && floor > 0 ? { id: crypto.randomUUID().slice(0, 14), minGain: floor } : undefined;
+    const turnEnd: TurnEndGuard | undefined = pass === 0 && (floor || maxRewriteRatio)
+      ? { id: crypto.randomUUID().slice(0, 14), minGain: floor, maxRewriteRatio } : undefined;
     const chunk = selectNewestGeminiChunk(working, turnSettings, {
+      hasRaw,
       midTurn: false,
       turnEnd,
       drain,
@@ -1437,7 +1466,7 @@ export function applyGeminiLocalCuts(
     if (turnEnd?.following) {
       const saved = chunk.tokens - chunk.framedTokens;
       const batch = projectedDrain(turnTokens, chunk, saved, turnEnd.following);
-      if (saved > 0 && lowGainBatch(batch, floor)) {
+      if (saved > 0 && lowGainBatch(batch, turnEnd)) {
         lastTurnEndSkipReason = "turn-end-low-gain";
         break;
       }
@@ -1460,6 +1489,9 @@ export function applyGeminiLocalCuts(
 
     turnEndCutsCommitted++;
     if (!drain) break;
+    // A stateless Responses declaration authorizes only the prepared surface.
+    // Once replaced, there is no matching wire snapshot for a second pass.
+    if (settings.statelessResponsesRoutes?.length && requestGuard(working, settings, activeModel, payload)) break;
   }
 
   restoreTrailingSuffix();

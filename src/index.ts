@@ -60,7 +60,7 @@ export async function main(): Promise<void> {
         `  agy-live-compact launch <cli|app|ide> [-- arguments]    Start Antigravity with a session-owned Bridge`,
         `  agy-live-compact cli teardown                           Restore routes from a legacy installation`,
         `  agy-live-compact cli stats [--json]                     Show cumulative ingress archival, local cut and stage folding statistics`,
-        `  agy-live-compact cli session <id> [status|freeze|unfreeze|preset <name>] [--json]`,
+        `  agy-live-compact cli session <id> [status|enable|disable|freeze|unfreeze|preset <name|inherit>] [--json]`,
         `  agy-live-compact cli stats --review [--json]            Review recent cut batches and suffix rewrites`,
         `  agy-live-compact cli economics [--prices=i,r,w,o] [--calls=N] [--json]`,
         `  agy-live-compact cli mode [fusion|penro|classic]        View or switch compaction mode`,

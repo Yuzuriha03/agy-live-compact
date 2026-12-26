@@ -252,21 +252,34 @@ if ($operation -eq 'retire-old') {
   if ($state -ne 'published') { return 'conflict' }
   $expected = $env:AGY_BRIDGE_HANDOFF | ConvertFrom-Json
   $file = Join-Path $spec.dir 'bridge.pid'
-  $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
-  if ($record.instance -cne $spec.id -or $record.port -ne $spec.port -or
-      $record.pid -ne $expected.pid -or $record.host -ne '127.0.0.1') { return 'conflict' }
-  $child = Get-Process -Id ([int]$record.pid)
+  function Test-Record {
+    if ($expected.missingRecord) { return !(Test-Path -LiteralPath $file) }
+    $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+    return ($record.instance -ceq $spec.id -and $record.port -eq $spec.port -and
+            $record.pid -eq $expected.pid -and $record.host -eq '127.0.0.1' -and
+            $record.startedAt -ceq $expected.startedAt)
+  }
+  # Never use a PID supplied by HTTP to choose a process. Pin the sole
+  # loopback listener, then verify both members of the sign-in process tree.
+  $filter = "LocalAddress='127.0.0.1' AND State=2 AND LocalPort=" + [int]$spec.port
+  $listeners = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter $filter)
+  if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $expected.pid -or !(Test-Record)) { return 'conflict' }
+  $child = Get-Process -Id ([int]$listeners[0].OwningProcess)
   $null = $child.Handle
-  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$record.pid)
+  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $child.Id)
   $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ParentProcessId)
   $start = $spec.node + ' --no-warnings ' + $spec.bundle + ' '
   $tail = ' ' + $spec.id + ' ' + $spec.dir
   if ($worker.ExecutablePath -ine $spec.node -or $parent.ExecutablePath -ine $spec.node -or
+      (Invoke-CimMethod -InputObject $worker -MethodName GetOwnerSid).Sid -cne $sid -or
+      (Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid).Sid -cne $sid -or
       $parent.CreationDate -gt $worker.CreationDate -or
       $worker.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-login' + $tail) -or
       $parent.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-supervise' + $tail)) { return 'conflict' }
   $journal = [IO.File]::ReadAllText((Join-Path $spec.dir 'bridge-login.json')) | ConvertFrom-Json
-  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port) { return 'conflict' }
+  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port -or
+      $journal.node -cne $spec.node -or $journal.bundle -cne $spec.bundle -or $journal.dir -cne $spec.dir -or
+      $journal.taskDigest -cne $installedDigest -or (Inspect-Login) -ne 'published') { return 'conflict' }
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($spec.bundle))
@@ -274,18 +287,21 @@ if ($operation -eq 'retire-old') {
   } finally { $sha.Dispose() }
   $request = [Net.HttpWebRequest]::Create($url + '/healthz')
   $request.Proxy = $null
+  $request.AllowAutoRedirect = $false
   $request.KeepAlive = $false
   $request.Timeout = 1500
   $response = $request.GetResponse()
   try {
+    if ([int]$response.StatusCode -ne 200) { return 'conflict' }
     $reader = [IO.StreamReader]::new($response.GetResponseStream())
     $health = $reader.ReadToEnd() | ConvertFrom-Json
   } finally { $response.Dispose() }
-  if (!$health.ok -or $health.service -ne 'agy-live-compact-bridge' -or $health.owner -ne 'startup' -or
-      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or $health.liveUpgrade -or
-      $health.workerStartedAt -ne $expected.startedAt -or $health.bundleDigest -eq $expected.digest -or
-      $child.HasExited) { return 'conflict' }
-  if ($health.activeRequests -ne 0 -or $health.idleMs -lt 1500) { return 'busy' }
+  if ($health.ok -ne $true -or $health.service -cne 'agy-live-compact-bridge' -or $health.owner -cne 'startup' -or
+      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or [bool]$health.liveUpgrade -ne $expected.missingRecord -or
+      $health.workerStartedAt -cne $expected.startedAt -or $health.bundleDigest -cne $expected.workerDigest -or
+      $child.HasExited -or !(Test-Record)) { return 'conflict' }
+  if (($health.activeRequests -isnot [int] -and $health.activeRequests -isnot [long]) -or $health.activeRequests -ne 0 -or
+      ($health.idleMs -isnot [int] -and $health.idleMs -isnot [long]) -or $health.idleMs -lt 1500) { return 'busy' }
   $child.Kill()
   return 'retired'
 }
@@ -332,7 +348,8 @@ export function loginTaskDigest(spec: LoginSpec) {
 }
 
 export async function windowsLogin(
-  action: LoginAction, spec: LoginSpec, handoff?: { pid: number; startedAt: string; digest: string },
+  action: LoginAction, spec: LoginSpec,
+  handoff?: { pid: number; startedAt: string; digest: string; workerDigest: string; missingRecord: boolean },
 ): Promise<LoginState> {
   const systemRoot = process.env.SystemRoot;
   if (process.platform !== "win32" || !systemRoot || !/^[a-z]:[\\/]/i.test(systemRoot)) {
