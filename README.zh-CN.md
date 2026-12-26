@@ -96,6 +96,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 ## 版本说明
 
+- [v1.3.2](docs/releases/v1.3.2.zh-CN.md) · 上游调度、阶段折叠与历史回放
 - [v1.3.1](docs/releases/v1.3.1.zh-CN.md) · 会话控制、缓存保护与回读
 - [v1.3.0](docs/releases/v1.3.0.zh-CN.md) · 会话策略、进度接续与 Bridge 更新
 - [v1.2.4](docs/releases/v1.2.4.zh-CN.md) · Windows 请求路由与分叉回读
