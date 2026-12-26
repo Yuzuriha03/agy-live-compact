@@ -96,6 +96,7 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 ## Release notes
 
+- [v1.3.2](docs/releases/v1.3.2.md) · Upstream scheduling, stage folding and history replay
 - [v1.3.1](docs/releases/v1.3.1.md) · Session controls, cache protection and recall
 - [v1.3.0](docs/releases/v1.3.0.md) · Session policy, progress recovery and Bridge updates
 - [v1.2.4](docs/releases/v1.2.4.md) · Windows routing and archive access across forks
