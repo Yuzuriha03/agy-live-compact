@@ -1,8 +1,8 @@
-# agy-live-compact v1.3.0
+# agy-live-compact v1.3.1
 
 [Chinese edition](./README.zh-CN.md) · [Configuration and recovery](docs/RISKS-AND-MODE-BOUNDARIES.md) · [Verification results](docs/BEHAVIOR-ACCEPTANCE.md)
 
-This community port brings [DSH Live Compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
+This community port brings [DSH Live Compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
 
 ## Install
 
@@ -61,8 +61,11 @@ Estimated cost savings cover one reuse at the current model's rates. The estimat
 | Command | Effect on this conversation |
 | --- | --- |
 | `/live-compact status` | Show usage, policy and compression state. |
+| `/live-compact disable` and `/live-compact enable` | Disable or enable the session while preserving its freeze state. |
 | `/live-compact freeze` and `/live-compact unfreeze` | Pause or resume compression. Archive recall and native compaction remain available. |
 | `/live-compact preset latest` | Select Automatic (alias `vnext`). Replace `latest` with `paper-v1` for Paper baseline or `experimental` for Experimental. |
+| `/live-compact preset inherit` | Clear the session override and follow the global setting. |
+
 Send a command on its own line. To use the CLI, take the exact conversation ID from the panel and run the following command in the installed plugin directory. The other session commands can replace `status`.
 
 ```sh
@@ -73,7 +76,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 On the default summary path, the adapter backs up the history first. When the estimated input exceeds 82% of the configured summary window, it shortens the summary input locally. An explicit context overflow can trigger one shorter retry for an unshortened input above 64,000 estimated tokens.
 
-The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
+The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
 
 Before compaction, the plugin can prompt the model to save progress once per cycle. The next invocation restores the latest checkpoint and up to 12 references in the same conversation.
 
@@ -91,6 +94,7 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 ## Release notes
 
+- [v1.3.1](docs/releases/v1.3.1.md) · Session controls, cache protection and recall
 - [v1.3.0](docs/releases/v1.3.0.md) · Session policy, progress recovery and Bridge updates
 - [v1.2.4](docs/releases/v1.2.4.md) · Windows routing and archive access across forks
 
@@ -104,9 +108,9 @@ npm test
 agy plugin validate --strict .
 ```
 
-The [source manifest](src/upstream/source.json) pins 21 JavaScript modules to [7d8e09b](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) extracts the upstream cut logic. [The build script](scripts/build.mjs) connects it to AGY.
+The [source manifest](src/upstream/source.json) pins 23 JavaScript modules to [e48a8f4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) extracts the upstream cut logic. [The build script](scripts/build.mjs) connects it to AGY.
 
-Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.3.0 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
+Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.3.1 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
 
 ## License
 

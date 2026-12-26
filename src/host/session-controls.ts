@@ -3,28 +3,40 @@ import { hydratePenroRuntime, serializePenroRuntime } from "../economics/penro-e
 import { modelPrice } from "../economics/model-price.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { LiveCompactSettings, SpineCutRecord } from "../types.js";
-import { changeControls, readControls } from "../upstream/penro-controls.js";
+import { changeControls, paused, readControls, type SessionControls } from "../upstream/penro-controls.js";
 import { resolvePreset } from "../upstream/penro-presets.js";
 import { drainRewrite } from "../upstream/shadow.js";
 
 export function effectiveSessionSettings(settings: LiveCompactSettings, conversationId: string): LiveCompactSettings {
   if (!conversationId) return settings;
-  const controls = readControls(conversationId, undefined, settings.shadowDir);
-  if (controls.frozen === undefined && !controls.preset) return settings;
+  return withControls(settings, readControls(conversationId, undefined, settings.shadowDir));
+}
+
+function withControls(settings: LiveCompactSettings, controls: SessionControls): LiveCompactSettings {
+  if (controls.frozen === undefined && controls.enabled === undefined && !controls.preset) return settings;
   return {
     ...settings,
+    enabled: controls.enabled ?? settings.enabled,
     preset: controls.preset ?? settings.preset,
     frozen: controls.frozen ?? settings.frozen,
   };
 }
 
+export const CONTROL_USAGE = "Usage: /live-compact status | enable | disable | freeze | unfreeze | preset latest|vnext|paper-v1|experimental|inherit";
+export const SESSION_ACTIONS = ["status", "enable", "disable", "freeze", "unfreeze", "preset"];
+
 export function controlCommand(input: string) {
   const [action = "status", preset, extra] = input.trim() ? input.trim().split(/\s+/) : [];
-  if (extra || (action === "preset" ? !preset : preset !== undefined) ||
-      !["status", "preset", "freeze", "unfreeze"].includes(action)) {
-    throw Error("Usage: /live-compact status | freeze | unfreeze | preset latest|vnext|paper-v1|experimental");
+  if (extra) throw Error(CONTROL_USAGE);
+  return validateCommand(action, preset);
+}
+
+function validateCommand(action: string, preset?: string) {
+  if (!SESSION_ACTIONS.includes(action) || (action === "preset" ? !preset : preset !== undefined)) {
+    throw Error(CONTROL_USAGE);
   }
-  return { action, preset: preset ? resolvePreset(preset) : undefined };
+  if (preset && preset !== "inherit") return { action, preset: resolvePreset(preset) };
+  return { action, preset };
 }
 
 function checkedSession(store: ISpineStore, id: string) {
@@ -60,26 +72,45 @@ function estimatedSavingsUsd(model: string, ingressTokens: number, entries: Spin
 
 export function sessionStatus(store: ISpineStore, settings: LiveCompactSettings, id: string) {
   const sessionId = checkedSession(store, id);
-  const active = effectiveSessionSettings(settings, sessionId);
+  const controls = readControls(sessionId, undefined, settings.shadowDir);
+  const active = withControls(settings, controls);
   const session = store.getSessionState(sessionId, active.mode);
   const runtime = hydratePenroRuntime(active, undefined, active.contextWindow, undefined, session.penroStateJson);
   const entries = store.listCuts(sessionId).filter(cut => !cut.cutId.startsWith("fold_ack_"));
   const ingress = store.sessionIngress(sessionId);
-  const folds = entries.filter(cut => cut.triggerType === "stage-fold").length;
+  const savedByLayer = { offloads: ingress.savedTokens, cuts: 0, folds: 0 };
+  let folds = 0;
+  for (const entry of entries) {
+    if (entry.triggerType === "stage-fold") {
+      folds++;
+      savedByLayer.folds += entry.savedTokens;
+    } else {
+      savedByLayer.cuts += entry.savedTokens;
+    }
+  }
   const usage = runtime.state;
   const activeTokens = Math.max(0, session.totalTokensEst);
   return {
-    sessionId, preset: active.preset, frozen: active.frozen, activeTokens,
+    sessionId, enabled: active.enabled !== false, frozen: active.frozen,
+    preset: active.preset, defaultPreset: settings.preset, presetOverride: controls.preset !== undefined,
+    showStatusPill: active.showStatusPill !== false,
+    activeTokens, window: runtime.contextWindow,
     peakTokens: Math.max(activeTokens, usage?.peakTokens ?? 0),
-    savedTokens: entries.reduce((sum, row) => sum + row.savedTokens, ingress.savedTokens),
+    sessionTotals: true, savedByLayer,
+    savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
     estimatedSavingsUsd: estimatedSavingsUsd(runtime.model, ingress.savedTokens, entries),
     cacheHitRate: usage?.promptTokens ? (usage.cacheReads ?? 0) / usage.promptTokens : null,
+    cacheReadTokens: usage?.promptTokens ? usage.cacheReads ?? 0 : null,
+    measuredPromptTokens: usage?.promptTokens || null,
     offloads: ingress.offloads, cuts: entries.length - folds, folds,
     nativeCompactions: usage?.nativeCompactions ?? 0,
     tau: runtime.policy.getReuseTau(),
     offload_q: runtime.policy.getOffloadPrior(),
-    window: runtime.contextWindow,
   };
+}
+
+export function formatSessionStatus(status: ReturnType<typeof sessionStatus>) {
+  return "Live Compact " + JSON.stringify(status, null, 2);
 }
 
 export async function applySessionControl(
@@ -87,18 +118,23 @@ export async function applySessionControl(
 ) {
   if (settings.standDown) throw Error("Live Compact has yielded to another compaction engine");
   const sessionId = checkedSession(store, id);
-  if (action === "status" && value === undefined) return sessionStatus(store, settings, sessionId);
-  if (action !== "freeze" && action !== "unfreeze" && action !== "preset") throw Error("Invalid Live Compact action");
-  const command = controlCommand(value === undefined ? action : action + " " + value);
+  const command = validateCommand(action, value);
+  if (action === "status") return sessionStatus(store, settings, sessionId);
   return withProfileLock(settings.shadowDir, async () => {
     const before = readControls(sessionId, undefined, settings.shadowDir);
     const state = {
       key: sessionId,
       shadowDir: settings.shadowDir,
+      enabled: before.enabled ?? (settings.enabled !== false),
       frozen: before.frozen ?? settings.frozen,
       preset: before.preset,
     };
-    if (action === "preset" ? before.preset === command.preset : before.frozen === (action === "freeze")) {
+    const requestedPreset = command.preset === "inherit" ? undefined : command.preset;
+    if ((action === "preset" && before.preset === requestedPreset) ||
+        (action === "freeze" && before.frozen === true) ||
+        (action === "unfreeze" && before.frozen === false) ||
+        (action === "disable" && before.enabled === false) ||
+        (action === "enable" && before.enabled === true)) {
       return sessionStatus(store, settings, sessionId);
     }
     changeControls(state, null, action, command.preset);
@@ -110,7 +146,7 @@ export async function applySessionControl(
     const runtime = hydratePenroRuntime(after, undefined, after.contextWindow, undefined, session.penroStateJson);
     runtime.grant = null;
     runtime.noticeFingerprint = undefined;
-    if (state.frozen) runtime.lastRead.clear();
+    if (paused(state)) runtime.lastRead.clear();
     const expected = session.penroStateJson;
     session.penroStateJson = serializePenroRuntime(runtime);
     store.commitFold(session, expected, []);

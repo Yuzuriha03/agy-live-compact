@@ -36,7 +36,12 @@ export function parseArchiveTargetSpec(target: string) {
   return { key: kind ? `${kind}:${id}` : id, catalog: Boolean(catalog), normalized, resultSeq: parsed.resultSeq };
 }
 
-export function readUpstreamArchivePage(text: string, args: ReadArguments): ArchiveReadPage {
+export function readUpstreamArchivePage(
+  text: string,
+  args: ReadArguments,
+  source?: string,
+  onContent?: (source: string) => void,
+): ArchiveReadPage {
   const { normalized } = parseArchiveTargetSpec(args.target);
-  return readArchive({ text }, { ...args, target: normalized }, estimateTokens);
+  return readArchive({ text, source }, { ...args, target: normalized }, estimateTokens, undefined, onContent);
 }

@@ -9,7 +9,9 @@ export interface LiveCompactSettings {
   mode: CompactMode;
   preset: PenroPreset;
   activeWorkHysteresis: number;
+  enabled: boolean;
   frozen: boolean;
+  showStatusPill: boolean;
   standDown: boolean;
   firstStepPrefix: boolean;
   localCut: boolean;
@@ -30,7 +32,8 @@ export interface LiveCompactSettings {
   engine: EngineKind;
   engineMode?: "auto" | EngineKind;
   appendOnlyReasoningGuard: "auto" | "on" | "off";
-  turnEndMinGain: number;
+  statelessResponsesRoutes?: Array<{ provider: string; model: string }>;
+  turnEndMinGain?: number;
   cardUsage: boolean;
   thresholdRatio: number;
   summaryTriggerRatio?: number;

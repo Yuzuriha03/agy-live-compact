@@ -102,7 +102,7 @@ await test("saveCutWithBlobs atomic: ledger and raw/cut blobs commit or roll bac
     assert.equal(store.getScopedBlob("cut:c_tx2", "s_cut"), undefined);
     assert.equal(store.getScopedBlob("call_a", "s_cut").rawText, "raw call a");
 
-    assert.equal(store.saveBlob({ refId: "raw:call_pruned", conversationId: "s_cut", kind: "cut", toolName: "bash", rawText: "head [... tool result middle pruned ...] tail" }).ok, false);
+    assert.equal(store.saveBlob({ refId: "raw:call_pruned", conversationId: "s_cut", kind: "cut", toolName: "bash", rawText: "head\n[... tool result middle pruned ...]\ntail" }).ok, false);
   } finally {
     store.close();
   }

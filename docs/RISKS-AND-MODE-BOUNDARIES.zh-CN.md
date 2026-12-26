@@ -1,10 +1,10 @@
-# agy-live-compact v1.3.0 配置与恢复
+# agy-live-compact v1.3.1 配置与恢复
 
 [英文版](./RISKS-AND-MODE-BOUNDARIES.md) · [安装说明](../README.zh-CN.md) · [验收记录](BEHAVIOR-ACCEPTANCE.zh-CN.md)
 
 ## 各项操作如何生效
 
-本版采用 [DSH Live Compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73) 内核，通过[来源清单](../src/upstream/source.json) 固定 21 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
+本版采用 [DSH Live Compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956) 内核，通过[来源清单](../src/upstream/source.json) 固定 23 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
 
 | 操作 | 钩子与 MCP 的作用 | 请求经过 Bridge 时的作用 |
 | --- | --- | --- |
@@ -81,10 +81,12 @@ node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 发送命令时，在当前 `lastUserInput` 中单独写一行 `/live-compact` 命令。也可以在终端指定准确的会话编号。默认子命令为 `status`。空编号、占位符、路径形式或未知编号都会被拒绝。
 
 ```text
-node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|unfreeze|preset latest|vnext|paper-v1|experimental] --json
+node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|disable|freeze|unfreeze|preset latest|vnext|paper-v1|experimental|inherit] --json
 ```
 
 `freeze` 暂停新的入站归档、本地小切、折叠提示和提交。已有卡片与摘要、`read`、`find` 及原生压缩仍然可用。`unfreeze` 可解除暂停。其他引擎接管后（`standDown`），会话设置的写入会被拒绝。
+
+`enable` 和 `disable` 控制会话的启用状态，独立于 `freeze` 控制的暂停状态。已暂停的会话重新启用后仍需手动恢复压缩。`preset inherit` 可恢复跟随设置。以上状态或策略变化会作废尚未消费的折叠授权和待绑定回执。Windows 上的 Bridge 开关控制跨会话的请求路由。
 
 | 策略 | 成本和活跃工作保护 | 折叠与检索 |
 | --- | --- | --- |
@@ -92,7 +94,9 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 | 论文基准（`paper-v1`） | `lambda` 固定为 1，活跃工作触发倍率固定为 2。 | 逐段核对净收益。超过 20 条匹配时返回错误。 |
 | 实验功能（`experimental`） | 沿用自动调节的默认倍率。 | 支持事实纠正和原位改写。按压缩间隔跟踪归档，逐步降低旧回读的影响，在安静轮次恢复复用间隔。检索达到 20 条时截断。 |
 
-成功回读已知入站归档的一页后调用 `recordReread`。成功返回其他归档正文时可记录归档回查。读取失败、原文缺失或查看 `fold:index` 索引时，反馈保持原值。
+使用自动调节（`latest`）时，按非空正文的实际来源记录回读。入站归档按原始来源匹配跟踪记录，其他归档的同一来源每轮最多记一次，翻页和别名都归到同一来源。浏览目录、读取失败和搜索无结果均不增加惩罚。经过策略评估且无新增回读的工作轮结束后，旧回读的权重在下一轮开始时降低 10%。
+
+归档轮换后保留会话累计次数和节省量。最近 1,024 条已淘汰的引用用于去重。更早的引用再次归档时可能重新计数。旧版本已删除且没有计数记录的归档无法追溯。
 
 ### 高级设置
 
@@ -100,11 +104,14 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 
 | 分组 | 字段 |
 | --- | --- |
+| 会话控制 | `showStatusPill` |
 | 入站归档与阶段折叠 | `ingressOffload`、`ingressMinTokens`、`stageFold`、`penroPreset`、`activeWorkHysteresis`、`foldConservatism` |
 | 小切限制与冷却 | `localCut`、`chunkMin`、`chunkMax`、`turnEndMinGain`、`keepRoundTokens`、`bigGate`、`cooldownMs` |
 | 大压缩与重试 | `thresholdRatio`、`headroomTokens`、`retainTokens`、`maxOverflowRetries` |
 
 「启用本地确定性小切」控制 `localCut`。选择「继承默认」会沿用模式和环境变量决定的状态。语言选择器支持 30 种语言和地区设置，预览后保存即可记住选择。
+
+关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/test/subagent-threshold.test.mjs)
 
 ### 原生压缩后接续进度
 
@@ -115,6 +122,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 ## 归档与回读
 
 适配器先核对工具归属和完整结果，再由 `penro-ingress.js` 评估归档下限、预览、诊断摘录和收益。主动读取文件的默认下限为 12,000 个估算词元，错误结果的动态下限至少为 8,000 个词元。`ingressMinTokens` 可以提高下限。备份失败时保留原文。
+
+只有单独占一行的 `[... tool result middle pruned ...]` 才会被识别为 AGY 裁剪标记。推理前缀受保护时，如果直接追加会达到压缩线，合规预览仍低于压缩线，自动调节（`latest`）可提前归档末尾新产生的成功搜索或命令结果。归档下限和收益检查仍然生效。
 
 用 `find` 检索，将返回的 `refId`、`line` 和可选的 `column` 分别作为 `read` 的 `target`、`offset` 和 `column`。工具调用编号也可以定位结果，编号重复时需附带序号。每页默认 160 行，长内容可以用 `nextOffset` 和 `nextColumn` 继续读取。
 
@@ -134,15 +143,19 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 
 DSH 计量器统计消息、推理、系统文本和工具定义。供应商上报的输入用量可以作为相同前缀的基线。路由切换、历史修改或原生压缩会使这份基线失效。`engineMode` 支持 `auto`、`cloud` 和 `local`。
 
-自动模式根据上游地址和本地代理上观察到的缓存活动选择策略。`turnEndMinGain` 默认为 0。设为正数时，若窗口仍有余量、重写量超过净节省且净节省低于该值，就推迟轮末批次。
+自动模式根据上游地址、订阅提供方及缓存读写情况判断。`turnEndMinGain` 和 `SPINE_TURN_END_MIN_GAIN` 均未设置时，云端或已观察到缓存活动的代理路由在窗口有余量时会推迟重写量超过净节省 8 倍的批次。设为 0 可关闭这项检查。设为正数则改用净减下限，仅在有余量、重写量超过净节省且净节省低于下限时推迟。
 
 推理前缀保护（`appendOnlyReasoningGuard`）默认为 `auto`。检测到受保护的签名或加密推理时，暂停本地小切和阶段折叠。独立工具调用的签名单独判断。设为 `on` 强制保护，设为 `off` 关闭保护。启用首轮前缀优化（`firstStepPrefix`）后，适配器可在新会话首步调整稳定指令的顺序，并在重放时核对。
+
+匹配的 pi-ai v2 回放元数据、带签名或遮蔽的思考内容以及受保护的 Responses 路由也会触发保护。`settings.json` 中的 `statelessResponsesRoutes` 默认为 `[]`。自动模式下，显式列出的 `provider` 与 `model` 必须精确匹配，并通过会话和来源核对。助手历史只能含明文或工具调用，不能带有不透明状态、签名或续接标识。每次请求都会重新检查。
 
 用 `cli stats --review` 核对已提交的批次。在 Bridge 进程中设置 `SPINE_OBSERVE_CUTS=1` 后，可以通过 `cli economics --json` 对比供应商上报的相邻用量样本。
 
 ## 阶段折叠
 
 上游 `PenroSessionController` 判断折叠条件、授权区间、生成目录并管理重试。当前 `<live_compact_notice>` 列出可处理的区块。单独调用 `mcp_agy-live-compact_spine_context`，使用 `fold` 或 `replace`，按提示顺序提交 1 至 8 项变更。用 `start_id` 和可选的 `end_id` 指定同一区块内的连续范围。纳入区间内所有同类条目，遵守用户消息和受保护区间的边界。
+
+对于 `A..B`，可以传入 `start_id: "A", end_id: "B"`。`end_id` 为空或省略时，也可以将整段范围粘贴到 `start_id`。普通并行调用须改为单独调用。若提示带外 MCP 调用，在该路由改用 `read` 和 `find`，停止重试折叠。
 
 - **删除区间。** `text: null` 先归档原文，再留下 `<live_compact_deleted/>` 和 `[shadow:fold:<id>]` 指针。区间仍须具备删除权限。
 - **合并不相邻摘要。** 同一次调用中删除前一条摘要，并在后一个区间写入合并后的正文，保留中间的工作。来源链接并入保留的目录。所有涉及的区间都只含摘要时，自动调节和实验功能可合计净收益。
@@ -155,7 +168,7 @@ AGY 控制模型选择、压缩时机和通用重试。默认摘要路径先备�
 
 `maxOverflowRetries` 默认为 1，设为 0 可关闭这次重试。适配器使用 `thresholdRatio` 判断窗口压力及摘要输入是否需要缩短。`headroomTokens` 用于预留空间，`retainTokens` 控制缩短时保留的近期内容。面板将 `forceCurrentModel` 和 `compactionRetries` 交由宿主管理。
 
-DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
+DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
 
 - 附上全文（`attach`）适用于公共前缀至少覆盖上次文本的 90% 且符合模型限制的情况。
 - 少发（`send-less`）适用于缺少上次前缀或匹配不足 90% 的情况，发送任务、已提取事实和其余待摘要正文。`SPINE_THUNDER_MODEL` 默认为 `flash`。设为 `27b` 时，前缀超过 80,000 个词元也会选择少发。

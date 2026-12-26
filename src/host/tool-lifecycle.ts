@@ -14,6 +14,8 @@ export interface PriorDispatchRecord {
 
 export interface ToolExecutionContext {
   transport: ToolTransportKind;
+  /** A one-time PreToolUse binding matched the submitted MCP arguments. */
+  hostBound?: boolean;
   callId?: string;
   toolName?: string;
   rootCallId?: string;
@@ -26,6 +28,55 @@ export interface ToolExecutionContext {
 }
 
 export const FOLD_SOLO_ERROR = "Fold must be called alone";
+export const FOLD_BRIDGE_ERROR = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
+
+export function setFoldProvider(runtime: PenroRuntimeController, value: unknown): void {
+  const provider = clean(value) ?? "antigravity";
+  const state = runtime.state ??= {};
+  if (provider !== (state.provider ?? "antigravity")) {
+    runtime.grant = null;
+    runtime.noticeFingerprint = undefined;
+  }
+  state.provider = provider;
+}
+
+function foldRoute(runtime: PenroRuntimeController): string {
+  return JSON.stringify([runtime.state?.provider ?? "antigravity", runtime.model]);
+}
+
+export function isBridgeRoute(runtime: PenroRuntimeController): boolean {
+  return runtime.state?.bridgeRoutes?.includes(foldRoute(runtime)) ?? false;
+}
+
+// A DSH session survives multiple executions. AGY reconstructs one per request,
+// so keep incompatible routes on the conversation across hook/MCP processes.
+export function observeMcpBridge(
+  runtime: PenroRuntimeController,
+  exec: ToolExecutionContext | undefined,
+  action: string,
+): boolean {
+  const callId = clean(exec?.callId);
+  if (!exec || !callId) return false;
+  const reverseMcp = callId.startsWith("agy-mcp-");
+  if (action === "fold" || action === "replace") {
+    // AGY submits the pre-generation surface. A host call, a matching
+    // PreToolUse binding or the observed generation can attest to an in-flight
+    // invocation before its receipt appears on the next request.
+    const observed = runtime.grant?.observedCallId;
+    if (observed && observed === outerCallIdOf(exec)) return false;
+    if (!reverseMcp && (isNestedToolExecution(exec) ||
+        (!observed && (exec.transport === "host-tool" || exec.hostBound)))) return false;
+  } else if (!reverseMcp || (action !== "read" && action !== "find")) {
+    return false;
+  }
+  const state = runtime.state ??= {};
+  const routes = state.bridgeRoutes ??= [];
+  const key = foldRoute(runtime);
+  if (!routes.includes(key)) routes.push(key);
+  runtime.grant = null;
+  runtime.noticeFingerprint = undefined;
+  return true;
+}
 
 export type FoldLifecycleRejectionReason =
   | "aborted"

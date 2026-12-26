@@ -1,4 +1,4 @@
-# Verification results · agy-live-compact v1.3.0
+# Verification results · agy-live-compact v1.3.1
 
 [Chinese edition](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
@@ -8,11 +8,17 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 ## Test environment and build
 
-The core uses commit `7d8e09b1b94831970fd31526c86d8ad23a591e73`. The Windows environment used Node.js 24.22.1, AGY App 2.43.1 and CLI 1.6.4. The App represented desktop clients in this run. [dsh-live-compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73)
+The original Windows run used Node.js 24.22.1 and DSH Live Compact at `e48a8f404c15f4d06e39dce4675bfd4d94c0c956`. The App represented desktop clients in this run. [dsh-live-compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956)
+
+Build `cb4ce33d1e65563ead0bd6b01edae4e84c05921fc881015ec4aba3e78ec40995` passed 318 local regression tests and all 116 metering checks, comprising 20 fixed cases and 32 cases on each of three reference hosts. AGY installed and enabled v1.3.1 in an isolated profile. Strict validation passed and the installed entry point matched the test build.
+
+An isolated MCP host ran v1.3.0 with a simulated generation streaming when the bundle changed to v1.3.1. The response finished before takeover. The process, port and instance stayed the same while `updateAvailable` changed from `false` to `true` and back to `false`. For the same 62,720-byte history, the upstream saw 2,178 bytes when enabled, 62,720 when disabled and 2,178 when re-enabled. Each request was forwarded once. [Lifecycle](../tests/bridge-lifecycle.test.mjs) · [Session controls](../tests/session-controls.test.mjs)
+
+Coverage included cache rewrite limits, reasoning replay, ingress archival under prefix protection, range shorthand, out-of-band versus parallel MCP calls, source-based recall deduplication and per-layer statistics after rotation. [Policy](../tests/v131-policy.test.mjs) · [Folding](../tests/v131-fold.test.mjs) · [Recall](../tests/v13-reads.test.mjs) · [Storage](../tests/v131-storage.test.mjs)
 
 ## Session controls on live requests
 
-On 2026-12-25, `agy plugin install` installed four skills, one rule, one hook group and an MCP server in an isolated profile. The test harness ran the installed Bridge and set the address only for test processes. The App recovered from a connection reset while loading models. Both clients read the same three synthetic files, returned `HOST1 HOST2 HOST3` and recalled `HOST3 HOST2 HOST1` while frozen.
+On 2026-12-25, the v1.3.0 comparison used AGY App 2.43.1 and CLI 1.6.4. An isolated `agy plugin install` loaded four skills, one rule, a hook group and one MCP server. A test harness ran the installed Bridge and set the endpoint only for test processes. The App recovered from an upstream reset while loading models. Both clients read the same three synthetic files, returned `HOST1 HOST2 HOST3` and, while frozen, recalled `HOST3 HOST2 HOST1`.
 
 | Scenario | Result |
 | --- | --- |
@@ -188,18 +194,19 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-The build checks the Git blob IDs of 21 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
+The build checks the Git blob IDs of 23 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
 
 ### Upstream reference tests
 
-An isolated checkout ran the same 8 original v1.3.0 Penro test files on both reference hosts. [Upstream tests](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/package.json)
+An isolated checkout ran the 8 original Penro test files from v1.3.1. Each of the three hosts also passed all 26 `test:release131` cases and this adapter's native compaction and Thunder path tests. Host 0.4 delivered overflow through `agent/request-finish`. Hosts 0.2 and 0.3 used `agent/request-error`. [Upstream tests](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/package.json) · [Native compaction under pressure](../tests/native-pressure-acceptance.test.mjs) · [Thunder path](../tests/thunder-acceptance.test.mjs)
 
 | Reference host | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
-| DSH 0.2.0-rc.2 | 193 | 0 | 3 |
-| DSH 0.4.0-alpha.1 | 196 | 0 | 0 |
+| DSH 0.2.0-rc.2 | 211 | 0 | 3 |
+| DSH 0.3.0-rc.5 | 214 | 0 | 0 |
+| DSH 0.4.0-alpha.1 | 214 | 0 | 0 |
 
-Three skipped tests on 0.2 required V4 fork data. All passed on 0.4. AGY uses its own session and archive mechanisms.
+The three skips on host 0.2 required V4 fork data. Hosts 0.3 and 0.4 passed all three. AGY uses its own session and archive mechanisms.
 
 ### Adapter regression coverage
 
@@ -401,7 +408,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.0 checkout with dependencies and test/helpers/runtime.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.1 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

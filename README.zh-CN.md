@@ -1,8 +1,8 @@
-# agy-live-compact v1.3.0
+# agy-live-compact v1.3.1
 
 [英文版](./README.md) · [配置与恢复](docs/RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [验收记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)
 
-这是 [DSH Live Compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73) 面向 Google Antigravity 的社区移植版，支持命令行、桌面应用和集成开发环境。工具返回大段内容时，插件先在本机保存原文，再向模型提供预览。需要核对细节时，智能体可以检索归档，按行回读原文。
+这是 [DSH Live Compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956) 面向 Google Antigravity 的社区移植版，支持命令行、桌面应用和集成开发环境。工具返回大段内容时，插件先在本机保存原文，再向模型提供预览。需要核对细节时，智能体可以检索归档，按行回读原文。
 
 ## 安装
 
@@ -61,8 +61,11 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 | 命令 | 对本会话的作用 |
 | --- | --- |
 | `/live-compact status` | 查看用量、当前策略和压缩状态。 |
+| `/live-compact disable`、`/live-compact enable` | 禁用或启用本会话，保留暂停状态。 |
 | `/live-compact freeze`、`/live-compact unfreeze` | 暂停或恢复压缩，期间仍可回读归档和执行原生压缩。 |
 | `/live-compact preset latest` | 选择自动调节（别名 `vnext`）。把 `latest` 换成 `paper-v1` 可选用论文基准，换成 `experimental` 可启用实验功能。 |
+| `/live-compact preset inherit` | 清除本会话的策略覆盖，恢复跟随设置。 |
+
 在会话中单独发送一行命令。也可以从面板复制准确的会话编号，在已安装的插件目录运行下列命令。把 `status` 换成其他会话子命令即可执行对应操作。
 
 ```sh
@@ -73,7 +76,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 默认摘要路径先备份原文。输入估算超过摘要窗口的 82% 时，适配器会在本地缩短摘要输入。原始估算超过 64,000 个词元且上游明确报告超窗时，尚未缩短的请求可缩短后重试一次。
 
-[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) 是 DSH Live Compact 的实验性模型摘要模式，**默认关闭**。当 Bridge 进程继承 `SPINE_THUNDER=1` 时，会针对识别出的摘要请求选择附上全文（`attach`）或少发（`send-less`）。两种方式都会保留 AGY 的摘要指令，只发送一次摘要请求。
+[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/thunder.js) 是 DSH Live Compact 的实验性模型摘要模式，**默认关闭**。当 Bridge 进程继承 `SPINE_THUNDER=1` 时，会针对识别出的摘要请求选择附上全文（`attach`）或少发（`send-less`）。两种方式都会保留 AGY 的摘要指令，只发送一次摘要请求。
 
 每个压缩周期内，插件最多提醒模型一次保存进度。原生压缩完成后，下一次调用会在原会话中恢复最近的进度和最多 12 条归档引用。
 
@@ -91,6 +94,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 
 ## 版本说明
 
+- [v1.3.1](docs/releases/v1.3.1.zh-CN.md) · 会话控制、缓存保护与回读
 - [v1.3.0](docs/releases/v1.3.0.zh-CN.md) · 会话策略、进度接续与 Bridge 更新
 - [v1.2.4](docs/releases/v1.2.4.zh-CN.md) · Windows 请求路由与分叉回读
 
@@ -104,9 +108,9 @@ npm test
 agy plugin validate --strict .
 ```
 
-[来源清单](src/upstream/source.json) 把 21 个 JavaScript 模块固定到上游提交 [7d8e09b](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73)。构建时会核对各模块的 Git 对象编号、计量器的 SHA-256 摘要和三份清单中的版本号。[规划脚本](scripts/planner.mjs) 提取上游小切逻辑，[构建脚本](scripts/build.mjs) 将其接入 AGY。
+[来源清单](src/upstream/source.json) 把 23 个 JavaScript 模块固定到上游提交 [e48a8f4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956)。构建时会核对各模块的 Git 对象编号、计量器的 SHA-256 摘要和三份清单中的版本号。[规划脚本](scripts/planner.mjs) 提取上游小切逻辑，[构建脚本](scripts/build.mjs) 将其接入 AGY。
 
-将 `SPINE_UPSTREAM_REF_DIR` 指向已安装依赖的 DSH Live Compact v1.3.0 源码目录，可一并运行上游摘要与压力测试。执行 `node scripts/verify-meter.mjs` 可对照词元计量和小切决策。参考版本与实测范围见[验收记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)。
+将 `SPINE_UPSTREAM_REF_DIR` 指向已安装依赖的 DSH Live Compact v1.3.1 源码目录，可一并运行上游摘要与压力测试。执行 `node scripts/verify-meter.mjs` 可对照词元计量和小切决策。参考版本与实测范围见[验收记录](docs/BEHAVIOR-ACCEPTANCE.zh-CN.md)。
 
 ## 许可
 

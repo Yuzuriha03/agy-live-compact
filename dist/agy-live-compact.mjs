@@ -85,6 +85,23 @@ function archiveTarget(target) {
   if (key) return { key, resultSeq, first, last };
 }
 
+// src/upstream/prune-marker.js
+var PRUNE_MARKER = "[... tool result middle pruned ...]";
+function pruneMarkerPositions(text) {
+  const positions = [];
+  if (typeof text !== "string" || !text.includes(PRUNE_MARKER)) return positions;
+  let offset = 0;
+  for (const line of text.split("\n")) {
+    const content2 = line.endsWith("\r") ? line.slice(0, -1) : line;
+    if (content2 === PRUNE_MARKER) positions.push(offset);
+    offset += line.length + 1;
+  }
+  return positions;
+}
+function hasPruneMarker(text) {
+  return pruneMarkerPositions(text).length > 0;
+}
+
 // src/upstream/plan.js
 var MARK = "Spine extract.";
 var KEEP_BUDGET = 8e3;
@@ -565,7 +582,7 @@ function isLocalHost(host) {
   if (a === 100 && b >= 64 && b <= 127) return true;
   return false;
 }
-function resolveEngine({ provider = "", baseURL = "", engineMode, env = process.env } = {}) {
+function resolveEngine({ provider = "", baseURL = "", engineMode, cacheObserved = false, env = process.env } = {}) {
   if (engineMode === "cloud" || engineMode === "local") return { engine: engineMode, source: "config" };
   const override = engineMode === "auto" ? "" : String(env.SPINE_ENGINE || env.SPINE_ENGINE_MODE || "").trim().toLowerCase();
   if (override === "local" || override === "cloud") return { engine: override, source: "env" };
@@ -578,9 +595,12 @@ function resolveEngine({ provider = "", baseURL = "", engineMode, env = process.
       return { engine: "local", source: "invalid-address" };
     }
   }
-  const host = hostOf(baseURL);
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(baseURL).trim())?.[1];
+  const host = scheme && !/^https?$/i.test(scheme) ? "" : hostOf(baseURL);
   if (!host) {
     if (provider === "deepseek-account") return baseURL ? { engine: "local", source: "invalid-address" } : { engine: "cloud", source: "provider" };
+    if (/^(?:antigravity|workbuddy)/i.test(provider)) return { engine: "cloud", source: "provider" };
+    if (cacheObserved) return { engine: "cloud", source: "observed-cache" };
     return { engine: "local", source: "unknown" };
   }
   if (isLocalHost(host)) return { engine: "local", source: "address" };
@@ -1338,7 +1358,7 @@ var DEFAULTS = Object.freeze({
   chunkMin: 1e3,
   // 不够这一刀就不切
   turnEndMinGain: 0,
-  // 轮末批次的最低预计净减量；0 沿用原策略
+  // 轮末净减下限，未显式设置时另用缓存倍率保护
   chunkMax: 32e3,
   // 一刀上限，等于卡片轨道
   bigGate: 65e4,
@@ -1374,6 +1394,7 @@ var HYBRID_DEFAULTS = Object.freeze({
   penroPreset: "latest",
   activeWorkHysteresis: 2,
   firstStepPrefix: false,
+  showStatusPill: true,
   localCut: true,
   ingressOffload: true,
   ingressMinTokens: 0,
@@ -1392,10 +1413,12 @@ function bool(cfgVal, envVal, fallback) {
 function routeSettings(config = {}, env = process.env) {
   const mode = plain(config?.engineMode);
   const guard = plain(config?.appendOnlyReasoningGuard) ?? env.SPINE_APPEND_ONLY_GUARD?.trim().toLowerCase();
+  const routes = plain(config?.statelessResponsesRoutes);
   return {
     // Preserve absence so resolveEngine can still identify environment overrides.
     engineMode: ["auto", "local", "cloud"].includes(mode) ? mode : void 0,
-    appendOnlyReasoningGuard: ["on", "off"].includes(guard) ? guard : "auto"
+    appendOnlyReasoningGuard: ["on", "off"].includes(guard) ? guard : "auto",
+    statelessResponsesRoutes: Array.isArray(routes) ? routes : []
   };
 }
 function hybridSettings(config = {}, env = process.env) {
@@ -1406,6 +1429,7 @@ function hybridSettings(config = {}, env = process.env) {
   return {
     penroPreset: ["paper-v1", "experimental"].includes(preset) ? preset : HYBRID_DEFAULTS.penroPreset,
     activeWorkHysteresis: hysteresis > 0 ? hysteresis : HYBRID_DEFAULTS.activeWorkHysteresis,
+    showStatusPill: bool(config.showStatusPill, void 0, HYBRID_DEFAULTS.showStatusPill),
     firstStepPrefix: bool(config.firstStepPrefix, env?.SPINE_FIRST_STEP_PREFIX, HYBRID_DEFAULTS.firstStepPrefix),
     localCut: bool(config.localCut, env?.SPINE_LOCAL_CUT, true),
     ingressOffload: bool(config.ingressOffload, env?.SPINE_INGRESS_OFFLOAD, true),
@@ -1414,7 +1438,15 @@ function hybridSettings(config = {}, env = process.env) {
     foldConservatism: ["light", "standard"].includes(mode) || Number.isFinite(mode) && mode > 0 ? mode : "auto"
   };
 }
-var PLUGIN_KEYS = /* @__PURE__ */ new Set([...Object.keys(HYBRID_DEFAULTS), "takeoverPresets", "forceCurrentModel", "engineMode", "appendOnlyReasoningGuard", ...Object.keys(DEFAULTS)]);
+var PLUGIN_KEYS = /* @__PURE__ */ new Set([
+  ...Object.keys(HYBRID_DEFAULTS),
+  "takeoverPresets",
+  "forceCurrentModel",
+  "engineMode",
+  "appendOnlyReasoningGuard",
+  "statelessResponsesRoutes",
+  ...Object.keys(DEFAULTS)
+]);
 var finite = (value) => {
   const source = plain(value);
   if (typeof source !== "number" && typeof source !== "string") return void 0;
@@ -1422,13 +1454,22 @@ var finite = (value) => {
   const number = Number(source);
   return Number.isFinite(number) ? number : void 0;
 };
+function turnEndGainSetting(config = {}, env = process.env) {
+  for (const raw of [config?.turnEndMinGain, env?.[ENV.turnEndMinGain]]) {
+    const value = finite(raw);
+    if (Number.isSafeInteger(value) && value >= 0) return value;
+  }
+}
 function readSettings(config = {}, env = process.env) {
   const next = {};
   for (const [key, fallback] of Object.entries(DEFAULTS)) {
     const envName = ENV[key];
+    if (key === "turnEndMinGain") {
+      next[key] = turnEndGainSetting(config, env) ?? fallback;
+      continue;
+    }
     const numeric = (value) => {
       const number = finite(value);
-      if (key === "turnEndMinGain" && (!Number.isSafeInteger(number) || number < 0)) return void 0;
       return key === "keepRounds" && (!Number.isInteger(number) || number < 1) ? void 0 : number;
     };
     next[key] = numeric(config?.[key]) ?? numeric(envName ? env?.[envName] : void 0) ?? fallback;
@@ -4934,6 +4975,7 @@ function layerDefaults(configMode, env = process.env) {
   const mode = name === "penro" || name === "classic" ? name : "fusion";
   return {
     mode,
+    showStatusPill: HYBRID_DEFAULTS.showStatusPill,
     localCut: parseBoolEnv(env.SPINE_LOCAL_CUT) ?? mode !== "penro",
     ingressOffload: parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) ?? mode !== "classic",
     stageFold: parseBoolEnv(env.SPINE_STAGE_FOLD) ?? mode !== "classic"
@@ -4994,7 +5036,6 @@ function loadSettings(env = process.env, strict = false) {
       keepRoundTokens: cfg.keepRoundTokens,
       pointerTokens: cfg.pointerTokens,
       chunkMin: cfg.chunkMin ?? cfg.chunkMinTokens,
-      turnEndMinGain: cfg.turnEndMinGain,
       chunkMax: cfg.chunkMax ?? cfg.chunkMaxTokens,
       bigGate: explicitFileBigGate,
       cooldownMs: cfg.cooldownMs
@@ -5055,10 +5096,12 @@ function loadSettings(env = process.env, strict = false) {
   const stopCutCeiling = explicitFileBigGate !== void 0 ? Math.max(1, Math.floor(upstreamSpine.bigGate)) : parseIntEnv(env.SPINE_BIG_GATE, 1) ?? parseIntEnv(env.SPINE_STOP_CEILING, 1) ?? upstreamSpine.bigGate ?? DEFAULTS.bigGate;
   return {
     mode: defaults.mode,
+    enabled: true,
     standDown,
     preset,
     activeWorkHysteresis,
     frozen,
+    showStatusPill: upstreamHybrid.showStatusPill,
     firstStepPrefix: upstreamHybrid.firstStepPrefix,
     localCut: typeof cfg.localCut === "boolean" ? upstreamHybrid.localCut : defaults.localCut,
     ingressOffload: typeof cfg.ingressOffload === "boolean" ? upstreamHybrid.ingressOffload : defaults.ingressOffload,
@@ -5078,7 +5121,9 @@ function loadSettings(env = process.env, strict = false) {
     engine,
     engineMode: resolvedEngineMode,
     appendOnlyReasoningGuard: route.appendOnlyReasoningGuard,
-    turnEndMinGain: upstreamSpine.turnEndMinGain,
+    statelessResponsesRoutes: route.statelessResponsesRoutes.filter((entry) => isRecord(entry) && nonEmptyString(entry.provider) && nonEmptyString(entry.model)).map(({ provider, model }) => ({ provider, model })),
+    // readSettings fills in zero, which would opt out of the automatic cache guard.
+    turnEndMinGain: turnEndGainSetting(cfg, env),
     cardUsage,
     thresholdRatio,
     summaryTriggerRatio: resolveThresholdRatio(cfg.thresholdRatio, env.SPINE_THRESHOLD_RATIO, 0.82),
@@ -5587,12 +5632,13 @@ var SessionEstimators = class {
     return clamp(Math.max(raw, uncertaintyFloor), uncertaintyFloor, POLICY_PRIORS.OFFLOAD_Q_MAX);
   }
   onUserTurn() {
-    this.stageCalls = 0;
-    if (this.experimental) {
-      if (!this.missedThisTurn)
-        this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
-      this.decayFeedback();
+    const quietWork = !this.paper && !this.experimental && this.stageCalls > 0 && !this.missedThisTurn && this.archiveMisses > 0;
+    if (quietWork || this.experimental && !this.missedThisTurn) {
+      this.tau = this.baseTau + (this.tau - this.baseTau) * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
     }
+    if (quietWork) this.archiveMisses *= POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY;
+    if (this.experimental) this.decayFeedback();
+    this.stageCalls = 0;
     this.missedThisTurn = false;
   }
   decayFeedback() {
@@ -5749,6 +5795,11 @@ var MODEL_CATALOG = {
   "gpt-4o": { rates: [2.5, 1.25, 10] },
   "claude-sonnet-4-5": { rates: [3, 0.3, 15] },
   "claude-sonnet-4-6": { rates: [3, 0.3, 15] },
+  // Subscription aliases use Gemini family ratios for policy decisions only.
+  "gemini-helium": { rates: [1.25, 0.125, 10] },
+  "gemini-pro-orchestrator-neon": { rates: [1.25, 0.125, 10] },
+  "gemini-4-pro": { rates: [1.25, 0.125, 10] },
+  "gemini-4-flash": { rates: [0.3, 0.03, 2.5] },
   "gemini-2.5-flash-lite": { rates: [0.1, 0.01, 0.4] },
   "gemini-2.5-flash": { rates: [0.3, 0.03, 2.5] },
   "gemini-2.5-pro": { rates: [1.25, 0.125, 10], pricingCliffTokens: 2e5 },
@@ -5778,7 +5829,7 @@ function resolvePriceRates(model, explicit, cost) {
     if (valid3(host)) return host;
   }
   const key = normalizeModelId(model);
-  const proxy = /^step-5\b/.test(key) ? "step-3.7-flash" : /^(?:tencent-)?hy4\b/.test(key) ? "hy4-preview" : void 0;
+  const proxy = /^gemini-4-./.test(key) ? key.includes("flash") ? "gemini-4-flash" : "gemini-4-pro" : /^step-5\b/.test(key) ? "step-3.7-flash" : /^(?:tencent-)?hy4\b/.test(key) ? "hy4-preview" : void 0;
   const card = Object.hasOwn(MODEL_CATALOG, key) ? MODEL_CATALOG[key] : MODEL_CATALOG[proxy];
   return card ? [...card.rates] : [10, 1, 50];
 }
@@ -6449,12 +6500,12 @@ function readTranscriptDelta(transcriptPath, fromByteOffset) {
 // src/upstream/raw.js
 import { createHash as createHash3 } from "node:crypto";
 import { closeSync as closeSync2, constants as fsConstants2, existsSync as existsSync2, fstatSync as fstatSync2, lstatSync as lstatSync2, openSync as openSync2, readFileSync as readFileSync2, readlinkSync, realpathSync as realpathSync2, statSync as statSync2 } from "node:fs";
-var PRUNE_MARKER = "[... tool result middle pruned ...]";
 function prunedTextContradictsOriginal(prunedText, originalText) {
   if (typeof prunedText !== "string" || typeof originalText !== "string") return false;
-  const firstIdx = prunedText.indexOf(PRUNE_MARKER);
-  if (firstIdx < 0) return false;
-  const lastIdx = prunedText.lastIndexOf(PRUNE_MARKER);
+  const positions = pruneMarkerPositions(prunedText);
+  if (positions.length === 0) return false;
+  const firstIdx = positions[0];
+  const lastIdx = positions[positions.length - 1];
   const head = prunedText.slice(0, firstIdx).replace(/\r?\n+$/, "");
   const tail = prunedText.slice(lastIdx + PRUNE_MARKER.length).replace(/^\r?\n+/, "");
   if (originalText.length === 0) return true;
@@ -6477,7 +6528,7 @@ function verifyRawText(record2, text) {
     return { ok: false, toolCallId: id };
   }
   const preBytes = Buffer.from(text, "utf8");
-  if (contentHash(preBytes) === record2.sha256 && preBytes.length === record2.bytes && !text.includes(PRUNE_MARKER)) {
+  if (contentHash(preBytes) === record2.sha256 && preBytes.length === record2.bytes && !hasPruneMarker(text)) {
     return {
       ok: true,
       text,
@@ -6530,7 +6581,7 @@ function verifiedRaw(record2, readFile = readFileSync2) {
   }
   const bytes = typeof stored === "string" ? Buffer.from(stored, "utf8") : stored;
   const text = typeof stored === "string" ? stored : stored.toString("utf8");
-  if (contentHash(bytes) !== record2.sha256 || bytes.length !== record2.bytes || text.includes(PRUNE_MARKER)) {
+  if (contentHash(bytes) !== record2.sha256 || bytes.length !== record2.bytes || hasPruneMarker(text)) {
     return { ok: false, toolCallId: id };
   }
   return {
@@ -6548,7 +6599,7 @@ function rawExcerptText(surface, record2) {
   if (checked?.ok) return { text: checked.text, raw: checked };
   const surfaceText = String(surface ?? "");
   const id = record2?.toolCallId || "";
-  if (record2 && surfaceText.includes(PRUNE_MARKER)) return { text: "", raw: id ? { ok: false, toolCallId: id } : void 0 };
+  if (record2 && hasPruneMarker(surfaceText)) return { text: "", raw: id ? { ok: false, toolCallId: id } : void 0 };
   if (record2) return { text: surfaceText, raw: { ok: false, toolCallId: id } };
   return { text: surfaceText, raw: void 0 };
 }
@@ -6558,7 +6609,7 @@ var denied = () => {
   throw Error("Unknown or unavailable session archive");
 };
 var inheritedEvent = Symbol("inherited event");
-function readArchive(session, args, estimate, origin) {
+function readArchive(session, args, estimate, origin, onContent) {
   if (origin) {
     if (origin.target !== args.target) denied();
     const { id, event } = origin;
@@ -6571,7 +6622,8 @@ function readArchive(session, args, estimate, origin) {
   const offset = args.offset ?? Number(first ?? 1);
   if (!key || ![offset, limit, column].every(Number.isSafeInteger) || offset < 1 || limit < 1 || column < 0)
     denied();
-  const lines = session.text.split("\n");
+  const { text, source } = session;
+  const lines = text.split("\n");
   const end = Math.min(lines.length, Number(last ?? first ?? lines.length));
   if (offset > end || first && offset < Number(first)) denied();
   const result = { target, totalLines: lines.length, offset, nextOffset: null, lines: [] };
@@ -6598,6 +6650,7 @@ function readArchive(session, args, estimate, origin) {
       break;
     }
   }
+  if (source && result.lines.some((row) => row.text.length)) onContent?.(source);
   return result;
 }
 
@@ -6616,9 +6669,9 @@ function parseArchiveTargetSpec(target) {
   if (!validArchiveId(kind ?? "ingress", id) || catalog && kind !== "fold") denied2();
   return { key: kind ? `${kind}:${id}` : id, catalog: Boolean(catalog), normalized, resultSeq: parsed.resultSeq };
 }
-function readUpstreamArchivePage(text, args) {
+function readUpstreamArchivePage(text, args, source, onContent) {
   const { normalized } = parseArchiveTargetSpec(args.target);
-  return readArchive({ text }, { ...args, target: normalized }, estimateTokens);
+  return readArchive({ text, source }, { ...args, target: normalized }, estimateTokens, void 0, onContent);
 }
 
 // src/host/ingress-vault.ts
@@ -6727,9 +6780,10 @@ function archiveSource(refId, catalog, record2, text, fallbackSid) {
   }
   return source;
 }
-function readLocalArchive(session, key, catalog, args) {
+function readLocalArchive(session, key, catalog, args, onContent) {
   const data = loadArchive(session, key);
-  return readUpstreamArchivePage(archiveSource(key, catalog, data.record, data.text, session.id), args);
+  const text = archiveSource(key, catalog, data.record, data.text, session.id);
+  return readUpstreamArchivePage(text, args, catalog ? void 0 : data.source, onContent);
 }
 function checkpointTarget(message) {
   if (!message?.hasBackup || message.isCheckpoint === false) return void 0;
@@ -6776,7 +6830,7 @@ function readFoldIndex(scope) {
   }
   return rows.join("\n") || "No visible Live Compact checkpoints.";
 }
-function readBareTool(scope, session, spec, args) {
+function readBareTool(scope, session, spec, args, onContent) {
   const results = (readGroups(scope) ?? []).flatMap((group) => group.messages ?? []).map((message, i) => ({ message, seq: i + 1 })).filter((entry) => entry.message.role === "tool" && entry.message.toolCallId === spec.key);
   if (spec.resultSeq === void 0 && results.length > 1) {
     const targets = results.slice(-8).map((r) => spec.key + "#S" + r.seq);
@@ -6798,18 +6852,18 @@ function readBareTool(scope, session, spec, args) {
       throw Error("Ambiguous tool result; select a distinct archived target");
     }
     if (inheritedMatch && inherited) {
-      return readUpstreamArchivePage(inherited.blob.rawText, args);
+      return readUpstreamArchivePage(inherited.blob.rawText, args, refId, onContent);
     }
     if (localMatch) {
-      return readUpstreamArchivePage(localBlob.rawText, args);
+      return readUpstreamArchivePage(localBlob.rawText, args, refId, onContent);
     }
     if (looksLikeIngressPreview(spec.key, selected.message.text)) denied3();
     if (spec.resultSeq !== void 0) return readUpstreamArchivePage(selected.message.text, args);
   } else if (inherited) {
     if (scope.store.getScopedBlob(refId, scope.conversationId, false)) denied3();
-    return readUpstreamArchivePage(inherited.blob.rawText, args);
+    return readUpstreamArchivePage(inherited.blob.rawText, args, refId, onContent);
   }
-  return readLocalArchive(session, spec.key, false, args);
+  return readLocalArchive(session, spec.key, false, args, onContent);
 }
 function archiveBatch(_engine, agent, items, verify) {
   const scope = vaultScope.getStore();
@@ -6837,23 +6891,23 @@ function loadArchive(session, target) {
   const scope = vaultScope.getStore();
   if (!scope || scope.conversationId !== id) denied3();
   const pending = scope.staged.find((write) => write.refId === target);
-  if (pending) return verifyLoaded(pending.meta, pending.rawText);
+  if (pending) return verifyLoaded(pending.meta, pending.rawText, pending.refId);
   const blob = scope.store.getScopedBlob(target, id, false);
   if (!blob) denied3();
-  return verifyLoaded(JSON.parse(blob.metaJson), blob.rawText);
+  return verifyLoaded(JSON.parse(blob.metaJson), blob.rawText, blob.refId);
 }
-function verifyLoaded(record2, text) {
+function verifyLoaded(record2, text, source) {
   if (typeof record2.sha256 === "string" && record2.sha256 !== sha256Hex2(text)) denied3();
   if (typeof record2.bytes === "number" && record2.bytes !== Buffer.byteLength(text)) denied3();
-  return { record: record2, text };
+  return { record: record2, text, source };
 }
-function readArchive2(session, args) {
+function readArchive2(session, args, _estimate, _origin, onContent) {
   const spec = parseArchiveTargetSpec(args.target);
   if (spec.key === "fold:index" || !spec.key.includes(":")) {
     const scope2 = vaultScope.getStore();
     if (!scope2 || scope2.conversationId !== session.id || spec.catalog) denied3();
     if (spec.key === "fold:index") return readUpstreamArchivePage(readFoldIndex(scope2), args);
-    return readBareTool(scope2, session, spec, args);
+    return readBareTool(scope2, session, spec, args, onContent);
   }
   const scope = vaultScope.getStore();
   if (scope && scope.conversationId === session.id) {
@@ -6872,16 +6926,16 @@ function readArchive2(session, args) {
         inherited.blob.rawText,
         inherited.blob.conversationId
       );
-      return readUpstreamArchivePage(source, args);
+      return readUpstreamArchivePage(source, args, spec.catalog ? void 0 : spec.key, onContent);
     }
   }
-  return readLocalArchive(session, spec.key, spec.catalog, args);
+  return readLocalArchive(session, spec.key, spec.catalog, args, onContent);
 }
 function recordHybridStats() {
 }
 
 // src/upstream/penro-fold.js
-import { randomUUID as randomUUID2 } from "node:crypto";
+import { randomUUID as randomUUID3 } from "node:crypto";
 
 // src/upstream/penro-inheritance.js
 import { isDeepStrictEqual } from "node:util";
@@ -7420,6 +7474,111 @@ function readable(content2, tokens = (text) => Math.ceil(Buffer.byteLength(text)
   }).join("\n");
 }
 
+// src/upstream/penro-controls.js
+import fs6 from "node:fs";
+import { createHash as createHash5, randomUUID as randomUUID2 } from "node:crypto";
+import { join as join2 } from "node:path";
+
+// src/upstream/penro-history.js
+function observePrompt(state, event) {
+  if (!state || event.type !== "assistant/message" || event.data?.interrupted) return;
+  if (event.seq < state.statsPrefix?.end) return;
+  const u = event.data?.usage;
+  if (!u) return;
+  const prompt = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
+  if (!Number.isSafeInteger(prompt) || prompt <= 0) return;
+  state.peakTokens = Math.max(state.peakTokens ?? 0, prompt);
+  if (Number.isSafeInteger(u.cacheReadTokens) && u.cacheReadTokens >= 0 && u.cacheReadTokens <= prompt) {
+    state.cacheReads = (state.cacheReads ?? 0) + u.cacheReadTokens;
+    state.promptTokens = (state.promptTokens ?? 0) + prompt;
+  }
+}
+
+// src/upstream/penro-controls.js
+function location(key, root) {
+  const dir = sessionDir(root, key);
+  const id = createHash5("sha256").update(key).digest("hex");
+  return { root, dir, file: join2(dir, "controls-" + id + ".json") };
+}
+function readControls(key, logger, shadowDir) {
+  const { root, dir, file } = location(key, shadowDir);
+  try {
+    if (!fs6.lstatSync(root).isDirectory() || !fs6.lstatSync(dir).isDirectory())
+      throw Error("Unsafe control directory");
+    const info = fs6.lstatSync(file);
+    if (!info.isFile() || info.nlink !== 1 || info.size > 512) throw Error("Unsafe control file");
+    const fd = fs6.openSync(file, fs6.constants.O_RDONLY | (fs6.constants.O_NOFOLLOW || 0) | (fs6.constants.O_NONBLOCK || 0));
+    try {
+      if (!shadowFileIdentity(file, fd)) throw Error("Invalid control file");
+      const { frozen, preset, enabled = true } = JSON.parse(fs6.readFileSync(fd, "utf8"));
+      if (typeof frozen !== "boolean" || typeof enabled !== "boolean") throw Error("Invalid control data");
+      return { frozen, enabled, preset: preset === void 0 ? void 0 : resolvePreset(preset) };
+    } finally {
+      fs6.closeSync(fd);
+    }
+  } catch (error) {
+    if (error.code === "ENOENT") return {};
+    logger?.warn?.("Live Compact session controls unreadable. Frozen until explicitly resumed.");
+    return { frozen: true, enabled: true };
+  }
+}
+function saveControls(key, value, shadowDir) {
+  const { root, dir, file } = location(key, shadowDir);
+  ensureShadowDirIdentity(root);
+  const parent = ensureShadowDirIdentity(dir);
+  const temp = file + "." + randomUUID2();
+  const fd = fs6.openSync(temp, "wx", 384);
+  try {
+    try {
+      tightenCreatedShadow(temp, fd);
+      fs6.writeFileSync(fd, JSON.stringify(value) + "\n");
+      fs6.fsyncSync(fd);
+      if (!parent || directoryIdentity(dir) !== parent || !shadowFileIdentity(temp, fd))
+        throw Error("Control file changed");
+    } finally {
+      fs6.closeSync(fd);
+    }
+    fs6.renameSync(temp, file);
+  } catch (error) {
+    try {
+      fs6.unlinkSync(temp);
+    } catch {
+    }
+    throw error;
+  }
+}
+var paused = (state) => state?.enabled === false || !!state?.frozen;
+var bindings = /* @__PURE__ */ new WeakMap();
+function changeControls(state, agent, action, value) {
+  const next = { frozen: !!state.frozen, enabled: state.enabled !== false, preset: state.preset };
+  if (action === "preset" && value) {
+    next.preset = value === "inherit" ? void 0 : resolvePreset(value);
+    if (next.preset === state.preset) return;
+  } else if (action === "freeze" || action === "unfreeze") next.frozen = action === "freeze";
+  else if (action === "enable" || action === "disable") next.enabled = action === "enable";
+  else throw Error("Unsupported Live Compact action");
+  saveControls(state.key, next, state.shadowDir);
+  const targets = /* @__PURE__ */ new Set([state]);
+  for (const ref of bindings.get(agent?.session) ?? []) {
+    const peer = ref.deref();
+    if (peer?.statsPrefix?.session.deref() === agent.session) targets.add(peer);
+  }
+  for (const target of targets) applyControls(target, agent, next, action);
+}
+function applyControls(state, agent, next, action) {
+  Object.assign(state, next);
+  state.penro?.invalidateGrant();
+  state.penro?.cancelCorrection();
+  if (paused(next)) {
+    state.turnEndPending = false;
+    state.penro?.readSteps.clear();
+    state.penro?.lastRead.clear();
+    state.penro?.onSurfaceChanged();
+    state.maintenanceAbort?.abort();
+  }
+  if (action === "preset") state.penro?.refreshPreset(agent);
+}
+
 // src/upstream/penro-fold.js
 var MAX_FOLD_CHANGES = 8;
 var minimumSaving = (tokens) => Math.max(256, Math.ceil(tokens * 0.01));
@@ -7552,13 +7711,29 @@ function ptcOnly(engine, agent, schemas) {
     return false;
   }
 }
+var bridgeRoutes = /* @__PURE__ */ new WeakMap();
+var bridgeError = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
+function markBridge(controller, session) {
+  let routes = bridgeRoutes.get(session);
+  if (!routes) bridgeRoutes.set(session, routes = /* @__PURE__ */ new Set());
+  routes.add(controller.routeKey);
+  controller.invalidateGrant();
+}
+function trailingCall(session, group, id) {
+  return id && group && session.surface.nodes.at(-1) === group.end && session.eventAt(group.start)?.type === "assistant/message" && calls(group.messages[0]).some((call) => call.id === id);
+}
 function soloCall(controller, groups, exec) {
   const session = exec.agent.session;
   const outerId = exec.rootCallId || exec.callId;
   const nested = !!exec.parent || outerId !== exec.callId;
   const active = groups.at(-1);
   const outerCalls = calls(active?.messages[0]);
-  if (!outerId || !active || session.eventAt(active.start).type !== "assistant/message" || outerCalls.length !== 1 || outerCalls[0].id !== outerId || active.messages.length !== 1 || session.surface.nodes.at(-1) !== active.start || groups.some((g) => !g.complete && g.tool && calls(g.messages[0]).length > 1 && g.messages.length <= calls(g.messages[0]).length)) throw Error("Fold must be called alone");
+  const matched = trailingCall(session, active, outerId);
+  if (!matched && (!nested || /^agy-mcp-/.test(exec.callId))) {
+    markBridge(controller, session);
+    throw Error(bridgeError);
+  }
+  if (!matched || outerCalls.length !== 1 || active.messages.length !== 1 || groups.some((g) => !g.complete && g.tool && calls(g.messages[0]).length > 1 && g.messages.length <= calls(g.messages[0]).length)) throw Error("Fold must be called alone");
   if (nested) {
     if (outerCalls[0].name !== "run_code" || outerId === exec.callId) throw Error("Fold must be called alone");
     for (const event of ptcDispatches(session, outerId)) {
@@ -7582,6 +7757,7 @@ function inheritedCopy(session, target) {
 }
 var PenroSessionController = class {
   pending = /* @__PURE__ */ new Map();
+  recalledThisTurn = /* @__PURE__ */ new Set();
   sealedOuterIds = /* @__PURE__ */ new Set();
   steps = 0;
   lastRead = /* @__PURE__ */ new Map();
@@ -7613,7 +7789,9 @@ var PenroSessionController = class {
     this.rates = resolvePriceRates(model, options.priceRates, options.cost);
     const cw = options.cacheWriteMultiplier ?? (options.cost?.cacheWrite && options.cost.input > 0 ? options.cost.cacheWrite / options.cost.input : 1);
     this.cacheWriteMultiplier = Number.isFinite(cw) && cw > 0 ? cw : 1;
-    if (this.model !== model) this.invalidateGrant();
+    const routeKey = JSON.stringify([options.provider ?? route.provider, model]);
+    if (this.routeKey !== routeKey) this.invalidateGrant();
+    this.routeKey = routeKey;
     this.model = model;
     this.tier = { ...tier, fidelityContract: preset !== "paper-v1" && tier.fidelityContract };
     const config = {
@@ -7629,6 +7807,7 @@ var PenroSessionController = class {
       this.cancelCorrection();
       this.invalidateGrant();
       this.pending.clear();
+      this.recalledThisTurn.clear();
       this.lastRead.clear();
       this.readSteps.clear();
       this.lastOutputTokens = void 0;
@@ -7647,7 +7826,7 @@ var PenroSessionController = class {
   flushCorrection(session, event) {
     const pending = this.pendingCorrection;
     if (!pending) return;
-    const inactive = this.state.frozen || this.engine.disposed || this.engine.standDown() || this.state.opPin || this.state.maintenanceJob || this.engine.appendOnlyGuard(pending.agent) || resolvePreset(this.state.preset ?? hybridSettings(this.engine.liveConfig).penroPreset ?? "latest") !== "experimental";
+    const inactive = paused(this.state) || this.engine.disposed || this.engine.standDown() || this.state.opPin || this.state.maintenanceJob || this.engine.appendOnlyGuard(pending.agent) || resolvePreset(this.state.preset ?? hybridSettings(this.engine.liveConfig).penroPreset ?? "latest") !== "experimental";
     if (inactive || pending.signal?.aborted || session !== pending.session || event.type === "assistant/message" && event.seq !== pending.outerSeq || event.type === "turn/start") {
       this.cancelCorrection();
       return;
@@ -7695,7 +7874,11 @@ var PenroSessionController = class {
     if (this.policy.settings.preset === "experimental") this.policy.registerReread(registeredAt);
     else this.policy.onOffloadOutcome(true);
   }
-  recordArchiveMiss() {
+  recordArchiveMiss(source) {
+    if (source && this.policy.settings.preset === "latest") {
+      if (this.recalledThisTurn.has(source) || this.recalledThisTurn.size >= 256) return;
+      this.recalledThisTurn.add(source);
+    }
     if (this.policy.onReuseObserved(this.policy.getReuseTau(), true) !== false)
       this.state.archiveMissCount = (this.state.archiveMissCount ?? 0) + 1;
   }
@@ -7786,7 +7969,8 @@ var PenroSessionController = class {
     }
   }
   observe(event, session) {
-    if (this.state.frozen) {
+    if (event.type === "turn/start") this.recalledThisTurn.clear();
+    if (paused(this.state)) {
       this.cancelCorrection();
       this.invalidateGrant();
       return;
@@ -7885,7 +8069,7 @@ var PenroSessionController = class {
   notice(agent, options) {
     const session = agent.session;
     this.configure(agent, options);
-    if (this.state.frozen) {
+    if (paused(this.state) || bridgeRoutes.get(session)?.has(this.routeKey)) {
       this.invalidateGrant();
       return;
     }
@@ -7951,7 +8135,7 @@ var PenroSessionController = class {
         "Protected tail: " + (decision.protectedTailStartId ?? "latest request and recent tools") + ".",
         `Submit 1\u2013${MAX_FOLD_CHANGES} changes in one call.`,
         ptcOnly(this.engine, agent, options?.tools) ? "Call run_code alone with only await tools.live_compact_context({action:'fold',changes:[{start_id,end_id,text}]}). Use tools.live_compact_context({action:'find',queries:[...]}) to inspect groups." : "Call live_compact_context alone with action='fold', changes=[{start_id,end_id?,text}]. Use find to inspect groups.",
-        "r=work; x=summary. Each listed entry (id or a..b) is a separate surface block. Never span start_id..end_id across entries or user/protected turns. Select multiple entries in listed order without skipping an intervening listed entry of the same kind. Use text:null to delete an obsolete entry. To reconcile non-adjacent summaries, delete the earlier entry and put the reconciled text in the later entry in the same call.",
+        'r=work; x=summary. Each listed entry is a separate surface block. For A..B pass {"start_id":"A","end_id":"B"}. For a single ID omit end_id. Never span across entries or user/protected turns. Select multiple entries in listed order without skipping an intervening listed entry of the same kind. Use text:null to delete an obsolete entry. To reconcile non-adjacent summaries, delete the earlier entry and put the reconciled text in the later entry in the same call.',
         this.policy.settings.preset === "experimental" && "For one summary only: correction:true appends a factual correction at the tail and preserves the original; override:true explicitly permits a non-shrinking in-place rewrite. Use only one mode per change.",
         this.tier.fidelityContract ? fidelityContract : "Preserve constraints, decisions, evidence, failures and next actions."
       ].filter(Boolean).join("\n");
@@ -7994,14 +8178,17 @@ var PenroSessionController = class {
     const session = exec.agent.session;
     exec.signal?.throwIfAborted();
     if (this.sealed(exec)) throw Error("Fold must be called alone");
+    if (/^agy-mcp-/.test(exec.callId) && ["read", "find"].includes(args.action)) markBridge(this, session);
     if (args.action === "read") {
       const base = archiveTarget(args.target)?.key ?? "";
       if (base === "fold:index") return readArchive2(session, args, this.estimate);
-      let origin, page;
+      let origin, page, source;
       try {
         if (session.inheritedEventCount > 0)
           origin = await inheritedSource(this.engine, session, args.target, exec.signal);
-        page = readArchive2(session, args, this.estimate, origin);
+        page = readArchive2(session, args, this.estimate, origin, (key) => {
+          source = key;
+        });
       } catch (error) {
         exec.signal?.throwIfAborted();
         if (error.code === "ENOENT") {
@@ -8011,9 +8198,14 @@ var PenroSessionController = class {
         if (!origin) throw error;
         throw Error("Inherited archive unavailable: missing or unverifiable original, or invalid read range");
       }
-      const ingressKey = base.startsWith("ingress:") ? base : "ingress:" + base;
-      if (base.startsWith("ingress:") || this.pending.has(ingressKey)) this.recordReread(ingressKey);
-      else this.recordArchiveMiss();
+      if (this.policy.settings.preset === "latest") {
+        if (source?.startsWith("ingress:")) this.recordReread(source);
+        else if (source) this.recordArchiveMiss(source);
+      } else {
+        const ingressKey = base.startsWith("ingress:") ? base : "ingress:" + base;
+        if (base.startsWith("ingress:") || this.pending.has(ingressKey)) this.recordReread(ingressKey);
+        else this.recordArchiveMiss();
+      }
       this.log("recall", { target: args.target });
       return page;
     }
@@ -8048,6 +8240,7 @@ var PenroSessionController = class {
     }
     if (!["fold", "replace"].includes(args.action) || !hybridSettings(this.engine.liveConfig).stageFold)
       throw Error("Unsupported action");
+    if (this.state.enabled === false) throw Error("Live Compact is disabled for this session");
     if (this.state.frozen) throw Error("Live Compact is frozen for this session");
     if (this.engine.appendOnlyGuard(exec.agent)) throw Error("Append-only reasoning guard");
     if (this.foldPaused()) {
@@ -8076,8 +8269,15 @@ var PenroSessionController = class {
       }
     } catch (error) {
       if (!exec.signal?.aborted) {
+        if (error?.message === bridgeError) {
+          try {
+            this.engine.recordDecision(this.state, { phase: "stage-fold", result: "rejected", reason: bridgeError });
+          } catch {
+          }
+          throw error;
+        }
         const active = groups.at(-1);
-        if (error?.message === "Fold must be called alone" && active && this.grant?.session.deref() === session && this.grant.user === activeUserSeq(groups) && active.start === session.surface.nodes.at(-1) && session.eventAt(active.start).type === "assistant/message" && calls(active.messages[0]).some((call) => call.id === (exec.rootCallId || exec.callId)))
+        if (error?.message === "Fold must be called alone" && active && this.grant?.session.deref() === session && this.grant.user === activeUserSeq(groups) && trailingCall(session, active, exec.rootCallId || exec.callId))
           this.invalidateGrant();
         this.recordFoldRejection(error?.message);
       }
@@ -8174,13 +8374,13 @@ function stageCorrection(controller, groups, changes, exec, outer) {
   if (!source?.complete || source.kind !== "summary" || source.end >= outer.seq)
     throw Error("Choose one correction mode for a single summary");
   const { engine, pairing, estimate } = controller, { agent } = exec, { session } = agent;
-  const compactionId = randomUUID2(), target = "fold:" + compactionId;
+  const compactionId = randomUUID3(), target = "fold:" + compactionId;
   const dir = directory(session, [source], target, estimate);
   const message = foldCheckpoint(pairing, compactionId, `Correction to ${source.id}: ${change.text.trim()}`, dir.text);
   const generation = session.surface.contentGeneration;
   archiveBatch(engine, agent, [{ target, text: dir.transcript, extra: dir.metadata }], () => {
     exec.signal?.throwIfAborted();
-    if (controller.state.frozen || engine.appendOnlyGuard(agent) || engine.standDown() || engine.disposed || controller.state.opPin || controller.state.maintenanceJob || controller.policy.settings.preset !== "experimental" || generation !== session.surface.contentGeneration)
+    if (paused(controller.state) || engine.appendOnlyGuard(agent) || engine.standDown() || engine.disposed || controller.state.opPin || controller.state.maintenanceJob || controller.policy.settings.preset !== "experimental" || generation !== session.surface.contentGeneration)
       throw Error("Inactive engine");
     const current = groupsOf(engine, session, pairing);
     if (soloCall(controller, current, exec).seq !== outer.seq || current.find((g) => g.id === source.id)?.seqs.join(",") !== source.seqs.join(","))
@@ -8223,14 +8423,28 @@ async function commit(controller, groups, changes, exec, outer) {
       grant.retryStep = outer.seq;
       throw Error("Invalid fold change");
     }
-    const { start_id, end_id, text, correction, override } = change;
+    let { start_id, end_id } = change;
+    const { text, correction, override } = change;
+    if (typeof start_id === "string" && (end_id == null || end_id === "")) {
+      const range = /^([rx]\d{6})\.\.([rx]\d{6})$/.exec(start_id);
+      if (range) [, start_id, end_id] = range;
+    }
     if ([correction, override].some((value) => value !== void 0 && typeof value !== "boolean"))
       throw Error("Expected boolean correction or override");
-    const targetEndId = end_id ?? start_id;
-    const i = groups.findIndex((g) => g.id === start_id), j = groups.findIndex((g) => g.id === targetEndId);
-    if (i < 0 || j < i || text !== null && (typeof text !== "string" || !text.trim() || text.length > 32e3 || /<\/?penro_directory\b/.test(text))) {
+    const invalid = (message2) => {
       grant.retryStep = outer.seq;
-      throw Error("Invalid fold range or summary");
+      throw Error(message2);
+    };
+    const targetEndId = end_id === "" ? start_id : end_id ?? start_id;
+    if (![start_id, targetEndId].every((id) => typeof id === "string" && /^[rx]\d{6,}$/.test(id)))
+      invalid('Invalid fold ID. Split notice A..B as {"start_id":"A","end_id":"B"} or omit end_id for one ID');
+    const i = groups.findIndex((g) => g.id === start_id), j = groups.findIndex((g) => g.id === targetEndId);
+    if (i < 0 || j < 0) invalid("Unknown fold " + (i < 0 ? "start_id" : "end_id") + ". Use IDs from the current notice");
+    if (j < i) invalid("Fold end_id precedes start_id. Use the listed order");
+    if (text !== null) {
+      if (typeof text !== "string" || !text.trim()) invalid("Fold summary must be non-empty text or null for deletion");
+      if (text.length > 32e3) invalid("Fold summary exceeds 32000 characters");
+      if (/<\/?penro_directory\b/.test(text)) invalid("Omit penro_directory tags from the fold summary");
     }
     const span = groups.slice(i, j + 1);
     if ((correction || override) && (span.length !== 1 || span[0].kind !== "summary" || text === null || correction))
@@ -8260,7 +8474,7 @@ async function commit(controller, groups, changes, exec, outer) {
       }
     };
     verify(true);
-    const compactionId = randomUUID2(), target = "fold:" + compactionId;
+    const compactionId = randomUUID3(), target = "fold:" + compactionId;
     const dir = directory(session, span, target, estimate);
     const message = foldCheckpoint(pairing, compactionId, text === null ? null : text.trim(), dir.text);
     const tokens = (m) => engine.ctx.tokenMeter.estimateMessage(m);
@@ -8338,7 +8552,7 @@ async function commit(controller, groups, changes, exec, outer) {
   const items = plans.map(({ target, dir }) => ({ target, text: dir.transcript, extra: dir.metadata }));
   archiveBatch(engine, agent, items, () => {
     exec.signal?.throwIfAborted();
-    if (controller.state.frozen || engine.appendOnlyGuard(agent) || engine.standDown() || engine.disposed || controller.state.opPin || controller.state.maintenanceJob || grant !== controller.grant) throw Error("Inactive engine");
+    if (paused(controller.state) || engine.appendOnlyGuard(agent) || engine.standDown() || engine.disposed || controller.state.opPin || controller.state.maintenanceJob || grant !== controller.grant) throw Error("Inactive engine");
     const currentOuter = soloCall(controller, groupsOf(engine, session, pairing), exec);
     if (currentOuter.seq !== outer.seq) throw Error("Fold must be called alone");
     for (const plan of plans) plan.verify();
@@ -9058,6 +9272,7 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
     usableWindow,
     cacheWriteMultiplier: 1,
     pending: /* @__PURE__ */ new Map(),
+    recalledThisTurn: /* @__PURE__ */ new Set(),
     lastRead: /* @__PURE__ */ new Map(),
     observedModelFps: [],
     sealedOuterCallIds: [],
@@ -9071,7 +9286,7 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
     grant: null,
     preset,
     frozen: Boolean(settings.frozen),
-    state: { frozen: Boolean(settings.frozen), preset }
+    state: { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset }
   };
   if (!persisted) {
     return runtime;
@@ -9081,9 +9296,15 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
   runtime.latestFromUsage = Boolean(persisted.latestFromUsage);
   runtime.lastOutputTokens = presetChanged ? void 0 : persisted.lastOutputTokens;
   runtime.pending = new Map(Array.isArray(persisted.pending) ? persisted.pending : []);
+  if (!presetChanged && preset === "latest" && Array.isArray(persisted.recalledThisTurn)) {
+    for (const source of persisted.recalledThisTurn) {
+      if (runtime.recalledThisTurn.size >= 256) break;
+      if (typeof source === "string" && source.length <= 300) runtime.recalledThisTurn.add(source);
+    }
+  }
   runtime.lastRead = new Map(Array.isArray(persisted.lastRead) ? persisted.lastRead : []);
   runtime.observedModelFps = Array.isArray(persisted.observedModelFps) ? persisted.observedModelFps : [];
-  if (!presetChanged && !settings.frozen && Array.isArray(persisted.pendingReadSteps)) {
+  if (!presetChanged && !settings.frozen && settings.enabled !== false && Array.isArray(persisted.pendingReadSteps)) {
     runtime.pendingReadSteps = persisted.pendingReadSteps.filter((row) => Array.isArray(row) && typeof row[0] === "string" && Number.isSafeInteger(row[1])).slice(-1024);
   }
   runtime.sealedOuterCallIds = Array.isArray(persisted.sealedOuterCallIds) ? persisted.sealedOuterCallIds : [];
@@ -9104,6 +9325,10 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
     runtime.foldRejections = persisted.foldRejections;
   }
   if (persisted.state) {
+    if (typeof persisted.state.provider === "string") runtime.state.provider = persisted.state.provider;
+    if (Array.isArray(persisted.state.bridgeRoutes)) {
+      runtime.state.bridgeRoutes = persisted.state.bridgeRoutes.filter((route) => typeof route === "string");
+    }
     for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions"]) {
       const value = finiteNumber2(persisted.state[key]);
       if (value !== void 0 && value >= 0 && Number.isSafeInteger(value)) runtime.state[key] = value;
@@ -9176,6 +9401,7 @@ function serializePenroRuntime(runtime, activeModel) {
     latestFromUsage: runtime.latestFromUsage,
     lastOutputTokens: runtime.lastOutputTokens,
     pending: [...runtime.pending.entries()].slice(-256),
+    recalledThisTurn: [...runtime.recalledThisTurn],
     lastRead: [...runtime.lastRead.entries()].slice(-1024),
     observedModelFps: runtime.observedModelFps,
     pendingReadSteps: runtime.pendingReadSteps,
@@ -9261,6 +9487,7 @@ function observer(runtime) {
   Object.assign(controller, runtime.foldRejections);
   controller.steps = runtime.steps;
   controller.pending = runtime.pending;
+  controller.recalledThisTurn = runtime.recalledThisTurn;
   controller.lastRead = runtime.lastRead;
   controller.policy = runtime.policy;
   return controller;
@@ -9356,8 +9583,13 @@ function observeAssistantSteps(runtime, contents, fingerprints, shadowDir) {
   runtime.pendingReadSteps = pending.slice(-1024);
   runtime.steps = controller.steps;
 }
-function recordRecallFeedback(runtime, target) {
+function recordRecallFeedback(runtime, target, source) {
   const controller = observer(runtime);
+  if (runtime.policy.settings.preset === "latest") {
+    if (source?.startsWith("ingress:")) controller.recordReread(source);
+    else if (source) controller.recordArchiveMiss(source);
+    return;
+  }
   const base = target.split("#")[0];
   const key = base.startsWith("ingress:") ? base : "ingress:" + base;
   if (base.startsWith("ingress:") || runtime.pending.has(key)) controller.recordReread(key);
@@ -9365,7 +9597,7 @@ function recordRecallFeedback(runtime, target) {
 }
 
 // src/economics/model-price.ts
-import fs6 from "node:fs";
+import fs7 from "node:fs";
 import os2 from "node:os";
 import path5 from "node:path";
 
@@ -9687,9 +9919,9 @@ function validPrice(price) {
 }
 function readCatalog(file) {
   try {
-    const info = fs6.lstatSync(file, { throwIfNoEntry: false });
+    const info = fs7.lstatSync(file, { throwIfNoEntry: false });
     if (!info?.isFile() || info.size > 1048576) return;
-    const data = JSON.parse(fs6.readFileSync(file, "utf8"));
+    const data = JSON.parse(fs7.readFileSync(file, "utf8"));
     const updated = Date.parse(data.updatedAt);
     if (data.schemaVersion === 1 && updated >= Date.parse(catalogDate) && data.pricing) {
       return { updated, pricing: data.pricing, aliases: data.placeholders };
@@ -9737,110 +9969,33 @@ function modelPrice(model, at = Date.now()) {
   return price.phases.find((phase) => validPrice(phase) && (phase.from === void 0 || typeof phase.from === "string" && Date.parse(phase.from) <= at) && (phase.until === void 0 || typeof phase.until === "string" && at < Date.parse(phase.until))) ?? price;
 }
 
-// src/upstream/penro-controls.js
-import fs7 from "node:fs";
-import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
-import { join as join2 } from "node:path";
-function location(key, root) {
-  const dir = sessionDir(root, key);
-  const id = createHash5("sha256").update(key).digest("hex");
-  return { root, dir, file: join2(dir, "controls-" + id + ".json") };
-}
-function readControls(key, logger, shadowDir) {
-  const { root, dir, file } = location(key, shadowDir);
-  try {
-    if (!fs7.lstatSync(root).isDirectory() || !fs7.lstatSync(dir).isDirectory())
-      throw Error("Unsafe control directory");
-    const info = fs7.lstatSync(file);
-    if (!info.isFile() || info.nlink !== 1 || info.size > 512) throw Error("Unsafe control file");
-    const fd = fs7.openSync(file, fs7.constants.O_RDONLY | (fs7.constants.O_NOFOLLOW || 0) | (fs7.constants.O_NONBLOCK || 0));
-    try {
-      if (!shadowFileIdentity(file, fd)) throw Error("Invalid control file");
-      const { frozen, preset } = JSON.parse(fs7.readFileSync(fd, "utf8"));
-      if (typeof frozen !== "boolean") throw Error("Invalid control data");
-      return { frozen, preset: preset === void 0 ? void 0 : resolvePreset(preset) };
-    } finally {
-      fs7.closeSync(fd);
-    }
-  } catch (error) {
-    if (error.code === "ENOENT") return {};
-    logger?.warn?.("Live Compact session controls unreadable. Frozen until explicitly resumed.");
-    return { frozen: true };
-  }
-}
-function saveControls(key, value, shadowDir) {
-  const { root, dir, file } = location(key, shadowDir);
-  ensureShadowDirIdentity(root);
-  const parent = ensureShadowDirIdentity(dir);
-  const temp = file + "." + randomUUID3();
-  const fd = fs7.openSync(temp, "wx", 384);
-  try {
-    try {
-      tightenCreatedShadow(temp, fd);
-      fs7.writeFileSync(fd, JSON.stringify(value) + "\n");
-      fs7.fsyncSync(fd);
-      if (!parent || directoryIdentity(dir) !== parent || !shadowFileIdentity(temp, fd))
-        throw Error("Control file changed");
-    } finally {
-      fs7.closeSync(fd);
-    }
-    fs7.renameSync(temp, file);
-  } catch (error) {
-    try {
-      fs7.unlinkSync(temp);
-    } catch {
-    }
-    throw error;
-  }
-}
-function changeControls(state, agent, action, value) {
-  const next = { frozen: !!state.frozen, preset: state.preset };
-  if (action === "preset" && value) next.preset = resolvePreset(value);
-  else if (action === "freeze" || action === "unfreeze") next.frozen = action === "freeze";
-  else throw Error("Unsupported Live Compact action");
-  saveControls(state.key, next, state.shadowDir);
-  Object.assign(state, next);
-  state.penro?.invalidateGrant();
-  state.penro?.cancelCorrection();
-  if (next.frozen) {
-    state.turnEndPending = false;
-    state.penro?.readSteps.clear();
-    state.penro?.lastRead.clear();
-    state.penro?.onSurfaceChanged();
-    state.maintenanceAbort?.abort();
-  }
-  if (action === "preset") state.penro?.refreshPreset(agent);
-}
-function observePrompt(state, event) {
-  if (!state || event.type !== "assistant/message" || event.data?.interrupted) return;
-  const u = event.data?.usage;
-  if (!u) return;
-  const prompt = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
-  if (!Number.isSafeInteger(prompt) || prompt <= 0) return;
-  state.peakTokens = Math.max(state.peakTokens ?? 0, prompt);
-  if (Number.isSafeInteger(u.cacheReadTokens) && u.cacheReadTokens >= 0 && u.cacheReadTokens <= prompt) {
-    state.cacheReads = (state.cacheReads ?? 0) + u.cacheReadTokens;
-    state.promptTokens = (state.promptTokens ?? 0) + prompt;
-  }
-}
-
 // src/host/session-controls.ts
 function effectiveSessionSettings(settings, conversationId) {
   if (!conversationId) return settings;
-  const controls = readControls(conversationId, void 0, settings.shadowDir);
-  if (controls.frozen === void 0 && !controls.preset) return settings;
+  return withControls(settings, readControls(conversationId, void 0, settings.shadowDir));
+}
+function withControls(settings, controls) {
+  if (controls.frozen === void 0 && controls.enabled === void 0 && !controls.preset) return settings;
   return {
     ...settings,
+    enabled: controls.enabled ?? settings.enabled,
     preset: controls.preset ?? settings.preset,
     frozen: controls.frozen ?? settings.frozen
   };
 }
+var CONTROL_USAGE = "Usage: /live-compact status | enable | disable | freeze | unfreeze | preset latest|vnext|paper-v1|experimental|inherit";
+var SESSION_ACTIONS = ["status", "enable", "disable", "freeze", "unfreeze", "preset"];
 function controlCommand(input) {
   const [action = "status", preset, extra] = input.trim() ? input.trim().split(/\s+/) : [];
-  if (extra || (action === "preset" ? !preset : preset !== void 0) || !["status", "preset", "freeze", "unfreeze"].includes(action)) {
-    throw Error("Usage: /live-compact status | freeze | unfreeze | preset latest|vnext|paper-v1|experimental");
+  if (extra) throw Error(CONTROL_USAGE);
+  return validateCommand(action, preset);
+}
+function validateCommand(action, preset) {
+  if (!SESSION_ACTIONS.includes(action) || (action === "preset" ? !preset : preset !== void 0)) {
+    throw Error(CONTROL_USAGE);
   }
-  return { action, preset: preset ? resolvePreset(preset) : void 0 };
+  if (preset && preset !== "inherit") return { action, preset: resolvePreset(preset) };
+  return { action, preset };
 }
 function checkedSession(store, id) {
   if (typeof id !== "string" || !id.trim() || id.length > 200 || /[\\/\x00-\x1f\x7f]/.test(id) || id.includes("..") || ["__doctor__", "session-empty", "default-session", "stand-down"].includes(id)) {
@@ -9870,47 +10025,69 @@ function estimatedSavingsUsd(model, ingressTokens, entries) {
 }
 function sessionStatus(store, settings, id) {
   const sessionId = checkedSession(store, id);
-  const active = effectiveSessionSettings(settings, sessionId);
+  const controls = readControls(sessionId, void 0, settings.shadowDir);
+  const active = withControls(settings, controls);
   const session = store.getSessionState(sessionId, active.mode);
   const runtime = hydratePenroRuntime(active, void 0, active.contextWindow, void 0, session.penroStateJson);
   const entries = store.listCuts(sessionId).filter((cut) => !cut.cutId.startsWith("fold_ack_"));
   const ingress = store.sessionIngress(sessionId);
-  const folds = entries.filter((cut) => cut.triggerType === "stage-fold").length;
+  const savedByLayer = { offloads: ingress.savedTokens, cuts: 0, folds: 0 };
+  let folds = 0;
+  for (const entry of entries) {
+    if (entry.triggerType === "stage-fold") {
+      folds++;
+      savedByLayer.folds += entry.savedTokens;
+    } else {
+      savedByLayer.cuts += entry.savedTokens;
+    }
+  }
   const usage = runtime.state;
   const activeTokens = Math.max(0, session.totalTokensEst);
   return {
     sessionId,
-    preset: active.preset,
+    enabled: active.enabled !== false,
     frozen: active.frozen,
+    preset: active.preset,
+    defaultPreset: settings.preset,
+    presetOverride: controls.preset !== void 0,
+    showStatusPill: active.showStatusPill !== false,
     activeTokens,
+    window: runtime.contextWindow,
     peakTokens: Math.max(activeTokens, usage?.peakTokens ?? 0),
-    savedTokens: entries.reduce((sum, row) => sum + row.savedTokens, ingress.savedTokens),
+    sessionTotals: true,
+    savedByLayer,
+    savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
     estimatedSavingsUsd: estimatedSavingsUsd(runtime.model, ingress.savedTokens, entries),
     cacheHitRate: usage?.promptTokens ? (usage.cacheReads ?? 0) / usage.promptTokens : null,
+    cacheReadTokens: usage?.promptTokens ? usage.cacheReads ?? 0 : null,
+    measuredPromptTokens: usage?.promptTokens || null,
     offloads: ingress.offloads,
     cuts: entries.length - folds,
     folds,
     nativeCompactions: usage?.nativeCompactions ?? 0,
     tau: runtime.policy.getReuseTau(),
-    offload_q: runtime.policy.getOffloadPrior(),
-    window: runtime.contextWindow
+    offload_q: runtime.policy.getOffloadPrior()
   };
+}
+function formatSessionStatus(status) {
+  return "Live Compact " + JSON.stringify(status, null, 2);
 }
 async function applySessionControl(store, settings, id, action, value) {
   if (settings.standDown) throw Error("Live Compact has yielded to another compaction engine");
   const sessionId = checkedSession(store, id);
-  if (action === "status" && value === void 0) return sessionStatus(store, settings, sessionId);
-  if (action !== "freeze" && action !== "unfreeze" && action !== "preset") throw Error("Invalid Live Compact action");
-  const command = controlCommand(value === void 0 ? action : action + " " + value);
+  const command = validateCommand(action, value);
+  if (action === "status") return sessionStatus(store, settings, sessionId);
   return withProfileLock(settings.shadowDir, async () => {
     const before = readControls(sessionId, void 0, settings.shadowDir);
     const state = {
       key: sessionId,
       shadowDir: settings.shadowDir,
+      enabled: before.enabled ?? settings.enabled !== false,
       frozen: before.frozen ?? settings.frozen,
       preset: before.preset
     };
-    if (action === "preset" ? before.preset === command.preset : before.frozen === (action === "freeze")) {
+    const requestedPreset = command.preset === "inherit" ? void 0 : command.preset;
+    if (action === "preset" && before.preset === requestedPreset || action === "freeze" && before.frozen === true || action === "unfreeze" && before.frozen === false || action === "disable" && before.enabled === false || action === "enable" && before.enabled === true) {
       return sessionStatus(store, settings, sessionId);
     }
     changeControls(state, null, action, command.preset);
@@ -9919,13 +10096,172 @@ async function applySessionControl(store, settings, id, action, value) {
     const runtime = hydratePenroRuntime(after, void 0, after.contextWindow, void 0, session.penroStateJson);
     runtime.grant = null;
     runtime.noticeFingerprint = void 0;
-    if (state.frozen) runtime.lastRead.clear();
+    if (paused(state)) runtime.lastRead.clear();
     const expected = session.penroStateJson;
     session.penroStateJson = serializePenroRuntime(runtime);
     store.commitFold(session, expected, []);
     for (const pending of store.listUnboundStageFolds(sessionId)) store.markStageFoldBound(pending.foldId);
     return sessionStatus(store, settings, sessionId);
   }, 5e3, "session-controls.lock");
+}
+
+// src/host/tool-lifecycle.ts
+var FOLD_SOLO_ERROR = "Fold must be called alone";
+var FOLD_BRIDGE_ERROR = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
+function setFoldProvider(runtime, value) {
+  const provider = clean(value) ?? "antigravity";
+  const state = runtime.state ??= {};
+  if (provider !== (state.provider ?? "antigravity")) {
+    runtime.grant = null;
+    runtime.noticeFingerprint = void 0;
+  }
+  state.provider = provider;
+}
+function foldRoute(runtime) {
+  return JSON.stringify([runtime.state?.provider ?? "antigravity", runtime.model]);
+}
+function isBridgeRoute(runtime) {
+  return runtime.state?.bridgeRoutes?.includes(foldRoute(runtime)) ?? false;
+}
+function observeMcpBridge(runtime, exec, action) {
+  const callId = clean(exec?.callId);
+  if (!exec || !callId) return false;
+  const reverseMcp = callId.startsWith("agy-mcp-");
+  if (action === "fold" || action === "replace") {
+    const observed = runtime.grant?.observedCallId;
+    if (observed && observed === outerCallIdOf(exec)) return false;
+    if (!reverseMcp && (isNestedToolExecution(exec) || !observed && (exec.transport === "host-tool" || exec.hostBound))) return false;
+  } else if (!reverseMcp || action !== "read" && action !== "find") {
+    return false;
+  }
+  const state = runtime.state ??= {};
+  const routes = state.bridgeRoutes ??= [];
+  const key = foldRoute(runtime);
+  if (!routes.includes(key)) routes.push(key);
+  runtime.grant = null;
+  runtime.noticeFingerprint = void 0;
+  return true;
+}
+function clean(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function abortError() {
+  const error = new Error("This operation was aborted");
+  error.name = "AbortError";
+  return error;
+}
+function outerCallIdOf(exec) {
+  return clean(exec?.rootCallId) || clean(exec?.parentCallId) || clean(exec?.callId);
+}
+function hasToolExecutionConflict(exec) {
+  if (!exec) return false;
+  const root = clean(exec.rootCallId);
+  const parent = clean(exec.parentCallId);
+  const call = clean(exec.callId);
+  return Boolean(root && parent && root !== parent || parent && call && parent === call);
+}
+function isNestedToolExecution(exec) {
+  if (!exec) return false;
+  const call = clean(exec.callId);
+  return Boolean(clean(exec.parentCallId) || outerCallIdOf(exec) && outerCallIdOf(exec) !== call);
+}
+function readSealedOuterIds(runtime) {
+  return runtime.sealedOuterCallIds ?? [];
+}
+function sealOuterCallId(runtime, outerId) {
+  if (!outerId) return;
+  runtime.sealedOuterCallIds = [.../* @__PURE__ */ new Set([...readSealedOuterIds(runtime), outerId])].slice(-256);
+}
+function isToolCallSealed(runtime, exec) {
+  const outerId = outerCallIdOf(exec);
+  return Boolean(outerId && readSealedOuterIds(runtime).includes(outerId));
+}
+function throwIfExecutionAborted(exec) {
+  exec?.signal?.throwIfAborted();
+  if (exec?.aborted || exec?.signal?.aborted) throw abortError();
+}
+function foldLifecycleError(reason) {
+  return reason === "aborted" ? abortError() : Error(FOLD_SOLO_ERROR);
+}
+function classifyFoldExecution(exec, options = {}) {
+  const nested = isNestedToolExecution(exec);
+  const callId = clean(exec?.callId);
+  const outerId = outerCallIdOf(exec);
+  const base = { nested, ...outerId ? { outerId } : {} };
+  if (exec?.aborted || exec?.signal?.aborted) return { ...base, allowed: false, reason: "aborted" };
+  if (outerId && options.sealedIds?.includes(outerId)) return { ...base, allowed: false, reason: "sealed-outer" };
+  if (options.parallelGrant) return { ...base, allowed: false, reason: "grant-parallel" };
+  if (options.concurrentFold) return { ...base, allowed: false, reason: "concurrent-fold" };
+  if (!exec) return { ...base, allowed: true };
+  const claimsIdentity = Boolean(
+    exec.callId !== void 0 || exec.rootCallId !== void 0 || exec.parentCallId !== void 0 || exec.siblingCallIds !== void 0 || exec.transport === "host-tool" || exec.transport === "synthetic"
+  );
+  if (!claimsIdentity) return { ...base, allowed: true };
+  if (hasToolExecutionConflict(exec)) return { ...base, allowed: false, reason: "root-call-id-conflict" };
+  if (!callId) return { ...base, allowed: false, reason: "missing-call-id" };
+  if ((exec.siblingCallIds ?? []).some((id) => clean(id) && clean(id) !== callId)) {
+    return { ...base, allowed: false, reason: "sibling-calls" };
+  }
+  if (nested) {
+    const wrapper = clean(exec.parentToolName);
+    if (!wrapper) return { ...base, allowed: false, reason: "missing-wrapper-name" };
+    if (wrapper !== "run_code") return { ...base, allowed: false, reason: "outer-wrapper-mismatch" };
+    if (!outerId || outerId === callId) return { ...base, allowed: false, reason: "root-call-id-conflict" };
+    for (const record2 of exec.priorDispatches ?? []) {
+      if (record2.type && record2.type !== "tool/ptc-dispatch-start" && record2.type !== "tool/ptc-dispatch") continue;
+      const dispatchedId = clean(record2.subCallId) || clean(record2.callId);
+      if ((clean(record2.rootCallId) || outerId) === outerId && dispatchedId !== callId) {
+        return { ...base, allowed: false, reason: "prior-sibling-dispatch" };
+      }
+    }
+  }
+  return { ...base, allowed: true };
+}
+function buildDshToolExec(agent, exec, fallbackCallId) {
+  const innerCallId = clean(exec?.callId) || fallbackCallId;
+  const outerId = outerCallIdOf(exec) || innerCallId;
+  const nested = isNestedToolExecution(exec);
+  return {
+    agent,
+    callId: innerCallId,
+    ...nested ? {
+      rootCallId: outerId,
+      parent: {
+        callId: clean(exec?.parentCallId) || outerId,
+        ...clean(exec?.parentToolName) ? { name: clean(exec?.parentToolName) } : {}
+      }
+    } : {},
+    ...exec?.signal ? { signal: exec.signal } : {}
+  };
+}
+function contextFromMcpMeta(meta) {
+  if (!isRecord2(meta)) return {};
+  const scoped = isRecord2(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
+  const source = scoped ? { ...meta, ...scoped } : meta;
+  const result = {};
+  const transport = source.transport;
+  if (transport === "mcp-direct" || transport === "mcp-call-tool" || transport === "host-tool" || transport === "synthetic") {
+    result.transport = transport;
+  }
+  for (const key of ["callId", "rootCallId", "parentCallId", "parentToolName"]) {
+    const value = clean(source[key]);
+    if (value) result[key] = value;
+  }
+  if (Array.isArray(source.siblingCallIds)) {
+    result.siblingCallIds = source.siblingCallIds.filter((v) => Boolean(clean(v))).map((v) => v.trim());
+  }
+  if (Array.isArray(source.priorDispatches)) {
+    result.priorDispatches = source.priorDispatches.filter(isRecord2).map((record2) => ({
+      ...typeof record2.type === "string" ? { type: record2.type } : {},
+      ...typeof record2.rootCallId === "string" ? { rootCallId: record2.rootCallId } : {},
+      ...typeof record2.subCallId === "string" ? { subCallId: record2.subCallId } : {},
+      ...typeof record2.callId === "string" ? { callId: record2.callId } : {}
+    }));
+  }
+  return result;
 }
 
 // src/host/request-meter.ts
@@ -10089,12 +10425,11 @@ function projectedDrain(total, chunk, saved, following) {
     estimatedRewrite: drainRewrite(notes)
   };
 }
-function lowGainBatch(batch, floor) {
-  return batch.estimatedSaved < floor && batch.estimatedRewrite > batch.estimatedSaved;
+function lowGainBatch(batch, guard) {
+  if (guard.maxRewriteRatio) return batch.estimatedRewrite > guard.maxRewriteRatio * batch.estimatedSaved;
+  return batch.estimatedSaved < guard.minGain && batch.estimatedRewrite > batch.estimatedSaved;
 }
-function turnEndGainFloor(agent, config, settings, total, growth) {
-  const floor = settings.turnEndMinGain;
-  if (!(floor > 0)) return 0;
+function routePressureLimit(agent, config, request) {
   const { session } = agent;
   let route, context;
   try {
@@ -10108,11 +10443,22 @@ function turnEndGainFloor(agent, config, settings, total, growth) {
   }
   const window = context.contextWindow;
   const reserve = route.maxTokens;
+  if (request && (!sameRoute(route, request) || request.contextWindow != null && request.contextWindow !== window || request.maxTokens != null && request.maxTokens !== reserve)) return 0;
   if (!Number.isSafeInteger(window) || window <= 0 || !Number.isSafeInteger(reserve) || reserve < 0) return 0;
   const policy = config.modelPolicies?.find((entry) => sameRoute(entry, route));
   const ratio = policy?.thresholdRatio ?? config.thresholdRatio;
   const headroom = policy?.headroomTokens ?? config.headroomTokens;
-  const limit = Math.floor(Math.min(window * ratio, window - reserve - headroom, settings.bigGate));
+  return Math.floor(Math.min(window * ratio, window - reserve - headroom));
+}
+function roomToDefer(agent, config, settings, total, growth) {
+  const limit = Math.min(routePressureLimit(agent, config), settings.bigGate);
+  if (limit === 0) return total < URGENT_TOKENS;
+  return total + Math.max(growth, limit * 0.1) < limit;
+}
+function turnEndGainFloor(agent, config, settings, total, growth) {
+  const floor = settings.turnEndMinGain;
+  if (!(floor > 0)) return 0;
+  const limit = Math.min(routePressureLimit(agent, config), settings.bigGate);
   return total + Math.max(growth, floor) < limit ? floor : 0;
 }
 var MAX_TAIL = 2200;
@@ -10883,7 +11229,7 @@ function selectNewestChunk(session, measurement, key = DEFAULT_KEY, context = {}
           startIndex: nodes.indexOf(longChunk.start),
           endIndex: longEnd
         }, []);
-        if (!useLong && ordinary && read && process.env.SPINE_CARD_USAGE !== "1" && longEnd <= ordinaryEntry.endIndex && longChunk.prefix > ordinaryEntry.chunk.prefix && total - Math.min(ordinary.estimatedSaved, read.estimatedSaved) <= settings.keepRoundTokens && !lowGainBatch(read, context.turnEnd.minGain) && read.estimatedRewrite < ordinary.estimatedRewrite) {
+        if (!useLong && ordinary && read && process.env.SPINE_CARD_USAGE !== "1" && longEnd <= ordinaryEntry.endIndex && longChunk.prefix > ordinaryEntry.chunk.prefix && total - Math.min(ordinary.estimatedSaved, read.estimatedSaved) <= settings.keepRoundTokens && !lowGainBatch(read, context.turnEnd) && read.estimatedRewrite < ordinary.estimatedRewrite) {
           useLong = true;
         }
         context.turnEnd.following = (useLong ? read : ordinary)?.following;
@@ -11280,7 +11626,7 @@ var SUMMARY_HEADER = "Write a continuation summary";
 var SUMMARY_WRAP_END = "Wrap your response in <summary></summary> tags.";
 var SUMMARY_BEGIN = "Begin your summary with the following line, verbatim";
 var SUMMARY_END = "End your summary with the following block, verbatim";
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readContents(payload) {
@@ -11298,7 +11644,7 @@ function plainText(content2) {
   if (!Array.isArray(content2.parts) || content2.parts.length === 0) return void 0;
   const texts = [];
   for (const part of content2.parts) {
-    if (!isRecord2(part) || part.thought === true || typeof part.text !== "string") return void 0;
+    if (!isRecord3(part) || part.thought === true || typeof part.text !== "string") return void 0;
     for (const key of Object.keys(part)) {
       if (key !== "text" && key !== "thoughtSignature") return void 0;
     }
@@ -11313,7 +11659,7 @@ function isWrapped(text, tag) {
   return trimmed.startsWith(open) && trimmed.endsWith(close) && trimmed.slice(open.length, -close.length).trim().length > 0;
 }
 function isSupportedPart(part) {
-  if (!isRecord2(part)) return false;
+  if (!isRecord3(part)) return false;
   for (const key of Object.keys(part)) {
     if (!KNOWN_PART_KEYS.has(key)) return false;
   }
@@ -11325,13 +11671,13 @@ function isSupportedPart(part) {
   if (hasCall && hasResponse) return false;
   if (hasCall) {
     const call = part.functionCall;
-    if (!isRecord2(call) || typeof call.name !== "string" || call.name.length === 0 || call.id !== void 0 && typeof call.id !== "string" || call.args !== void 0 && !isRecord2(call.args)) {
+    if (!isRecord3(call) || typeof call.name !== "string" || call.name.length === 0 || call.id !== void 0 && typeof call.id !== "string" || call.args !== void 0 && !isRecord3(call.args)) {
       return false;
     }
   }
   if (hasResponse) {
     const response = part.functionResponse;
-    if (!isRecord2(response) || typeof response.name !== "string" || response.name.length === 0 || response.id !== void 0 && typeof response.id !== "string" || response.response !== void 0 && !isRecord2(response.response)) {
+    if (!isRecord3(response) || typeof response.name !== "string" || response.name.length === 0 || response.id !== void 0 && typeof response.id !== "string" || response.response !== void 0 && !isRecord3(response.response)) {
       return false;
     }
   }
@@ -11429,7 +11775,7 @@ function selectTaskLine(history) {
   return "";
 }
 function detectNativeCompaction(payload) {
-  if (!isRecord2(payload)) return { kind: "passthrough", reason: "payload is not an object" };
+  if (!isRecord3(payload)) return { kind: "passthrough", reason: "payload is not an object" };
   const contents = readContents(payload);
   if (!contents) return { kind: "passthrough", reason: "contents are missing or ambiguous" };
   const checkpoint2 = payload.requestType === "checkpoint";
@@ -11620,8 +11966,23 @@ function shellExitMarker(name, result, text) {
   return `
 [exit code: ${code}]`;
 }
+var searches = /* @__PURE__ */ new Set(["grep", "glob", "fs_search", "ls"]);
+function pressureCandidate(exec, result, text, dispatches) {
+  if (exec.parent || exec.rootCallId && exec.rootCallId !== exec.callId || result.isError !== false || result.content.length !== 1) return false;
+  if (exec.name !== "run_code") {
+    return searches.has(exec.name) || shellExitMarker(exec.name, result, text) === "\n[exit code: 0]";
+  }
+  if (!dispatches.length) return false;
+  const pending = /* @__PURE__ */ new Set();
+  for (const { type, data } of dispatches) {
+    if (!searches.has(data.name) || !data.subCallId) return false;
+    if (type === "tool/ptc-dispatch-start") pending.add(data.subCallId);
+    else if (data.isError !== false || data.error || !pending.delete(data.subCallId)) return false;
+  }
+  return pending.size === 0;
+}
 function offload(engine, exec, result, controller, settings) {
-  if (controller.state?.frozen) return;
+  if (paused(controller.state)) return;
   const { name, callId, agent } = exec;
   const dispatches = name === "run_code" ? ptcDispatches(agent?.session, callId) : [];
   const read = reads.has(name) || dispatches.length > 0 && dispatches.every((event) => ptcReads.has(event.data.name));
@@ -11646,9 +12007,12 @@ function offload(engine, exec, result, controller, settings) {
   const threshold = settings.ingressMinTokens > 0 ? Math.max(dynamicThreshold, settings.ingressMinTokens) : dynamicThreshold;
   engine.thresholdTokens = threshold;
   const large = text.length > 2e5;
-  if (!large && Buffer.byteLength(text) * 2 < threshold) return;
+  const request = controller.state?.guardedRequest;
+  const candidate = request && !large && !read && policy.settings.preset === "latest" && pressureCandidate(exec, result, text, dispatches);
+  const floor = candidate ? Math.min(threshold, Math.max(settings.ingressMinTokens || 0, 2 * POLICY_PRIORS.DEFAULT_PREVIEW_TOKENS)) : threshold;
+  if (!large && Buffer.byteLength(text) * 2 < floor) return;
   const total = controller.estimate(text);
-  if (!large && total <= threshold) return;
+  if (!large && total <= floor) return;
   const lines = text.split("\n");
   const receipt = !result.isError && (!result.value?.kind || result.value.kind === "promoted") ? backgroundJobReceipt(text, name) : void 0;
   const marker = receipt ? "\n" + receipt.marker : shellExitMarker(name, result, text);
@@ -11665,7 +12029,7 @@ function offload(engine, exec, result, controller, settings) {
   const cost = controller.estimate(preview);
   const bodyTokens = controller.estimate(body + marker);
   if (cost >= total) return;
-  if (!large && !read && !shouldOffloadMeasuredIngress(
+  const priced = large || read || total > threshold && shouldOffloadMeasuredIngress(
     controller.rates,
     cw,
     controller.latest,
@@ -11675,8 +12039,8 @@ function offload(engine, exec, result, controller, settings) {
     policy.getOffloadPrior(),
     readCap,
     bodyTokens
-  ))
-    return;
+  );
+  if (!priced && (!candidate || total < 2 * measuredPreviewFloorBase(cost, bodyTokens) || !engine.avoidsGuardedPressure(agent, request, total, cost))) return;
   try {
     archive(engine, agent, target, text, {
       lengths: blocks.map((b) => b.text.length),
@@ -11691,7 +12055,11 @@ function offload(engine, exec, result, controller, settings) {
   if (policy.settings.preset === "experimental")
     while (controller.pending.size > MAX_TRACKED_OFFLOADS)
       controller.pending.delete(controller.pending.keys().next().value);
-  controller.log("ingress-offload", { target, ingressSavedTokens: total - cost });
+  controller.log("ingress-offload", {
+    target,
+    ingressSavedTokens: total - cost,
+    ...!priced ? { reason: "append-only-pressure" } : {}
+  });
   return {
     kind: "accept",
     content: [{ type: "text", text: preview }, ...result.content.filter((b) => b.type !== "text")]
@@ -11723,6 +12091,19 @@ var aliases2 = {
 function normalizeToolName(name) {
   const clean2 = name.trim();
   return Object.hasOwn(aliases2, clean2) ? aliases2[clean2] : clean2;
+}
+function policyToolName(name) {
+  const normalized = normalizeToolName(name);
+  switch (normalized) {
+    case "grep_search":
+      return "grep";
+    case "find_by_name":
+      return "glob";
+    case "list_directory":
+      return "ls";
+    default:
+      return normalized;
+  }
 }
 function sameToolName(a, b) {
   return normalizeToolName(a).toLowerCase() === normalizeToolName(b).toLowerCase();
@@ -11767,7 +12148,12 @@ function extractToolResultEnvelope(response, explicitIsError, contextIsError) {
     return {
       text: JSON.stringify(response),
       isError: explicitIsError ?? false,
-      value: { kind: "foreground", exitCode: response.exitCode, ...stdout || stderr ? { stdout, stderr } : {} }
+      value: {
+        ...response,
+        kind: response.kind ?? "foreground",
+        exitCode: response.exitCode,
+        ...stdout || stderr ? { stdout, stderr } : {}
+      }
     };
   }
   return { isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError) };
@@ -11818,7 +12204,7 @@ function toDispatchEvents(callId, records) {
   return records.map((record2) => {
     const data = { ...record2.data ?? {} };
     const rawName = data.name ?? record2.name ?? "";
-    data.name = typeof rawName === "string" ? normalizeToolName(rawName) : rawName;
+    data.name = typeof rawName === "string" ? policyToolName(rawName) : rawName;
     data.arguments = data.arguments ?? record2.arguments ?? record2.args ?? {};
     if (data.subCallId === void 0 && record2.subCallId !== void 0) data.subCallId = record2.subCallId;
     if (data.isError === void 0 && record2.isError !== void 0) data.isError = record2.isError;
@@ -11846,12 +12232,12 @@ function evaluateIngressOffload(input) {
     thresholdTokens: 0,
     reason: "ingress-disabled"
   };
-  if (settings.standDown || !settings.ingressOffload || !rawText) return result;
+  if (settings.standDown || settings.enabled === false || !settings.ingressOffload || !rawText) return result;
   if (settings.frozen) {
     result.reason = "frozen";
     return result;
   }
-  const name = normalizeToolName(toolName);
+  const name = policyToolName(toolName);
   const runtime = input.runtime ?? hydratePenroRuntime(
     settings,
     input.model,
@@ -11874,8 +12260,14 @@ function evaluateIngressOffload(input) {
   const session = input.session ? { id: sessionState.conversationId, ...input.session } : dispatchEvents.length ? { id: sessionState.conversationId, snapshotEvents: () => dispatchEvents } : { id: sessionState.conversationId };
   const outerDispatches = name === "run_code" ? ptcDispatches(session, callId) : [];
   const readLike = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name) || outerDispatches.length > 0 && outerDispatches.every((event) => ptcReads2.has(String(event.data.name)));
+  const pressure = runtime.appendOnly && input.guardedPressure;
   const engine = {
     thresholdTokens: 0,
+    avoidsGuardedPressure(_agent, request, original, preview) {
+      if (!pressure || pressure !== request || !(pressure.limit > 0)) return false;
+      const used = pressure.used();
+      return Number.isSafeInteger(used) && used >= 0 && used + original >= pressure.limit && used + preview < pressure.limit;
+    },
     stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
@@ -11890,12 +12282,17 @@ function evaluateIngressOffload(input) {
     { content: [{ type: "text", text: rawText }], isError: explicitIsError, ...input.resultValue ? { value: input.resultValue } : {} },
     {
       ...runtime,
-      state: { ...runtime.state ?? {}, frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen) },
+      state: {
+        ...runtime.state,
+        frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
+        guardedRequest: pressure
+      },
       latest: runtime.latest || sessionState.totalTokensEst,
       estimate: estimateTokens,
       sealed: () => isRecallTool(toolName, toolArgs),
       log(_kind, details) {
         result.savedTokens = details.ingressSavedTokens;
+        if (details.reason) result.reason = details.reason;
       }
     },
     settings
@@ -11912,7 +12309,9 @@ function evaluateIngressOffload(input) {
   result.previewCard = response.content[0].text;
   result.previewTokens = estimateTokens(result.previewCard);
   result.updatedPenroJson = serializePenroRuntime(runtime);
-  result.reason = rawText.length > 2e5 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
+  if (result.reason !== "append-only-pressure") {
+    result.reason = rawText.length > 2e5 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
+  }
   return result;
 }
 function commitIngress(store, input, decision, metadata) {
@@ -11992,9 +12391,9 @@ function withPreview(response, preview) {
   }
   return { output: preview, ...response.isError === true && { isError: true } };
 }
-function applyBridgeIngress(contents, sess, settings, store, runtime) {
+function applyBridgeIngress(contents, sess, settings, store, runtime, budget) {
   const activeSettings = effectiveSessionSettings(settings, sess.conversationId);
-  if (activeSettings.standDown || activeSettings.frozen || !activeSettings.ingressOffload) return;
+  if (activeSettings.standDown || activeSettings.enabled === false || activeSettings.frozen || !activeSettings.ingressOffload) return;
   let contiguousToolTailStart = contents.length;
   while (contiguousToolTailStart > 0) {
     const message = contents[contiguousToolTailStart - 1];
@@ -12016,7 +12415,7 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
   }
   for (let i = 0; i < contents.length; i++) {
     const message = contents[i];
-    for (const part of message.parts) {
+    for (const [partIndex, part] of message.parts.entries()) {
       const result = part.functionResponse;
       if (!result?.id || !result.response) continue;
       if (isRecallTool(result.name)) continue;
@@ -12047,6 +12446,10 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
       const envelope = extractToolResultEnvelope(result.response);
       if (!envelope.text || envelope.text.includes("\0") || !envelope.text.isWellFormed()) continue;
       const rawText = envelope.text;
+      const guardedPressure = budget && budget.pressureLimit > 0 && Object.keys(part).length === 1 && !("parts" in result) && !("inlineData" in result.response) && !("parts" in result.response) ? {
+        limit: budget.pressureLimit,
+        used: () => budget.baseTokens + surfaceTokens(contents.slice(0, i)) + (partIndex ? surfaceTokens([{ ...message, parts: message.parts.slice(0, partIndex) }]) : 0)
+      } : void 0;
       const pending = hydratePenroRuntime(
         activeSettings,
         runtime.model,
@@ -12063,7 +12466,8 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
         ...envelope.value ? { resultValue: envelope.value } : {},
         settings: activeSettings,
         sessionState: sess,
-        runtime: pending
+        runtime: pending,
+        guardedPressure
       };
       const decision = evaluateIngressOffload(input);
       if (!decision.shouldArchive || !decision.previewCard) continue;
@@ -12072,130 +12476,6 @@ function applyBridgeIngress(contents, sess, settings, store, runtime) {
       result.response = withPreview(result.response, decision.previewCard);
     }
   }
-}
-
-// src/host/tool-lifecycle.ts
-var FOLD_SOLO_ERROR = "Fold must be called alone";
-function clean(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
-function isRecord3(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function abortError() {
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-function outerCallIdOf(exec) {
-  return clean(exec?.rootCallId) || clean(exec?.parentCallId) || clean(exec?.callId);
-}
-function hasToolExecutionConflict(exec) {
-  if (!exec) return false;
-  const root = clean(exec.rootCallId);
-  const parent = clean(exec.parentCallId);
-  const call = clean(exec.callId);
-  return Boolean(root && parent && root !== parent || parent && call && parent === call);
-}
-function isNestedToolExecution(exec) {
-  if (!exec) return false;
-  const call = clean(exec.callId);
-  return Boolean(clean(exec.parentCallId) || outerCallIdOf(exec) && outerCallIdOf(exec) !== call);
-}
-function readSealedOuterIds(runtime) {
-  return runtime.sealedOuterCallIds ?? [];
-}
-function sealOuterCallId(runtime, outerId) {
-  if (!outerId) return;
-  runtime.sealedOuterCallIds = [.../* @__PURE__ */ new Set([...readSealedOuterIds(runtime), outerId])].slice(-256);
-}
-function isToolCallSealed(runtime, exec) {
-  const outerId = outerCallIdOf(exec);
-  return Boolean(outerId && readSealedOuterIds(runtime).includes(outerId));
-}
-function throwIfExecutionAborted(exec) {
-  exec?.signal?.throwIfAborted();
-  if (exec?.aborted || exec?.signal?.aborted) throw abortError();
-}
-function foldLifecycleError(reason) {
-  return reason === "aborted" ? abortError() : Error(FOLD_SOLO_ERROR);
-}
-function classifyFoldExecution(exec, options = {}) {
-  const nested = isNestedToolExecution(exec);
-  const callId = clean(exec?.callId);
-  const outerId = outerCallIdOf(exec);
-  const base = { nested, ...outerId ? { outerId } : {} };
-  if (exec?.aborted || exec?.signal?.aborted) return { ...base, allowed: false, reason: "aborted" };
-  if (outerId && options.sealedIds?.includes(outerId)) return { ...base, allowed: false, reason: "sealed-outer" };
-  if (options.parallelGrant) return { ...base, allowed: false, reason: "grant-parallel" };
-  if (options.concurrentFold) return { ...base, allowed: false, reason: "concurrent-fold" };
-  if (!exec) return { ...base, allowed: true };
-  const claimsIdentity = Boolean(
-    exec.callId !== void 0 || exec.rootCallId !== void 0 || exec.parentCallId !== void 0 || exec.siblingCallIds !== void 0 || exec.transport === "host-tool" || exec.transport === "synthetic"
-  );
-  if (!claimsIdentity) return { ...base, allowed: true };
-  if (hasToolExecutionConflict(exec)) return { ...base, allowed: false, reason: "root-call-id-conflict" };
-  if (!callId) return { ...base, allowed: false, reason: "missing-call-id" };
-  if ((exec.siblingCallIds ?? []).some((id) => clean(id) && clean(id) !== callId)) {
-    return { ...base, allowed: false, reason: "sibling-calls" };
-  }
-  if (nested) {
-    const wrapper = clean(exec.parentToolName);
-    if (!wrapper) return { ...base, allowed: false, reason: "missing-wrapper-name" };
-    if (wrapper !== "run_code") return { ...base, allowed: false, reason: "outer-wrapper-mismatch" };
-    if (!outerId || outerId === callId) return { ...base, allowed: false, reason: "root-call-id-conflict" };
-    for (const record2 of exec.priorDispatches ?? []) {
-      if (record2.type && record2.type !== "tool/ptc-dispatch-start" && record2.type !== "tool/ptc-dispatch") continue;
-      const dispatchedId = clean(record2.subCallId) || clean(record2.callId);
-      if ((clean(record2.rootCallId) || outerId) === outerId && dispatchedId !== callId) {
-        return { ...base, allowed: false, reason: "prior-sibling-dispatch" };
-      }
-    }
-  }
-  return { ...base, allowed: true };
-}
-function buildDshToolExec(agent, exec, fallbackCallId) {
-  const innerCallId = clean(exec?.callId) || fallbackCallId;
-  const outerId = outerCallIdOf(exec) || innerCallId;
-  const nested = isNestedToolExecution(exec);
-  return {
-    agent,
-    callId: innerCallId,
-    ...nested ? {
-      rootCallId: outerId,
-      parent: {
-        callId: clean(exec?.parentCallId) || outerId,
-        ...clean(exec?.parentToolName) ? { name: clean(exec?.parentToolName) } : {}
-      }
-    } : {},
-    ...exec?.signal ? { signal: exec.signal } : {}
-  };
-}
-function contextFromMcpMeta(meta) {
-  if (!isRecord3(meta)) return {};
-  const scoped = isRecord3(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
-  const source = scoped ? { ...meta, ...scoped } : meta;
-  const result = {};
-  const transport = source.transport;
-  if (transport === "mcp-direct" || transport === "mcp-call-tool" || transport === "host-tool" || transport === "synthetic") {
-    result.transport = transport;
-  }
-  for (const key of ["callId", "rootCallId", "parentCallId", "parentToolName"]) {
-    const value = clean(source[key]);
-    if (value) result[key] = value;
-  }
-  if (Array.isArray(source.siblingCallIds)) {
-    result.siblingCallIds = source.siblingCallIds.filter((v) => Boolean(clean(v))).map((v) => v.trim());
-  }
-  if (Array.isArray(source.priorDispatches)) {
-    result.priorDispatches = source.priorDispatches.filter(isRecord3).map((record2) => ({
-      ...typeof record2.type === "string" ? { type: record2.type } : {},
-      ...typeof record2.rootCallId === "string" ? { rootCallId: record2.rootCallId } : {},
-      ...typeof record2.subCallId === "string" ? { subCallId: record2.subCallId } : {},
-      ...typeof record2.callId === "string" ? { callId: record2.callId } : {}
-    }));
-  }
-  return result;
 }
 
 // src/host/penro-session.ts
@@ -12228,7 +12508,7 @@ function retryStep(grant, groups) {
   if (!tail?.complete || tail.toolCallCount !== 1 || !call || groups.at(-2)?.startMsgFp !== grant.retryStepFp || ![AGY_CONTEXT_TOOL_NAME, "context", "live_compact_context"].includes(call.name)) return;
   if (JSON.parse(call.arguments)?.action === grant.retryAction) return tail.startIdx + 1;
 }
-function openSession(runtime, groups, settings, totalTokens, id, exec) {
+function openSession(runtime, groups, settings, totalTokens, id, exec, mirrored = false) {
   const events = /* @__PURE__ */ new Map();
   const prices2 = /* @__PURE__ */ new Map();
   const owners = /* @__PURE__ */ new Map();
@@ -12271,7 +12551,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
     seqs.set(group.id, ids);
   }
   const invocationSeq = (groups.at(-1)?.endIdx ?? -1) + 2;
-  if (id) {
+  if (id && !mirrored) {
     const message = {
       role: "assistant",
       content: [{ type: "tool-call", id: outerCallId, name: outerToolName, arguments: "{}" }]
@@ -12414,6 +12694,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
   const state = runtime.state ?? { frozen: settings.frozen, preset };
   state.preset = preset;
   state.frozen = settings.frozen;
+  state.enabled = settings.enabled;
   runtime.state = state;
   const controller = new PenroSessionController(engine, state, pairing);
   Object.assign(controller, {
@@ -12430,7 +12711,10 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
     requestGeneration: 0,
     sealedOuterIds: new Set(readSealedOuterIds(runtime))
   });
-  const agent = { session, options: { maxTokens: runtime.contextWindow - runtime.usableWindow } };
+  const agent = {
+    session,
+    options: { provider: state.provider, maxTokens: runtime.contextWindow - runtime.usableWindow }
+  };
   controller.configure(agent, {
     model: runtime.model,
     contextWindow: runtime.contextWindow,
@@ -12440,7 +12724,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
   runtime.policy = controller.policy;
   runtime.tier = controller.tier;
   const saved = runtime.grant;
-  if (saved && saved.userGroupId === lastUser?.id && saved.window === runtime.contextWindow && (!saved.userFp || saved.userFp === lastUser?.startMsgFp) && !settings.frozen) {
+  if (saved && saved.userGroupId === lastUser?.id && saved.window === runtime.contextWindow && (!saved.userFp || saved.userFp === lastUser?.startMsgFp) && !settings.frozen && settings.enabled !== false && !isBridgeRoute(runtime)) {
     const spans = /* @__PURE__ */ new Map();
     for (const [key, fps] of saved.spans) {
       const current = groups.find((g) => g.id === key);
@@ -12462,6 +12746,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec) {
 }
 function generateStageFoldNotice(runtime, groups, settings, totalTokens) {
   const key = sha256Hex(JSON.stringify([
+    runtime.state?.provider,
     runtime.model,
     runtime.contextWindow,
     runtime.usableWindow,
@@ -12471,7 +12756,7 @@ function generateStageFoldNotice(runtime, groups, settings, totalTokens) {
     settings.frozen === true,
     groups.map((g) => [g.id, g.complete, g.msgFps])
   ]));
-  if (settings.standDown || settings.frozen || !settings.stageFold || runtime.appendOnly || settings.appendOnlyReasoningGuard === "on") {
+  if (settings.standDown || settings.enabled === false || settings.frozen || !settings.stageFold || runtime.appendOnly || settings.appendOnlyReasoningGuard === "on" || isBridgeRoute(runtime)) {
     runtime.grant = null;
     runtime.noticeFingerprint = void 0;
     return;
@@ -12516,16 +12801,30 @@ async function findGroups(runtime, groups, settings, conversationId, queries, ex
 }
 async function executeFold(action, changes, runtime, groups, settings, conversationId, store, exec) {
   throwIfExecutionAborted(exec);
-  if (runtime.grant?.parallel || groups.some((g) => g.tool && !g.complete && g.messages.length <= g.toolCallCount)) {
-    throw Error(FOLD_SOLO_ERROR);
-  }
   const verdict = classifyFoldExecution(exec, {
     parallelGrant: runtime.grant?.parallel,
     sealedIds: readSealedOuterIds(runtime)
   });
-  if (exec && !verdict.allowed) throw foldLifecycleError(verdict.reason);
+  if (!verdict.allowed) {
+    if (verdict.reason === "grant-parallel" || verdict.reason === "sibling-calls") runtime.grant = null;
+    throw foldLifecycleError(verdict.reason);
+  }
+  const tail = groups.at(-1);
+  const matched = tail?.messages[0]?.calls?.find((call) => call.id === verdict.outerId);
+  if (tail && matched && (tail.toolCallCount !== 1 || tail.messages.length !== 1 || tail.messages[0]?.role !== "assistant" || !verdict.nested && ![AGY_CONTEXT_TOOL_NAME, "context", "live_compact_context", "call_mcp_tool", "CallMcpTool"].includes(matched.name))) {
+    runtime.grant = null;
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  if (groups.some((g) => g.tool && !g.complete && g.messages.length <= g.toolCallCount && !(matched && g === tail))) {
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  const observed = runtime.grant?.observedCallId;
+  if (verdict.nested && observed && observed !== verdict.outerId && !exec?.callId?.startsWith("agy-mcp-")) {
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  if (isBridgeRoute(runtime) || !matched && observeMcpBridge(runtime, exec, action)) throw Error(FOLD_BRIDGE_ERROR);
   const total = groups.reduce((sum, g) => sum + g.tokens, 0);
-  const opened = openSession(runtime, groups, settings, total, conversationId, exec);
+  const opened = openSession(runtime, groups, settings, total, conversationId, exec, Boolean(matched));
   const { controller, agent, callId, plans } = opened;
   const { value, staged } = runWithFoldVaultScope(
     { store, conversationId },
@@ -12593,8 +12892,22 @@ async function executeFold(action, changes, runtime, groups, settings, conversat
 
 // src/upstream/penro-route.js
 var present = (value) => typeof value === "string" && value.trim().length > 0;
+var boundApis = /* @__PURE__ */ new Set([
+  "anthropic-messages",
+  "openai-responses",
+  "azure-openai-responses",
+  "openai-codex-responses",
+  "responses",
+  "magpie-responses"
+]);
+function protectedReplay({ source, content: content2 }) {
+  const replay = source?.replayState, response = replay?.response;
+  if (source?.kind !== "model" || response?.kind !== "pi-ai" || response.version !== 2 || !boundApis.has(response.api) || !present(source.provider) || !present(source.model) || response.provider !== source.provider || response.model !== source.model || !Array.isArray(replay.blocks) || replay.blocks.length !== content2.length || !replay.blocks.every((block, i) => block && block.type === content2[i]?.type)) return false;
+  return replay.blocks.some((block) => block.type === "reasoning" && (block.redacted === true || present(block.thinkingSignature)));
+}
 function protectedMessage(message) {
   if (message?.role !== "assistant" || !Array.isArray(message.content)) return false;
+  if (protectedReplay(message)) return true;
   return message.content.some((block) => {
     if (block?.type === "redacted_thinking") return true;
     if (block?.type === "thinking") return present(block.signature);
@@ -12643,10 +12956,47 @@ function configuredAdapter(engine, provider, model) {
   }
   return adapter(engine.listedProviders?.().find((p) => (p.id ?? p.provider) === provider));
 }
+var assistantFields = /* @__PURE__ */ new Set(["id", "role", "source", "content"]);
+var sourceFields = /* @__PURE__ */ new Set(["kind", "provider", "model"]);
+var textFields = /* @__PURE__ */ new Set(["type", "text"]);
+var callFields = /* @__PURE__ */ new Set(["type", "id", "name", "arguments"]);
+var only = (value, fields) => Object.keys(value).every((key) => fields.has(key));
+function plainAssistant(message, matches2) {
+  if (message?.role !== "assistant" || message.source?.kind !== "model" || !matches2(message.source) || !only(message, assistantFields) || !only(message.source, sourceFields) || !Array.isArray(message.content)) return false;
+  return message.content.every((block) => {
+    if (block?.type === "text") return typeof block.text === "string" && only(block, textFields);
+    return block?.type === "tool-call" && present(block.id) && present(block.name) && typeof block.arguments === "string" && only(block, callFields);
+  });
+}
+function continuation(route) {
+  return route?.previousResponseId != null || route?.previous_response_id != null || route?.conversation != null || route?.conversationId != null || route?.conversation_id != null || route?.store === true;
+}
+function plainReplay(agent, request, options, selected, matches2) {
+  const { session } = agent;
+  if (selected === null || selected && !matches2(selected) || continuation(selected) || continuation(agent.options)) return false;
+  const { nodes } = session.surface ?? {};
+  if (!Array.isArray(nodes) || !Number.isSafeInteger(request.generation) || typeof session.eventAt !== "function") return false;
+  const header = session.requestHeader?.()?.config, context = session.requestContext?.();
+  if (!matches2(header) || !matches2(context) || continuation(header) || continuation(context)) return false;
+  if (options) {
+    if (!matches2(options) || !present(session.id) || options.sessionId !== session.id || continuation(options) || !Array.isArray(options.messages) || options.messages.length !== nodes.length || options.messages.some((m) => m?.role === "assistant" ? !plainAssistant(m, matches2) : !["user", "system", "tool"].includes(m?.role))) return false;
+    request.checked = 0;
+  }
+  if (request.checked == null || request.checked > nodes.length) return false;
+  for (let i = request.checked; i < nodes.length; i++) {
+    const event = session.eventAt(nodes[i]);
+    if (!event || event.type === "assistant/message" && !plainAssistant(event.data?.message, matches2)) return false;
+  }
+  request.checked = nodes.length;
+  return true;
+}
 var requests = /* @__PURE__ */ new WeakMap();
-function appendOnlyReason(engine, agent, mode, options, selected) {
-  if (mode === "on") return "forced";
-  if (mode === "off") return null;
+function appendOnlyReason(engine, agent, mode, options, selected, routes = []) {
+  if (mode === "on" || mode === "off") {
+    const previous = requests.get(agent.session);
+    if (previous) previous.checked = void 0;
+    return mode === "on" ? "forced" : null;
+  }
   const { session } = agent;
   let header;
   try {
@@ -12677,31 +13027,72 @@ function appendOnlyReason(engine, agent, mode, options, selected) {
   const model = current.model ?? header.model;
   const matches2 = (route) => route != null && route.model === model && route.provider === provider;
   if (matches2(request) && request.protected || protectedSurface(session)) return "protected-replay";
+  if (!options && request?.checked != null && !matches2(request)) return "responses";
   if (!reasoningModel(model)) return null;
   const api = adapter(current) ?? (matches2(request) ? request.api : void 0) ?? (matches2(header) ? adapter(header) : void 0) ?? (matches2(agent.options) ? adapter(agent.options) : void 0) ?? configuredAdapter(engine, provider, model) ?? provider;
-  return /^(?:openai-|magpie-)?responses$/i.test(api) ? "responses" : null;
+  const declared = present(provider) && present(model) && routes.some(matches2);
+  if (!/^(?:openai-|magpie-)?responses$/i.test(api)) return declared && api === provider ? "responses" : null;
+  if (declared && matches2(request)) {
+    try {
+      if (plainReplay(agent, request, options, selected, matches2)) return null;
+    } catch {
+    }
+  }
+  if (request) request.checked = void 0;
+  return "responses";
 }
 
 // src/host/route.ts
-function requestGuard(contents, settings, model, envelope) {
-  const messages = contents.filter((m) => m.role === "model").map((m) => ({
-    role: "assistant",
-    content: m.parts.filter((p) => !p.functionResponse && !p.functionCall).map(
-      (p) => p.thought ? { ...p, type: "reasoning", signature: p.thoughtSignature ?? p.signature } : p
-    )
-  }));
-  return appendOnlyReason({}, { session: {} }, settings.appendOnlyReasoningGuard, {
-    model,
-    provider: envelope?.provider,
-    api: envelope?.api ?? envelope?.apiType,
-    messages
-  });
+function replayBlock(part) {
+  if (part.thought || typeof part.thoughtSignature === "string" && part.thoughtSignature.trim()) {
+    return { ...part, type: "reasoning", signature: part.thoughtSignature || part.signature };
+  }
+  if (part.functionCall) {
+    const { functionCall, ...extra } = part;
+    const { id, name, args, ...opaque } = functionCall;
+    if (Object.keys(extra).length || Object.keys(opaque).length) return part;
+    return { type: "tool-call", id, name, arguments: JSON.stringify(args ?? {}) };
+  }
+  return typeof part.text === "string" ? { type: "text", ...part } : part;
 }
-function resolveRequestEngine(settings, codeAssist) {
+function replayMessage(message) {
+  const { role, parts, ...metadata } = message;
+  if (role !== "model") return { role };
+  if (parts.length && parts.every((part) => part.functionResponse && Object.keys(part).length === 1)) {
+    return { role: "tool" };
+  }
+  return { ...metadata, role: "assistant", content: parts.map(replayBlock) };
+}
+function requestGuard(contents, settings, model, envelope, sessionId) {
+  const messages = contents.map(replayMessage);
+  const route = {
+    ...envelope,
+    model,
+    provider: envelope?.provider ?? envelope?.request?.provider,
+    api: envelope?.api ?? envelope?.apiType ?? envelope?.request?.api ?? envelope?.request?.apiType
+  };
+  const session = {
+    id: sessionId,
+    requestHeader: () => ({ config: route }),
+    requestContext: () => ({ ...route, ...envelope?.request }),
+    surface: { contentGeneration: 0, nodes: messages.map((_, index) => index) },
+    eventAt(index) {
+      const message = messages[index];
+      return { type: message?.role === "assistant" ? "assistant/message" : "message", data: { message } };
+    }
+  };
+  return appendOnlyReason({}, { session }, settings.appendOnlyReasoningGuard, {
+    ...route,
+    sessionId: envelope?.sessionId ?? envelope?.session_id,
+    messages
+  }, void 0, settings.statelessResponsesRoutes);
+}
+function resolveRequestEngine(settings, codeAssist, provider, cacheObserved = false) {
   const baseURL = codeAssist ? settings.codeAssistUpstream : settings.geminiApiUpstream;
   return resolveEngine({
     baseURL,
-    provider: baseURL.toLowerCase().includes("strata") ? "strata" : "",
+    provider: baseURL.toLowerCase().includes("strata") ? "strata" : provider ?? (codeAssist ? "antigravity" : "gemini"),
+    cacheObserved,
     engineMode: settings.engineMode ?? settings.engine,
     env: {}
   });
@@ -12709,9 +13100,6 @@ function resolveRequestEngine(settings, codeAssist) {
 
 // src/cutter/gemini-planner.ts
 var MAX_ORDINARY_WINDOWS = 8;
-function isPruneMarkedText(text) {
-  return text.includes(PRUNE_MARKER);
-}
 function computeCutSpanHash(span) {
   return sha256Hex(JSON.stringify(span.map((m) => ({ role: m.role, parts: m.parts }))));
 }
@@ -13066,13 +13454,18 @@ function selectNewestGeminiChunk(working, settings, options) {
         toolNames.add(p.functionResponse.name);
         const callId = p.functionResponse.id || p.functionResponse.name || "seq_" + (idx + 1);
         if (!toolMessages.some((tm) => tm.toolCallId === callId)) {
-          toolMessages.push({ toolCallId: callId, content: [{ type: "text", text }] });
+          const missingRaw = hasPruneMarker(text) && !options.hasRaw(callId);
+          toolMessages.push({ toolCallId: callId, missingRaw, content: [{ type: "text", text }] });
         }
       }
     }
   }
   const tempCutId = options.turnEnd?.id ?? crypto3.randomUUID().slice(0, 12);
-  const pointersBlock = checkpointPointers(tempCutId, toolMessages).text;
+  const missing = toolMessages.filter((message) => message.missingRaw);
+  const pointersBlock = [
+    checkpointPointers(tempCutId, toolMessages).text,
+    ...missing.map((message) => `\u65E0\u5B8C\u6574\u5907\u4EFD [${message.toolCallId}]`)
+  ].join("\n");
   const assemble = (b) => SPINE_CHECKPOINT_PREAMBLE + "\n\n" + SPINE_EXTRACT_MARK + "\n" + (b.startsWith(SPINE_EXTRACT_MARK + "\n") ? b.slice(SPINE_EXTRACT_MARK.length + 1) : b) + "\n" + pointersBlock;
   let bodyText = selected.card.text;
   let framedText = assemble(bodyText);
@@ -13172,14 +13565,15 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   }
   const conversationKey = resolveAndBindConversationKey(payload, origContents, store);
   settings = effectiveSessionSettings(settings, conversationKey);
-  if (settings.frozen) {
+  if (settings.enabled === false || settings.frozen) {
+    const reason = settings.enabled === false ? "session-disabled" : "frozen";
     const tokens = headerTokens + surfaceTokens(origContents);
     logSpineDecisionJsonl(settings.shadowDir, {
       conversationKey,
       phase: "cut-skip",
       trigger: hasFunctionResponse3(origContents.at(-1)) ? "mid-turn" : "turn-end",
       result: "skipped",
-      reason: "frozen",
+      reason,
       tokensBefore: tokens
     });
     return {
@@ -13192,7 +13586,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       stageFoldNoticeAttached: false,
       beforeTokens: tokens,
       afterTokens: tokens,
-      skipReason: "frozen"
+      skipReason: reason
     };
   }
   if (conversationKey === "session-empty") {
@@ -13293,9 +13687,15 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       afterTokens: headerTokens + surfaceTokens(sent)
     };
   }
-  const guard = requestGuard(origContents, settings, activeModel, payload);
+  const guard = requestGuard(origContents, settings, activeModel, payload, conversationKey);
   penro.appendOnly = Boolean(guard);
-  const route = resolveRequestEngine(settings, env.isCodeAssistV1Internal);
+  if (guard) penro.grant = null;
+  const suppliedProvider = payload.provider ?? payload.request?.provider;
+  const provider = typeof suppliedProvider === "string" ? suppliedProvider : env.isCodeAssistV1Internal ? "antigravity" : "gemini";
+  setFoldProvider(penro, suppliedProvider ?? (urlPath ? provider : void 0));
+  const route = resolveRequestEngine(settings, env.isCodeAssistV1Internal, provider, penro.observedCache);
+  const config = { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow };
+  const session = { requestHeader: () => ({ config }), requestContext: () => config };
   settings = { ...settings, engine: route.engine };
   let working = cloneContents(origContents);
   const isFirstObservedStep = !penro.wireFingerprint && !sess.lastTurnAnchorFp && penro.steps === 0;
@@ -13361,7 +13761,8 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     }
   }
   observeAssistantSteps(penro, working, fingerprints, settings.shadowDir);
-  applyBridgeIngress(working, sess, settings, store, penro);
+  const pressureLimit = guard ? routePressureLimit({ session }, settings, config) : 0;
+  applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit });
   const priorCuts = guard ? [] : store.listCuts(conversationKey).filter(
     (cut) => cut.triggerType === "stage-fold" ? settings.stageFold : settings.localCut
   );
@@ -13528,6 +13929,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     });
     return finalizeAndMaybeAttachFoldNotice(0, "above-big-gate");
   }
+  const hasRaw = (callId) => Boolean(store.getScopedBlob(`raw:${callId}`, conversationKey, false));
   const writeChunk = (chunk, trigger) => {
     const startMsgFp = fingerprintContent(working[chunk.startIdx]);
     const endMsgFp = fingerprintContent(working[chunk.endIdx]);
@@ -13570,9 +13972,8 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
           if (ingress.rawText === rawToolText || rawToolText.includes(`[shadow:${ingress.refId}]`)) continue;
           return { ok: false, saved: 0, rewrite, reason: "ingress-ref-conflict" };
         }
-        if (isPruneMarkedText(rawToolText)) {
-          sess.shadowWarnedOnce = true;
-          return { ok: false, saved: 0, rewrite, reason: "raw-already-pruned" };
+        if (tm.missingRaw) {
+          continue;
         }
         blobs.push({
           refId: `raw:${tm.toolCallId}`,
@@ -13645,7 +14046,9 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       });
       return { ok: false, saved: 0, rewrite: 0, reason };
     };
-    if (effectiveSessionSettings(settings, conversationKey).frozen) return skip("frozen");
+    const active = effectiveSessionSettings(settings, conversationKey);
+    if (active.enabled === false) return skip("session-disabled");
+    if (active.frozen) return skip("frozen");
     const first = cutNotes.length === 0;
     if (first && sess.lastCutStep === sess.stepCountEst) return skip("step-already-committed");
     const reservation = first ? reserveStep({ id: store.dbPath + "\0" + conversationKey }, trigger, sess.stepCountEst) : null;
@@ -13690,6 +14093,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     sess.lastMidTurnAttemptStep = sess.stepCountEst;
     const diagnostics = {};
     const chunk = selectNewestGeminiChunk(working, settings, {
+      hasRaw,
       midTurn: true,
       drain: true,
       totalTokens: currentTokens,
@@ -13769,10 +14173,9 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const urgentLocal = turnSurfaceTokensInitial >= URGENT_TOKENS && turnSurfaceTokensInitial > settings.keepRoundTokens;
   const drain = route.engine === "local" ? urgentLocal || Boolean(proxy && projected) : projected || turnSurfaceTokensInitial >= URGENT_TOKENS;
   const turnSettings = proxy && !urgentLocal ? { ...settings, engine: "cloud" } : settings;
-  const provider = payload.provider ?? (env.isCodeAssistV1Internal ? "code-assist" : "gemini");
-  const config = { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow };
-  const session = { requestHeader: () => ({ config }), requestContext: () => config };
-  const floor = turnEndGainFloor({ session }, settings, readSettingsForPlanner(settings), turnSurfaceTokensInitial, growth);
+  const plannerSettings = readSettingsForPlanner(settings);
+  const floor = turnEndGainFloor({ session }, settings, plannerSettings, turnSurfaceTokensInitial, growth);
+  const maxRewriteRatio = (route.engine === "cloud" || proxy) && settings.turnEndMinGain == null && roomToDefer({ session }, settings, plannerSettings, turnSurfaceTokensInitial, growth) ? 8 : 0;
   let turnEndCutsCommitted = 0;
   let lastTurnEndSkipReason;
   for (let pass = 0; pass < MAX_ORDINARY_WINDOWS; pass++) {
@@ -13786,8 +14189,9 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       break;
     }
     const diagnostics = {};
-    const turnEnd = pass === 0 && floor > 0 ? { id: crypto3.randomUUID().slice(0, 14), minGain: floor } : void 0;
+    const turnEnd = pass === 0 && (floor || maxRewriteRatio) ? { id: crypto3.randomUUID().slice(0, 14), minGain: floor, maxRewriteRatio } : void 0;
     const chunk = selectNewestGeminiChunk(working, turnSettings, {
+      hasRaw,
       midTurn: false,
       turnEnd,
       drain,
@@ -13809,7 +14213,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     if (turnEnd?.following) {
       const saved = chunk.tokens - chunk.framedTokens;
       const batch = projectedDrain(turnTokens, chunk, saved, turnEnd.following);
-      if (saved > 0 && lowGainBatch(batch, floor)) {
+      if (saved > 0 && lowGainBatch(batch, turnEnd)) {
         lastTurnEndSkipReason = "turn-end-low-gain";
         break;
       }
@@ -13831,6 +14235,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     }
     turnEndCutsCommitted++;
     if (!drain) break;
+    if (settings.statelessResponsesRoutes?.length && requestGuard(working, settings, activeModel, payload)) break;
   }
   restoreTrailingSuffix();
   if (turnEndCutsCommitted > 0) {
@@ -13873,8 +14278,8 @@ import path6 from "node:path";
 // src/upstream/source.json
 var source_default = {
   repository: "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
-  version: "1.3.0",
-  revision: "7d8e09b1b94831970fd31526c86d8ad23a591e73",
+  version: "1.3.1",
+  revision: "e48a8f404c15f4d06e39dce4675bfd4d94c0c956",
   tokenMeter: {
     package: "@deepseek-ai/dsh-token-meter",
     version: "0.3.0-rc.5",
@@ -13883,24 +14288,26 @@ var source_default = {
   },
   files: {
     "cooldown.js": "bb1be04e1a0094cf078781a644b1eda830caa967",
-    "index.js": "9f1c8ba879c6db18cfe4c41f80adc8d0cd9971b9",
-    "penro-controls.js": "0dff003f39b902407dc27500809242b77e23310d",
+    "index.js": "6c88d73cac0bbf378d8e68ae357933e3756582f7",
+    "penro-controls.js": "b9a4b08aebe9e6c375fbaad5b0d20a31fad8c14c",
     "penro-economics.js": "8e35483a1841fcefb2a75f2081527bc1b114d93c",
-    "penro-estimators.js": "34669f0b7eac39bd74b22b9aee943277843c416e",
-    "penro-fold.js": "8b1b323f080446880eae4319c48dfc4f500471a7",
+    "penro-estimators.js": "14465caaf1e77bdc9631209a85e9f43749757e21",
+    "penro-fold.js": "4a3fc01556e45fabec860c1e41abe69bbaa17b6d",
+    "penro-history.js": "31a9686a457b7fe92f3a819ebe086e497a0b33de",
     "penro-ids.js": "af6d61c5a2fadb5308a2a4e1c14838548c4b4160",
-    "penro-ingress.js": "f5292b188acd1bf87bf64ab8fb25f3b5f4b6a51f",
+    "penro-ingress.js": "e4aba3c5202306588f51f4135a3a8c4f19d4e1e5",
     "penro-inheritance.js": "1b45a281f5baa9cecf79e513edd8a371b74b53fe",
     "penro-policy.js": "ef2aeb44f74186e932df78bcb8b6e23308562e13",
     "penro-presets.js": "c51a9d841e25b38595fe58dc5875fd629373056b",
-    "penro-rates.js": "47226afd63e8eec36a02894c69ec8d9f94f8a4f3",
+    "penro-rates.js": "de041f6d8826405049d9ea82faa5e084adc4ad62",
     "penro-read-targets.js": "51b1e0c9f80035efa7623ddbe02cbd25bf7065a8",
-    "penro-route.js": "616c2aff8858cd4aab4940cd028cc14551707aa8",
+    "penro-route.js": "1521022ccd7f410ccf43d1b8104b299a5972400f",
     "penro-structure-view.js": "598041b0ec68994a50fa8b4ccd625a5852e372b7",
-    "penro-vault.js": "953c6f016d2167ac19a8585db79daea41a363892",
-    "plan.js": "a783ce18d2523c22f9d39df87de5af87a346d3cd",
-    "raw.js": "642a6575a407e2af6a3acd01828e4a36f0baf23f",
-    "settings.js": "23c37349085f044766d5630b4c2002e04f213d73",
+    "penro-vault.js": "68f619a9764e2220117bcdc6a1e13659f17005d2",
+    "plan.js": "7937b638ab972c4c9b2bcbd1290f987cf52c3b52",
+    "prune-marker.js": "4bcd6a63a7f19c547952c8cd25ed3117e47aa978",
+    "raw.js": "248b065ab31de9bc63bb2bd49498ffc8331424cf",
+    "settings.js": "6b44388d8e152c2d8794024891622293fd0ad0c7",
     "shadow.js": "6dac5039d3e9ae3fbc54681c5b3ae9f3007a4051",
     "thunder.js": "3932da0a09019d9d347379d6b3599d581d3a3bff"
   }
@@ -14248,6 +14655,30 @@ function extractSavedTokensFromMeta(metaJson) {
     return 0;
   }
 }
+var INGRESS_REPLAY_WINDOW = 1024;
+function emptyIngressHistory() {
+  return { offloads: 0, savedTokens: 0, recent: {} };
+}
+function retainIngress(history, ref, saved) {
+  if (Object.hasOwn(history.recent, ref)) return;
+  history.offloads++;
+  history.savedTokens += saved;
+  history.recent[ref] = saved;
+  const refs = Object.keys(history.recent);
+  if (refs.length > INGRESS_REPLAY_WINDOW) delete history.recent[refs[0]];
+}
+function mergeIngress(target, source) {
+  target.offloads += source.offloads;
+  target.savedTokens += source.savedTokens;
+  for (const [ref, saved] of Object.entries(source.recent)) {
+    if (Object.hasOwn(target.recent, ref)) {
+      target.offloads--;
+      target.savedTokens -= saved;
+    }
+  }
+  const merged = { ...source.recent, ...target.recent };
+  target.recent = Object.fromEntries(Object.entries(merged).slice(-INGRESS_REPLAY_WINDOW));
+}
 function sliceBlobText(blob, opts, catalogOnly, range) {
   let meta = {};
   try {
@@ -14413,6 +14844,11 @@ var SqliteSpineStore = class {
 
       CREATE INDEX IF NOT EXISTS idx_blobs_conv ON shadow_blobs(conversation_id, created_at);
       CREATE INDEX IF NOT EXISTS idx_blobs_lru  ON shadow_blobs(created_at, total_bytes);
+
+      CREATE TABLE IF NOT EXISTS evicted_ingress (
+        conversation_id TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL
+      ) STRICT;
 
       CREATE TABLE IF NOT EXISTS spine_cuts (
         seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -14590,6 +15026,13 @@ var SqliteSpineStore = class {
                AND ref_id IN (SELECT ref_id FROM shadow_blobs WHERE conversation_id = ?)`
         ).run(a, c);
         this.db.prepare("UPDATE shadow_blobs SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
+        const source = this.ingressHistory(a);
+        if (source) {
+          const target = this.ingressHistory(c) ?? emptyIngressHistory();
+          mergeIngress(target, source);
+          this.writeIngressHistory(c, target);
+          this.db.prepare("DELETE FROM evicted_ingress WHERE conversation_id = ?").run(a);
+        }
         this.db.prepare("UPDATE spine_cuts SET conversation_key = ? WHERE conversation_key = ?").run(c, a);
         this.db.prepare("UPDATE pending_stage_folds SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
         this.db.prepare("UPDATE OR IGNORE session_checkpoints SET conversation_id = ? WHERE conversation_id = ?").run(c, a);
@@ -14620,9 +15063,10 @@ var SqliteSpineStore = class {
     const row = this.db.prepare(
       `SELECT 1 AS present FROM session_state WHERE conversation_id = ?
          UNION ALL SELECT 1 AS present FROM shadow_blobs WHERE conversation_id = ?
+         UNION ALL SELECT 1 AS present FROM evicted_ingress WHERE conversation_id = ?
          UNION ALL SELECT 1 AS present FROM spine_cuts WHERE conversation_key = ?
          LIMIT 1`
-    ).get(canonical, canonical, canonical);
+    ).get(canonical, canonical, canonical, canonical);
     return Boolean(row);
   }
   forkLineageLookup() {
@@ -14811,7 +15255,7 @@ var SqliteSpineStore = class {
       const existingRawRow = this.db.prepare("SELECT raw_text, sha256, byte_len, meta_json FROM shadow_blobs WHERE conversation_id = ? AND ref_id = ?").get(canonicalConv, input.refId);
       let clean2 = input.rawText;
       if (isRawToolArchive(input.refId, input.meta)) {
-        if (clean2.includes(PRUNE_MARKER)) {
+        if (hasPruneMarker(clean2)) {
           if (!existingRawRow) return { ok: false, reason: "archive-already-pruned" };
           const prior = String(existingRawRow.raw_text);
           if (prunedTextContradictsOriginal(clean2, prior)) {
@@ -15369,7 +15813,7 @@ var SqliteSpineStore = class {
       for (const r of liveRows) {
         if (typeof r.conversation_id === "string") protectedConvs.add(r.conversation_id);
       }
-      const allBlobs = this.db.prepare("SELECT rowid, conversation_id, ref_id, total_bytes, meta_json FROM shadow_blobs ORDER BY created_at ASC, rowid ASC").all();
+      const allBlobs = this.db.prepare("SELECT rowid, conversation_id, kind, ref_id, total_bytes, meta_json FROM shadow_blobs ORDER BY created_at ASC, rowid ASC").all();
       const cutRefs = this.db.prepare("SELECT conversation_key, cut_id, card_text FROM spine_cuts").all().map((cr) => ({ conversationKey: String(cr.conversation_key), cutId: String(cr.cut_id), cardText: String(cr.card_text) }));
       const protectedPairs = protectedArchiveRefs(cutRefs, allBlobs.map((b) => ({
         conversationId: String(b.conversation_id),
@@ -15385,20 +15829,28 @@ var SqliteSpineStore = class {
           continue;
         }
         const tb = Number(b.total_bytes ?? 0);
-        victims.push({ rowid: b.rowid, bytes: tb });
+        victims.push(b);
         evictableBytes += tb;
       }
       if (currentBytes - evictableBytes > targetBytes) {
         return { ok: false, evictedCount: 0, remainingBytes: currentBytes };
       }
       let evictedCount = 0;
+      const histories = /* @__PURE__ */ new Map();
       const delStmt = this.db.prepare("DELETE FROM shadow_blobs WHERE rowid = ?");
       for (const v of victims) {
         if (currentBytes <= targetBytes) break;
+        if (v.kind === "ingress" && String(v.ref_id).startsWith("ingress:")) {
+          const id = String(v.conversation_id);
+          const history = histories.get(id) ?? this.ingressHistory(id) ?? emptyIngressHistory();
+          retainIngress(history, String(v.ref_id), extractSavedTokensFromMeta(String(v.meta_json)));
+          histories.set(id, history);
+        }
         delStmt.run(v.rowid);
-        currentBytes -= v.bytes;
+        currentBytes -= Number(v.total_bytes);
         evictedCount++;
       }
+      for (const [id, history] of histories) this.writeIngressHistory(id, history);
       if (evictedCount > 0) {
         try {
           this.db.exec("PRAGMA incremental_vacuum(64);");
@@ -15406,7 +15858,8 @@ var SqliteSpineStore = class {
         }
       }
       return { ok: currentBytes <= targetBytes, evictedCount, remainingBytes: Math.max(0, currentBytes) };
-    } catch {
+    } catch (error) {
+      if (this.transactionDepth) throw error;
       return { ok: false, evictedCount: 0, remainingBytes: targetBytes + 1 };
     }
   }
@@ -15442,12 +15895,30 @@ var SqliteSpineStore = class {
       bytes: Number(row.byte_len)
     })));
   }
+  ingressHistory(id) {
+    const row = this.db.prepare("SELECT state_json FROM evicted_ingress WHERE conversation_id = ?").get(id);
+    return row ? JSON.parse(String(row.state_json)) : void 0;
+  }
+  writeIngressHistory(id, history) {
+    this.db.prepare(`INSERT INTO evicted_ingress (conversation_id, state_json) VALUES (?, ?)
+      ON CONFLICT(conversation_id) DO UPDATE SET state_json = excluded.state_json`).run(id, JSON.stringify(history));
+  }
   sessionIngress(id) {
+    const canonical = this.resolveCanonicalSessionId(id);
     const rows = this.db.prepare(`
-      SELECT meta_json FROM shadow_blobs
-      WHERE conversation_id = ? AND kind = 'ingress' AND ref_id LIKE 'ingress:%'`).all(id);
-    const savedTokens = rows.reduce((sum, row) => sum + extractSavedTokensFromMeta(String(row.meta_json)), 0);
-    return { offloads: rows.length, savedTokens };
+      SELECT NULL AS ref_id, state_json AS meta_json FROM evicted_ingress WHERE conversation_id = ?
+      UNION ALL
+      SELECT ref_id, meta_json FROM shadow_blobs
+      WHERE conversation_id = ? AND kind = 'ingress' AND ref_id GLOB 'ingress:*'`).all(canonical, canonical);
+    const summary = rows.find((row) => row.ref_id === null);
+    const history = summary ? JSON.parse(String(summary.meta_json)) : emptyIngressHistory();
+    let { offloads, savedTokens } = history;
+    for (const row of rows) {
+      if (row.ref_id === null || Object.hasOwn(history.recent, String(row.ref_id))) continue;
+      offloads++;
+      savedTokens += extractSavedTokensFromMeta(String(row.meta_json));
+    }
+    return { offloads, savedTokens };
   }
   getStats(settings) {
     const byKind = {
@@ -15638,6 +16109,7 @@ var FileSpineStore = class {
       const forkLineages = parsed.forkLineages && typeof parsed.forkLineages === "object" && !Array.isArray(parsed.forkLineages) ? parsed.forkLineages : {};
       return {
         blobs: parsed.blobs ?? {},
+        evictedIngress: parsed.evictedIngress,
         cuts: parsed.cuts ?? [],
         pendingFolds: parsed.pendingFolds ?? {},
         aliases: parsed.aliases ?? {},
@@ -15667,6 +16139,13 @@ var FileSpineStore = class {
         if (existing && existing.sha256 !== b.sha256) return;
       }
       state.aliases[a] = c;
+      const receipts = state.evictedIngress;
+      const source = receipts?.["session:" + a];
+      if (receipts && source) {
+        const target = receipts["session:" + c] ??= emptyIngressHistory();
+        mergeIngress(target, source);
+        delete receipts["session:" + a];
+      }
       if (state.checkpoints["session:" + a]) {
         state.checkpoints["session:" + c] ??= state.checkpoints["session:" + a];
         delete state.checkpoints["session:" + a];
@@ -15703,7 +16182,7 @@ var FileSpineStore = class {
     const canonical = this.resolveCanonicalSessionId(id);
     const state = this.readState();
     if (state.sessions && Object.prototype.hasOwnProperty.call(state.sessions, canonical)) return true;
-    return Object.values(state.blobs).some((b) => b.conversationId === canonical) || state.cuts.some((c) => c.conversationKey === canonical);
+    return Boolean(state.evictedIngress?.["session:" + canonical]) || Object.values(state.blobs).some((b) => b.conversationId === canonical) || state.cuts.some((c) => c.conversationKey === canonical);
   }
   forkLineageLookupFromState(forkLineages) {
     const cache = /* @__PURE__ */ new Map();
@@ -15913,7 +16392,7 @@ var FileSpineStore = class {
       const existing = state.blobs[key] || pending.find((p) => p.key === key)?.record;
       let clean2 = input.rawText;
       if (isRawToolArchive(input.refId, input.meta)) {
-        if (clean2.includes(PRUNE_MARKER)) {
+        if (hasPruneMarker(clean2)) {
           if (!existing) return { ok: false, reason: "archive-already-pruned" };
           if (prunedTextContradictsOriginal(clean2, existing.rawText)) {
             return { ok: false, reason: "duplicate-tool-call-id" };
@@ -15976,7 +16455,7 @@ var FileSpineStore = class {
       for (const [k, b] of entries) {
         if (total <= this.maxBytes) break;
         if (protectedConvs.has(b.conversationId) || protectedPairs.has(this.blobKey(b.conversationId, b.refId))) continue;
-        delete state.blobs[k];
+        this.evictBlob(state, k, b);
         total -= this.totalEntryBytes(b);
       }
       if (total > this.maxBytes) return { ok: false, reason: "eviction-failed" };
@@ -16165,6 +16644,14 @@ var FileSpineStore = class {
   evictToBudget(targetBytes, protectedConversationId) {
     return this.withFileLock(() => this.evictToBudgetLocked(targetBytes, protectedConversationId));
   }
+  evictBlob(state, key, blob) {
+    if (blob.kind === "ingress" && blob.refId.startsWith("ingress:")) {
+      state.evictedIngress ??= {};
+      const history = state.evictedIngress["session:" + blob.conversationId] ??= emptyIngressHistory();
+      retainIngress(history, blob.refId, extractSavedTokensFromMeta(blob.metaJson));
+    }
+    delete state.blobs[key];
+  }
   evictToBudgetLocked(targetBytes, protectedConversationId) {
     const state = this.readState();
     const entries = Object.entries(state.blobs).sort(([, a], [, b]) => a.createdAt - b.createdAt);
@@ -16189,7 +16676,7 @@ var FileSpineStore = class {
     let evicted = 0;
     for (const [k, b] of victims) {
       if (total <= targetBytes) break;
-      delete state.blobs[k];
+      this.evictBlob(state, k, b);
       total -= this.totalEntryBytes(b);
       evicted++;
     }
@@ -16219,11 +16706,17 @@ var FileSpineStore = class {
     return archivePointers(blobs.map((blob) => ({ target: blob.refId, tool: blob.toolName, bytes: blob.byteLen })));
   }
   sessionIngress(id) {
-    const entries = Object.values(this.readState().blobs).filter((b) => b.conversationId === id && b.kind === "ingress" && b.refId.startsWith("ingress:"));
-    return {
-      offloads: entries.length,
-      savedTokens: entries.reduce((sum, b) => sum + extractSavedTokensFromMeta(b.metaJson), 0)
-    };
+    const state = this.readState();
+    const canonical = state.aliases[id] ?? id;
+    const history = state.evictedIngress?.["session:" + canonical] ?? emptyIngressHistory();
+    let { offloads, savedTokens } = history;
+    for (const blob of Object.values(state.blobs)) {
+      if (blob.conversationId !== canonical || blob.kind !== "ingress" || !blob.refId.startsWith("ingress:")) continue;
+      if (Object.hasOwn(history.recent, blob.refId)) continue;
+      offloads++;
+      savedTokens += extractSavedTokensFromMeta(blob.metaJson);
+    }
+    return { offloads, savedTokens };
   }
   getStats(settings) {
     const state = this.readState();
@@ -16580,17 +17073,25 @@ function describeRoute(route) {
 async function probeBridgeHealth(port, timeoutMs = 450, shadowDir = resolveSpineHome()) {
   return probeListener(port, timeoutMs, shadowDir);
 }
-async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
+var mixedWorkerDigests = /* @__PURE__ */ new Set([
+  "ab3baf98ad65896a80d644d3f09386aeb785bc332293eff5967ee4d3066809e6",
+  "28dd07bac96c2105b3153083d69f357ef4cd3b776f582c0ea28e6303c0d59f7e"
+]);
+function probeStartupCandidate(port, dir, instance) {
+  return probeListener(port, 1500, dir, void 0, instance);
+}
+async function probeListener(port, timeoutMs, shadowDir, legacyAgent, startupId) {
   const offline = { alive: false, port };
   let record2;
   try {
     const scoped = clientScope();
     record2 = JSON.parse(fs10.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
-    if (scoped && (record2.instance !== scoped.instance || legacyAgent)) return offline;
+    if (!record2 || scoped && (record2.instance !== scoped.instance || legacyAgent)) return offline;
     if (record2.port !== port || !processExists(record2.pid)) return offline;
     if (legacyAgent && (scoped || record2.pid === process.pid || record2.instance !== void 0 || record2.host !== "127.0.0.1" || !validTimestamp(record2.startedAt))) return offline;
-  } catch {
-    return offline;
+  } catch (error) {
+    if (!startupId || error.code !== "ENOENT") return offline;
+    record2 = void 0;
   }
   return new Promise((resolve4) => {
     const req = http.get({
@@ -16613,7 +17114,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
       res.on("end", () => {
         try {
           const info = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          if (res.statusCode !== 200 || info.ok !== true || info.service !== "agy-live-compact-bridge" || info.pid !== record2.pid || typeof info.version !== "string" || info.instance !== record2.instance) {
+          if (res.statusCode !== 200 || info.ok !== true || info.service !== "agy-live-compact-bridge" || typeof info.version !== "string" || info.instance !== (record2 ? record2.instance : startupId) || (record2 ? info.pid !== record2.pid : info.owner !== "startup" || info.liveUpgrade !== true || !mixedWorkerDigests.has(info.bundleDigest) || !Number.isSafeInteger(info.pid) || info.pid <= 1)) {
             resolve4(offline);
             return;
           }
@@ -16639,6 +17140,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent) {
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : void 0,
             idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : void 0,
             liveUpgrade: info.liveUpgrade === true,
+            ...startupId && { bundleDigest: info.bundleDigest, missingRecord: !record2 },
             updateAvailable: !!diskDigest && typeof info.bundleDigest === "string" && info.bundleDigest !== diskDigest,
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : void 0,
             mode: typeof info.mode === "string" ? info.mode : void 0,
@@ -17459,7 +17961,7 @@ function latestUserAnchor(contents) {
 function evaluateHookFoldNotice(params) {
   const { transcriptPath, input, settings, sess, model } = params;
   const cleanOutput = params.outputResult;
-  if (!settings.stageFold || settings.standDown || settings.frozen) {
+  if (!settings.stageFold || settings.standDown || settings.frozen || settings.enabled === false) {
     return { text: cleanOutput, attachedNotice: false };
   }
   if (sess.gatewayActiveUntil > Date.now()) {
@@ -17496,6 +17998,7 @@ function evaluateHookFoldNotice(params) {
       void 0,
       sess.penroStateJson
     );
+    setFoldProvider(runtime, input?._meta?.provider);
     for (let i = rawSteps.length - 1; i >= 0; i--) {
       const s = rawSteps[i];
       if (s.type !== "PLANNER_RESPONSE") continue;
@@ -17546,7 +18049,7 @@ function available(store, sessionId, target) {
   const match = /^(ingress|cut|fold):(.+)$/.exec(target);
   return !!match && validArchiveId(match[1], match[2]) && target !== "fold:index" && !!store.getScopedBlob(target, sessionId, false);
 }
-function checkpointTool(store, sessionId, args, frozen) {
+function checkpointTool(store, sessionId, args, settings) {
   if (args.summary === void 0) {
     const anchor2 = store.updateCheckpoint(sessionId, (state) => state.anchor);
     if (!anchor2 || args.target !== void 0 && args.target !== "checkpoint" && args.target !== anchor2.target) {
@@ -17554,7 +18057,8 @@ function checkpointTool(store, sessionId, args, frozen) {
     }
     return anchor2;
   }
-  if (frozen) throw Error("Live Compact is frozen for this session");
+  if (settings.enabled === false) throw Error("Live Compact is disabled for this session");
+  if (settings.frozen) throw Error("Live Compact is frozen for this session");
   if (typeof args.summary !== "string" || !args.summary.trim() || args.target !== void 0) {
     throw Error("Provide a nonempty checkpoint summary");
   }
@@ -18568,7 +19072,7 @@ async function dispatchHook(event, input) {
     }
     let output = {};
     const active = effectiveSessionSettings(settings, conversationId);
-    if (event === "post-tool-use" && !active.frozen) {
+    if (event === "post-tool-use" && !paused(active)) {
       if (!bridgeActive) sess.stepCountEst = Math.max(sess.stepCountEst, (input.stepIdx ?? 0) + 1);
       output = onToolResult(input, sess, active, store);
     }
@@ -18580,12 +19084,13 @@ async function dispatchHook(event, input) {
         try {
           const { action, preset } = controlCommand(match[1] ?? "");
           const status = await applySessionControl(store, settings, conversationId, action, preset);
-          text = "Live Compact " + JSON.stringify(status);
+          text = formatSessionStatus(status);
         } catch {
-          text = "Live Compact command failed. Use status, freeze, unfreeze or preset latest|paper-v1|experimental.";
+          text = CONTROL_USAGE;
         }
         return { injectSteps: [{ systemMessage: { systemMessage: text } }] };
       }
+      if (active.enabled === false) return {};
       const message = checkpointMessage(store, sess, active, input.transcriptPath);
       if (message) return { injectSteps: [{ systemMessage: { systemMessage: message } }] };
     }
@@ -19140,6 +19645,7 @@ function extractGeminiUsageMetadata(rawText) {
 }
 function inspectGeneration(rawText, checkpoint2 = false) {
   let observedCache = false;
+  let interrupted = false;
   let cacheRead;
   let cacheWrite;
   let reportedTotal;
@@ -19178,13 +19684,16 @@ function inspectGeneration(rawText, checkpoint2 = false) {
     if (!obj || typeof obj !== "object") return;
     const rec = obj;
     const body = rec.response ?? rec;
+    if (rec.interrupted === true || body.interrupted === true) interrupted = true;
     const parts = body.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
       for (const part of parts) {
         if (checkpoint2 && !part?.thought && typeof part?.text === "string") summary.push(part.text);
         const call = part?.functionCall;
-        if (!call || call.id && ids.has(call.id)) continue;
-        if (call.id) ids.add(call.id);
+        if (!call) continue;
+        const id = typeof call.id === "string" ? call.id.trim() : "";
+        if (id && ids.has(id)) continue;
+        if (id) ids.add(id);
         calls2++;
       }
     }
@@ -19213,7 +19722,7 @@ function inspectGeneration(rawText, checkpoint2 = false) {
     }
   }
   for (const line of parsedBody ? [] : trimmed.split(/\r?\n/)) {
-    if (!checkpoint2 && !line.includes("usageMetadata") && !line.includes("functionCall")) continue;
+    if (!checkpoint2 && !line.includes("usageMetadata") && !line.includes("functionCall") && !line.includes("interrupted")) continue;
     const payloadStr = line.startsWith("data:") ? line.slice(5).trim() : line.trim();
     if (!payloadStr || payloadStr === "[DONE]") continue;
     try {
@@ -19224,6 +19733,8 @@ function inspectGeneration(rawText, checkpoint2 = false) {
   return {
     usage: found ? { promptTokens: latestPrompt, outputTokens: latestOutput } : null,
     calls: calls2,
+    observedCallId: calls2 === 1 ? ids.values().next().value : void 0,
+    interrupted,
     observedCache,
     cacheRead,
     cacheWrite,
@@ -19235,6 +19746,7 @@ function recordObservation(store, context, observation) {
   const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
   try {
     const settings = effectiveSessionSettings(context.settings, conversationKey);
+    if (settings.enabled === false || observation.interrupted) return;
     const sess = store.getSessionState(conversationKey, settings.mode);
     const penro = hydratePenroRuntime(
       settings,
@@ -19254,6 +19766,7 @@ function recordObservation(store, context, observation) {
     if (penro.model !== activeModel) return;
     if (observation.observedCache) penro.observedCache = true;
     if (penro.grant && observation.calls > 1) penro.grant.parallel = true;
+    if (penro.grant && observation.observedCallId) penro.grant.observedCallId = observation.observedCallId;
     const { usage } = observation;
     const { cacheRead, cacheWrite, reportedTotal } = observation;
     const usageEvent = usage ? {
@@ -19360,7 +19873,7 @@ async function startSpineBridge(opts = {}) {
     }
   }
   const leaseOwner = { pid: process.pid, instance };
-  const privateWorker = !!opts.socketPath && !!opts.hosted;
+  const privateWorker = !!opts.socketPath && !!opts.hosted && !!opts.bundleDigest;
   const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : void 0);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
@@ -19510,13 +20023,13 @@ async function startSpineBridge(opts = {}) {
             tapBytes += chunk.length;
           });
           upstreamRes.on("end", () => {
-            if (tapOverflow || tapChunks.length === 0) return;
+            if (tapOverflow || !upstreamRes.complete || tapChunks.length === 0) return;
             try {
               const rawResp = Buffer.concat(tapChunks);
               const enc = typeof upstreamRes.headers["content-encoding"] === "string" ? upstreamRes.headers["content-encoding"] : void 0;
               const decoded = decodeCompressedBuffer(rawResp, enc).toString("utf8");
               const observation = inspectGeneration(decoded, Boolean(usageTapContext.checkpointId));
-              if (observation.usage || observation.calls > 1 || observation.hasSummary || observation.observedCache) {
+              if (observation.usage || observation.calls || observation.hasSummary || observation.observedCache) {
                 recordObservation(store, usageTapContext, observation);
               }
             } catch {
@@ -19717,7 +20230,7 @@ async function startSpineBridge(opts = {}) {
           const parsed = JSON.parse(decodedBuf.toString("utf8"));
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
           const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
-          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "stand-down") {
+          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "session-disabled" && outcome.skipReason !== "stand-down") {
             forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
             retrySummary = curSettings.maxOverflowRetries === 0 ? void 0 : outcome.retrySummary;
             bodyWasRewritten = true;
@@ -20549,21 +21062,34 @@ if ($operation -eq 'retire-old') {
   if ($state -ne 'published') { return 'conflict' }
   $expected = $env:AGY_BRIDGE_HANDOFF | ConvertFrom-Json
   $file = Join-Path $spec.dir 'bridge.pid'
-  $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
-  if ($record.instance -cne $spec.id -or $record.port -ne $spec.port -or
-      $record.pid -ne $expected.pid -or $record.host -ne '127.0.0.1') { return 'conflict' }
-  $child = Get-Process -Id ([int]$record.pid)
+  function Test-Record {
+    if ($expected.missingRecord) { return !(Test-Path -LiteralPath $file) }
+    $record = [IO.File]::ReadAllText($file) | ConvertFrom-Json
+    return ($record.instance -ceq $spec.id -and $record.port -eq $spec.port -and
+            $record.pid -eq $expected.pid -and $record.host -eq '127.0.0.1' -and
+            $record.startedAt -ceq $expected.startedAt)
+  }
+  # Never use a PID supplied by HTTP to choose a process. Pin the sole
+  # loopback listener, then verify both members of the sign-in process tree.
+  $filter = "LocalAddress='127.0.0.1' AND State=2 AND LocalPort=" + [int]$spec.port
+  $listeners = @(Get-CimInstance -Namespace root/StandardCimv2 -ClassName MSFT_NetTCPConnection -Filter $filter)
+  if ($listeners.Count -ne 1 -or $listeners[0].OwningProcess -ne $expected.pid -or !(Test-Record)) { return 'conflict' }
+  $child = Get-Process -Id ([int]$listeners[0].OwningProcess)
   $null = $child.Handle
-  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$record.pid)
+  $worker = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $child.Id)
   $parent = Get-CimInstance Win32_Process -Filter ('ProcessId=' + [int]$worker.ParentProcessId)
   $start = $spec.node + ' --no-warnings ' + $spec.bundle + ' '
   $tail = ' ' + $spec.id + ' ' + $spec.dir
   if ($worker.ExecutablePath -ine $spec.node -or $parent.ExecutablePath -ine $spec.node -or
+      (Invoke-CimMethod -InputObject $worker -MethodName GetOwnerSid).Sid -cne $sid -or
+      (Invoke-CimMethod -InputObject $parent -MethodName GetOwnerSid).Sid -cne $sid -or
       $parent.CreationDate -gt $worker.CreationDate -or
       $worker.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-login' + $tail) -or
       $parent.CommandLine.Replace([string][char]34, '') -ine ($start + 'bridge-supervise' + $tail)) { return 'conflict' }
   $journal = [IO.File]::ReadAllText((Join-Path $spec.dir 'bridge-login.json')) | ConvertFrom-Json
-  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port) { return 'conflict' }
+  if ($journal.phase -ne 'on' -or $journal.id -cne $spec.id -or $journal.port -ne $spec.port -or
+      $journal.node -cne $spec.node -or $journal.bundle -cne $spec.bundle -or $journal.dir -cne $spec.dir -or
+      $journal.taskDigest -cne $installedDigest -or (Inspect-Login) -ne 'published') { return 'conflict' }
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
     $hash = $sha.ComputeHash([IO.File]::ReadAllBytes($spec.bundle))
@@ -20571,18 +21097,21 @@ if ($operation -eq 'retire-old') {
   } finally { $sha.Dispose() }
   $request = [Net.HttpWebRequest]::Create($url + '/healthz')
   $request.Proxy = $null
+  $request.AllowAutoRedirect = $false
   $request.KeepAlive = $false
   $request.Timeout = 1500
   $response = $request.GetResponse()
   try {
+    if ([int]$response.StatusCode -ne 200) { return 'conflict' }
     $reader = [IO.StreamReader]::new($response.GetResponseStream())
     $health = $reader.ReadToEnd() | ConvertFrom-Json
   } finally { $response.Dispose() }
-  if (!$health.ok -or $health.service -ne 'agy-live-compact-bridge' -or $health.owner -ne 'startup' -or
-      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or $health.liveUpgrade -or
-      $health.workerStartedAt -ne $expected.startedAt -or $health.bundleDigest -eq $expected.digest -or
-      $child.HasExited) { return 'conflict' }
-  if ($health.activeRequests -ne 0 -or $health.idleMs -lt 1500) { return 'busy' }
+  if ($health.ok -ne $true -or $health.service -cne 'agy-live-compact-bridge' -or $health.owner -cne 'startup' -or
+      $health.instance -cne $spec.id -or $health.pid -ne $child.Id -or [bool]$health.liveUpgrade -ne $expected.missingRecord -or
+      $health.workerStartedAt -cne $expected.startedAt -or $health.bundleDigest -cne $expected.workerDigest -or
+      $child.HasExited -or !(Test-Record)) { return 'conflict' }
+  if (($health.activeRequests -isnot [int] -and $health.activeRequests -isnot [long]) -or $health.activeRequests -ne 0 -or
+      ($health.idleMs -isnot [int] -and $health.idleMs -isnot [long]) -or $health.idleMs -lt 1500) { return 'busy' }
   $child.Kill()
   return 'retired'
 }
@@ -20775,29 +21304,29 @@ async function restore(state, pause = false) {
   await writeStartupState(state.dir, { ...state, phase: suspending ? "pausing" : "restoring" });
   if (await windowsLogin("remove", state) !== "absent") throw Error("Windows login task has changed");
   if (suspending) {
-    const paused = { ...state, phase: "paused" };
-    await writeStartupState(state.dir, paused);
-    return paused;
+    const paused2 = { ...state, phase: "paused" };
+    await writeStartupState(state.dir, paused2);
+    return paused2;
   }
   return turnOff(state.dir);
 }
-async function enable(dir, paused) {
+async function enable(dir, paused2) {
   if (fs16.existsSync(path15.join(dir, "bridge-setup-backup.json"))) {
     return view(await turnOff(dir), "bridgeLegacy");
   }
   const bundle = resolveInstalledBundlePath();
   const installation = installationId(bundle);
-  if (paused && (paused.installation !== installation || paused.bundle !== bundle)) {
+  if (paused2 && (paused2.installation !== installation || paused2.bundle !== bundle)) {
     return view(await turnOff(dir));
   }
-  const reuse = !!paused && await listening(paused);
+  const reuse = !!paused2 && await listening(paused2);
   const state = {
-    id: paused?.id ?? randomUUID10(),
+    id: paused2?.id ?? randomUUID10(),
     dir,
     node: process.execPath,
     bundle,
     installation,
-    port: paused?.port ?? await freePort(),
+    port: paused2?.port ?? await freePort(),
     phase: "registering"
   };
   state.taskDigest = loginTaskDigest(state);
@@ -20880,10 +21409,16 @@ async function adoptPreviousBridge(settings, state, signal) {
   while (!signal.aborted) {
     const current = ownState(dir);
     if (current?.phase !== "on" || current.id !== id || current.port !== port || isPluginDisabled()) return;
-    const live = await ownedListener(current);
-    if (!live?.updateAvailable || live.liveUpgrade || !live.pid || !live.workerStartedAt) return;
+    const live = await probeStartupCandidate(port, dir, id);
+    if (!live.alive || live.owner !== "startup" || live.instance !== id || live.liveUpgrade && !live.missingRecord || !live.pid || !live.workerStartedAt || !live.bundleDigest || !/^[a-f0-9]{64}$/.test(live.bundleDigest)) return;
     if (live.activeRequests === 0 && (live.idleMs ?? 0) >= 1500) {
-      const handoff = { pid: live.pid, startedAt: live.workerStartedAt, digest };
+      const handoff = {
+        pid: live.pid,
+        startedAt: live.workerStartedAt,
+        digest,
+        workerDigest: live.bundleDigest,
+        missingRecord: !!live.missingRecord
+      };
       const result = await withProfileLock(dir, async () => {
         if (signal.aborted || isPluginDisabled() || digest !== bridgeBundleDigest()) return;
         const latest = ownState(dir);
@@ -20916,9 +21451,9 @@ function startupCompanion(settings) {
       if (current.phase === "paused") {
         await enable(dir, current);
       } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
-        const existing = await ownedListener(current);
-        if (!existing) await windowsLogin("run", current);
-        else if (existing.updateAvailable && !existing.liveUpgrade) return current;
+        const existing = await probeStartupCandidate(current.port, dir, current.id);
+        if (!existing.alive) await windowsLogin("run", current);
+        else if (existing.owner === "startup" && existing.instance === current.id && (!existing.liveUpgrade || existing.missingRecord)) return current;
       } else if (current.phase !== "off") {
         await restore(current);
       }
@@ -21070,6 +21605,8 @@ var EN_MESSAGES = {
   bridgeRestoring: "Restoring Bridge\u2026",
   on: "On",
   off: "Off",
+  showStatusPill: "Show status pill",
+  showStatusPillHint: "Hiding the indicator stops status polling. Compression and commands still work.",
   language: "Language",
   languageAuto: "Auto (follow AGY)",
   languageHint: "Changes appear immediately. Save to keep this language.",
@@ -21102,20 +21639,33 @@ var EN_MESSAGES = {
   refreshList: "Refresh list",
   empty: "No recent sessions.",
   currentId: "Current session ID",
+  enableSession: "Enable for session",
+  disableSession: "Disable for session",
+  freezePrompt: "Pause offloads, local cuts and stage folds for this session? Recall and native compaction will remain available.",
+  confirmFreeze: "Confirm freeze",
+  cancel: "Cancel",
   freeze: "Freeze",
   resume: "Unfreeze",
   refreshStatus: "Refresh status",
+  presetPinned: "This session",
+  presetFollowing: "Using defaults",
   preset: "Policy",
   policyLatest: "Automatic",
   policyPaper: "Paper baseline",
   policyExperimental: "Experimental",
   policyMetrics: "Reuse interval (steps) / Est. reread probability",
+  restorePolicy: "Use defaults",
   active: "Current usage",
   peak: "Peak",
+  layer: "Layer",
+  operationCount: "Count",
+  sessionTotals: "Session total",
+  sinceTakeover: "Since takeover",
   savedTokens: "Estimated savings (tokens)",
   estimatedSavings: "Estimated cost savings",
   localCut: "Enable deterministic local cuts",
   localCutHint: "Trim older tool results locally without a summary request.",
+  cacheSample: "Cache reads / measured input",
   cache: "KV cache hit",
   window: "Context window",
   offloads: "Offloads",
@@ -21163,7 +21713,7 @@ var EN_MESSAGES = {
   chunkMax: "Maximum tokens per cut",
   atLeast: "Minimum: {min}. Default: {value}.",
   turnEndMinGain: "Minimum turn-end token reduction",
-  turnEndMinGainHint: "Zero disables the floor. Local and cloud routes defer costly rewrites only with window headroom.",
+  turnEndMinGainHint: "Blank defers cached rewrites above 8\xD7 savings when there is headroom. Zero disables deferral. Positive values set the gain floor.",
   keepRoundTokens: "Turn-end stop threshold",
   bigGate: "Absolute cut ceiling",
   cooldownMs: "Cooldown after official compaction (ms)",
@@ -21198,6 +21748,8 @@ var LOCALES_GROUP_1 = {
     bridgeRestoring: "\u6B63\u5728\u6062\u590D Bridge\u2026",
     on: "\u5DF2\u5F00\u542F",
     off: "\u5DF2\u5173\u95ED",
+    showStatusPill: "\u663E\u793A\u538B\u7F29\u72B6\u6001",
+    showStatusPillHint: "\u9690\u85CF\u72B6\u6001\u80F6\u56CA\u540E\u505C\u6B62\u8F6E\u8BE2\u72B6\u6001\uFF0C\u538B\u7F29\u548C\u547D\u4EE4\u4ECD\u53EF\u4F7F\u7528\u3002",
     language: "\u754C\u9762\u8BED\u8A00",
     languageAuto: "\u81EA\u52A8\uFF08\u8DDF\u968F AGY\uFF09",
     languageHint: "\u9009\u62E9\u540E\u7ACB\u5373\u9884\u89C8\uFF0C\u4FDD\u5B58\u540E\u8BB0\u4F4F\u6B64\u8BED\u8A00\u3002",
@@ -21230,20 +21782,33 @@ var LOCALES_GROUP_1 = {
     refreshList: "\u5237\u65B0\u5217\u8868",
     empty: "\u6682\u65E0\u6700\u8FD1\u4F1A\u8BDD\u3002",
     currentId: "\u5F53\u524D\u4F1A\u8BDD ID",
+    enableSession: "\u542F\u7528\u672C\u4F1A\u8BDD",
+    disableSession: "\u7981\u7528\u672C\u4F1A\u8BDD",
+    freezePrompt: "\u6682\u505C\u672C\u4F1A\u8BDD\u7684\u5165\u7AD9\u5F52\u6863\u3001\u672C\u5730\u5C0F\u5207\u548C\u9636\u6BB5\u6298\u53E0\uFF1F\u4ECD\u53EF\u56DE\u8BFB\u539F\u6587\u548C\u4F7F\u7528\u539F\u751F\u538B\u7F29\u3002",
+    confirmFreeze: "\u786E\u8BA4\u6682\u505C",
+    cancel: "\u53D6\u6D88",
     freeze: "\u6682\u505C\u538B\u7F29",
     resume: "\u6062\u590D\u538B\u7F29",
     refreshStatus: "\u5237\u65B0\u72B6\u6001",
+    presetPinned: "\u4EC5\u672C\u4F1A\u8BDD",
+    presetFollowing: "\u8DDF\u968F\u8BBE\u7F6E",
     preset: "\u538B\u7F29\u7B56\u7565",
     policyLatest: "\u81EA\u52A8\u8C03\u8282",
     policyPaper: "\u8BBA\u6587\u57FA\u51C6",
     policyExperimental: "\u5B9E\u9A8C\u529F\u80FD",
     policyMetrics: "\u590D\u7528\u95F4\u9694\uFF08\u6B65\uFF09 / \u9884\u8BA1\u56DE\u8BFB\u6982\u7387",
+    restorePolicy: "\u6062\u590D\u8DDF\u968F\u8BBE\u7F6E",
     active: "\u5F53\u524D\u7528\u91CF",
     peak: "\u5CF0\u503C",
+    layer: "\u5904\u7406\u5C42",
+    operationCount: "\u6B21\u6570",
+    sessionTotals: "\u672C\u4F1A\u8BDD\u7D2F\u8BA1",
+    sinceTakeover: "\u672C\u6B21\u63A5\u7BA1\u4EE5\u6765",
     savedTokens: "\u9884\u8BA1\u8282\u7701\uFF08token\uFF09",
     estimatedSavings: "\u9884\u4F30\u8282\u7701\u8D39\u7528",
     localCut: "\u542F\u7528\u672C\u5730\u786E\u5B9A\u6027\u5C0F\u5207",
     localCutHint: "\u5728\u672C\u5730\u88C1\u526A\u8F83\u65E9\u7684\u5DE5\u5177\u7ED3\u679C\uFF0C\u65E0\u9700\u8C03\u7528\u6458\u8981\u6A21\u578B\u3002",
+    cacheSample: "\u7F13\u5B58\u8BFB\u53D6 / \u7EDF\u8BA1\u8F93\u5165",
     cache: "\u7F13\u5B58\u547D\u4E2D\u7387",
     window: "\u4E0A\u4E0B\u6587\u7A97\u53E3",
     offloads: "\u5165\u7AD9\u5F52\u6863",
@@ -21291,7 +21856,7 @@ var LOCALES_GROUP_1 = {
     chunkMax: "\u4E00\u5200\u6700\u5927 token",
     atLeast: "\u4E0D\u5C0F\u4E8E {min}\uFF0C\u9ED8\u8BA4 {value}\u3002",
     turnEndMinGain: "\u8F6E\u672B\u6279\u6B21\u51C0\u51CF\u4E0B\u9650",
-    turnEndMinGainHint: "\u9ED8\u8BA4 0 \u5173\u95ED\uFF1B\u672C\u5730\u548C\u4E91\u7AEF\u5747\u5728\u7A97\u53E3\u6709\u4F59\u91CF\u4E14\u9884\u8BA1\u91CD\u5199\u91CF\u5927\u4E8E\u51C0\u51CF\u91CF\u65F6\u63A8\u8FDF\u3002",
+    turnEndMinGainHint: "\u7559\u7A7A\u65F6\uFF0C\u7F13\u5B58\u8DEF\u7531\u5728\u6709\u4F59\u91CF\u65F6\u63A8\u8FDF\u91CD\u5199\u91CF\u8D85\u8FC7\u51C0\u51CF\u91CF 8 \u500D\u7684\u6279\u6B21\u3002\u663E\u5F0F 0 \u5173\u95ED\uFF0C\u6B63\u6570\u6307\u5B9A\u51C0\u51CF\u4E0B\u9650\u3002",
     keepRoundTokens: "\u6536\u5C3E\u505C\u6B62\u7EBF",
     bigGate: "\u7EDD\u5BF9\u505C\u5207\u7EBF",
     cooldownMs: "\u5B98\u65B9\u538B\u7F29\u540E\u51B7\u5374 ms",
@@ -21323,6 +21888,8 @@ var LOCALES_GROUP_1 = {
     bridgeRestoring: "\u6B63\u5728\u5FA9\u539F Bridge\u2026",
     on: "\u5DF2\u555F\u7528",
     off: "\u5DF2\u505C\u7528",
+    showStatusPill: "\u986F\u793A\u58D3\u7E2E\u72C0\u614B",
+    showStatusPillHint: "\u96B1\u85CF\u72C0\u614B\u6307\u793A\u5668\u5F8C\u6703\u505C\u6B62\u8F2A\u8A62\u72C0\u614B\uFF0C\u58D3\u7E2E\u548C\u6307\u4EE4\u4ECD\u53EF\u4F7F\u7528\u3002",
     language: "\u4ECB\u9762\u8A9E\u8A00",
     languageAuto: "\u81EA\u52D5\uFF08\u8DDF\u96A8 AGY\uFF09",
     languageHint: "\u9078\u53D6\u5F8C\u7ACB\u5373\u9810\u89BD\uFF0C\u5132\u5B58\u5F8C\u6703\u8A18\u4F4F\u6B64\u8A9E\u8A00\u3002",
@@ -21355,20 +21922,33 @@ var LOCALES_GROUP_1 = {
     refreshList: "\u91CD\u65B0\u6574\u7406\u6E05\u55AE",
     empty: "\u6C92\u6709\u6700\u8FD1\u7684\u5C0D\u8A71\u3002",
     currentId: "\u76EE\u524D\u5C0D\u8A71 ID",
+    enableSession: "\u555F\u7528\u6B64\u5C0D\u8A71",
+    disableSession: "\u505C\u7528\u6B64\u5C0D\u8A71",
+    freezePrompt: "\u8981\u66AB\u505C\u6B64\u5C0D\u8A71\u7684\u5165\u7AD9\u5C01\u5B58\u3001\u672C\u6A5F\u5C0F\u5207\u8207\u968E\u6BB5\u6298\u758A\u55CE\uFF1F\u4ECD\u53EF\u56DE\u8B80\u539F\u6587\u53CA\u4F7F\u7528\u539F\u751F\u58D3\u7E2E\u3002",
+    confirmFreeze: "\u78BA\u8A8D\u66AB\u505C",
+    cancel: "\u53D6\u6D88",
     freeze: "\u66AB\u505C\u58D3\u7E2E",
     resume: "\u6062\u5FA9\u58D3\u7E2E",
     refreshStatus: "\u91CD\u65B0\u6574\u7406\u72C0\u614B",
+    presetPinned: "\u50C5\u6B64\u5C0D\u8A71",
+    presetFollowing: "\u8DDF\u96A8\u8A2D\u5B9A",
     preset: "\u58D3\u7E2E\u7B56\u7565",
     policyLatest: "\u81EA\u52D5\u8ABF\u6574",
     policyPaper: "\u8AD6\u6587\u57FA\u6E96",
     policyExperimental: "\u5BE6\u9A57\u529F\u80FD",
     policyMetrics: "\u91CD\u7528\u9593\u9694\uFF08\u6B65\uFF09 / \u9810\u4F30\u56DE\u8B80\u6A5F\u7387",
+    restorePolicy: "\u6062\u5FA9\u8DDF\u96A8\u8A2D\u5B9A",
     active: "\u76EE\u524D\u7528\u91CF",
     peak: "\u5CF0\u503C",
+    layer: "\u58D3\u7E2E\u5C64",
+    operationCount: "\u6B21\u6578",
+    sessionTotals: "\u6B64\u5C0D\u8A71\u7D2F\u8A08",
+    sinceTakeover: "\u672C\u6B21\u63A5\u7BA1\u4EE5\u4F86",
     savedTokens: "\u9810\u8A08\u7BC0\u7701\uFF08token\uFF09",
     estimatedSavings: "\u9810\u4F30\u7BC0\u7701\u8CBB\u7528",
     localCut: "\u555F\u7528\u672C\u6A5F\u78BA\u5B9A\u6027\u5C0F\u5207",
     localCutHint: "\u5728\u672C\u6A5F\u88C1\u526A\u8F03\u65E9\u7684\u5DE5\u5177\u7D50\u679C\uFF0C\u7121\u9808\u547C\u53EB\u6458\u8981\u6A21\u578B\u3002",
+    cacheSample: "\u5FEB\u53D6\u8B80\u53D6 / \u7D71\u8A08\u8F38\u5165",
     cache: "\u5FEB\u53D6\u547D\u4E2D\u7387",
     window: "\u4E0A\u4E0B\u6587\u8996\u7A97",
     offloads: "\u5165\u7AD9\u5C01\u5B58",
@@ -21416,7 +21996,7 @@ var LOCALES_GROUP_1 = {
     chunkMax: "\u6BCF\u6B21\u5C0F\u5207\u7684\u6700\u591A token",
     atLeast: "\u4E0B\u9650\u70BA {min}\uFF0C\u9810\u8A2D\u70BA {value}\u3002",
     turnEndMinGain: "\u56DE\u5408\u7D50\u675F\u6642\u7684\u6279\u6B21\u6DE8\u6E1B\u4E0B\u9650",
-    turnEndMinGainHint: "\u8A2D\u70BA 0\uFF08\u9810\u8A2D\uFF09\u53EF\u505C\u7528\u6B64\u9650\u5236\u3002",
+    turnEndMinGainHint: "\u7559\u7A7A\u6642\uFF0C\u82E5\u5FEB\u53D6\u8DEF\u7531\u4ECD\u6709\u9918\u88D5\uFF0C\u5C07\u5EF6\u5F8C\u91CD\u5BEB\u91CF\u8D85\u904E\u6DE8\u7BC0\u7701\u91CF 8 \u500D\u7684\u6279\u6B21\u3002\u8F38\u5165 0 \u505C\u7528\u6AA2\u67E5\uFF0C\u8F38\u5165\u6B63\u6574\u6578\u6307\u5B9A\u6700\u4F4E\u6DE8\u7BC0\u7701\u91CF\u3002",
     keepRoundTokens: "\u56DE\u5408\u7D50\u675F\u6642\u7684\u505C\u6B62\u9580\u6ABB",
     bigGate: "\u7D55\u5C0D\u505C\u5207\u7DDA",
     cooldownMs: "\u5B98\u65B9\u58D3\u7E2E\u5F8C\u51B7\u537B\u6642\u9593\uFF08\u6BEB\u79D2\uFF09",
@@ -21448,6 +22028,8 @@ var LOCALES_GROUP_1 = {
     bridgeRestoring: "Bridge \u3092\u5FA9\u65E7\u4E2D\u2026",
     on: "\u30AA\u30F3",
     off: "\u30AA\u30D5",
+    showStatusPill: "\u5727\u7E2E\u72B6\u614B\u3092\u8868\u793A",
+    showStatusPillHint: "\u975E\u8868\u793A\u306B\u3059\u308B\u3068\u72B6\u614B\u306E\u30DD\u30FC\u30EA\u30F3\u30B0\u304C\u505C\u6B62\u3057\u307E\u3059\u3002\u5727\u7E2E\u3068\u30B3\u30DE\u30F3\u30C9\u306F\u5F15\u304D\u7D9A\u304D\u5229\u7528\u3067\u304D\u307E\u3059\u3002",
     language: "\u8868\u793A\u8A00\u8A9E",
     languageAuto: "\u81EA\u52D5\uFF08AGY \u306B\u5408\u308F\u305B\u308B\uFF09",
     languageHint: "\u9078\u629E\u3059\u308B\u3068\u3059\u3050\u306B\u30D7\u30EC\u30D3\u30E5\u30FC\u3067\u304D\u307E\u3059\u3002\u4FDD\u5B58\u3059\u308B\u3068\u6B21\u56DE\u3082\u9069\u7528\u3055\u308C\u307E\u3059\u3002",
@@ -21480,20 +22062,33 @@ var LOCALES_GROUP_1 = {
     refreshList: "\u4E00\u89A7\u3092\u66F4\u65B0",
     empty: "\u6700\u8FD1\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306F\u3042\u308A\u307E\u305B\u3093\u3002",
     currentId: "\u73FE\u5728\u306E\u30BB\u30C3\u30B7\u30E7\u30F3 ID",
+    enableSession: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u3067\u6709\u52B9\u306B\u3059\u308B",
+    disableSession: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u3067\u7121\u52B9\u306B\u3059\u308B",
+    freezePrompt: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u306E\u53D7\u4FE1\u7D50\u679C\u306E\u30A2\u30FC\u30AB\u30A4\u30D6\u3001\u30ED\u30FC\u30AB\u30EB\u5207\u308A\u8A70\u3081\u3001\u30B9\u30C6\u30FC\u30B8\u306E\u6298\u308A\u305F\u305F\u307F\u3092\u4E00\u6642\u505C\u6B62\u3057\u307E\u3059\u304B\uFF1F\u539F\u6587\u306E\u518D\u53D6\u5F97\u3068\u30CD\u30A4\u30C6\u30A3\u30D6\u5727\u7E2E\u306F\u5F15\u304D\u7D9A\u304D\u5229\u7528\u3067\u304D\u307E\u3059\u3002",
+    confirmFreeze: "\u4E00\u6642\u505C\u6B62\u3059\u308B",
+    cancel: "\u30AD\u30E3\u30F3\u30BB\u30EB",
     freeze: "\u5727\u7E2E\u3092\u4E00\u6642\u505C\u6B62",
     resume: "\u5727\u7E2E\u3092\u518D\u958B",
     refreshStatus: "\u72B6\u614B\u3092\u66F4\u65B0",
+    presetPinned: "\u3053\u306E\u30BB\u30C3\u30B7\u30E7\u30F3\u5C02\u7528",
+    presetFollowing: "\u65E2\u5B9A\u5024\u3092\u4F7F\u7528\u4E2D",
     preset: "\u5727\u7E2E\u30D7\u30EA\u30BB\u30C3\u30C8",
     policyLatest: "\u81EA\u52D5\u8ABF\u6574",
     policyPaper: "\u8AD6\u6587\u306E\u57FA\u6E96",
     policyExperimental: "\u5B9F\u9A13\u7684\u6A5F\u80FD",
     policyMetrics: "\u518D\u5229\u7528\u9593\u9694\uFF08\u30B9\u30C6\u30C3\u30D7\uFF09 / \u63A8\u5B9A\u518D\u8AAD\u78BA\u7387",
+    restorePolicy: "\u65E2\u5B9A\u306E\u8A2D\u5B9A\u306B\u623B\u3059",
     active: "\u73FE\u5728\u306E\u30C8\u30FC\u30AF\u30F3\u6570",
     peak: "\u6700\u5927\u30C8\u30FC\u30AF\u30F3\u6570",
+    layer: "\u5727\u7E2E\u5C64",
+    operationCount: "\u56DE\u6570",
+    sessionTotals: "\u30BB\u30C3\u30B7\u30E7\u30F3\u5408\u8A08",
+    sinceTakeover: "Live Compact \u306E\u7BA1\u7406\u958B\u59CB\u4EE5\u964D",
     savedTokens: "\u524A\u6E1B\u3057\u305F\u30C8\u30FC\u30AF\u30F3\u6570",
     estimatedSavings: "\u63A8\u5B9A\u7BC0\u7D04\u984D",
     localCut: "\u6C7A\u5B9A\u8AD6\u7684\u306A\u30ED\u30FC\u30AB\u30EB\u5207\u308A\u8A70\u3081\u3092\u6709\u52B9\u5316",
     localCutHint: "\u8981\u7D04\u3092\u4F9D\u983C\u305B\u305A\u3001\u4EE5\u524D\u306E\u30C4\u30FC\u30EB\u7D50\u679C\u3092\u30ED\u30FC\u30AB\u30EB\u3067\u77ED\u7E2E\u3057\u307E\u3059\u3002",
+    cacheSample: "\u30AD\u30E3\u30C3\u30B7\u30E5\u8AAD\u307F\u53D6\u308A\u91CF / \u5B9F\u6E2C\u5165\u529B\u91CF",
     cache: "\u30AD\u30E3\u30C3\u30B7\u30E5\u30D2\u30C3\u30C8\u7387",
     window: "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u30A6\u30A3\u30F3\u30C9\u30A6",
     offloads: "\u53D7\u4FE1\u7D50\u679C\u306E\u30A2\u30FC\u30AB\u30A4\u30D6",
@@ -21541,7 +22136,7 @@ var LOCALES_GROUP_1 = {
     chunkMax: "1 \u56DE\u306E\u6700\u5927\u30C8\u30FC\u30AF\u30F3\u6570",
     atLeast: "\u6700\u5C0F\u5024\uFF1A{min}\u3001\u65E2\u5B9A\u5024\uFF1A{value}\u3002",
     turnEndMinGain: "\u30BF\u30FC\u30F3\u7D42\u4E86\u6642\u306E\u6700\u5C0F\u7D14\u524A\u6E1B\u91CF",
-    turnEndMinGainHint: "0\uFF08\u65E2\u5B9A\uFF09\u3067\u5236\u9650\u3092\u7121\u52B9\u306B\u3057\u307E\u3059\u3002",
+    turnEndMinGainHint: "\u7A7A\u6B04\u306E\u5834\u5408\u3001\u30AD\u30E3\u30C3\u30B7\u30E5\u7D4C\u8DEF\u306B\u4F59\u88D5\u304C\u3042\u308C\u3070\u3001\u66F8\u304D\u63DB\u3048\u91CF\u304C\u7D14\u524A\u6E1B\u91CF\u306E 8 \u500D\u3092\u8D85\u3048\u308B\u30D0\u30C3\u30C1\u3092\u5EF6\u671F\u3057\u307E\u3059\u30020 \u3067\u78BA\u8A8D\u3092\u7121\u52B9\u306B\u3057\u3001\u6B63\u306E\u6574\u6570\u3067\u6700\u5C0F\u7D14\u524A\u6E1B\u91CF\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
     keepRoundTokens: "\u30BF\u30FC\u30F3\u7D42\u4E86\u6642\u306E\u505C\u6B62\u3057\u304D\u3044\u5024",
     bigGate: "\u90E8\u5206\u5727\u7E2E\u306E\u5F37\u5236\u505C\u6B62\u3057\u304D\u3044\u5024",
     cooldownMs: "\u5727\u7E2E\u5F8C\u306E\u5F85\u6A5F\u6642\u9593\uFF08\u30DF\u30EA\u79D2\uFF09",
@@ -21573,6 +22168,8 @@ var LOCALES_GROUP_1 = {
     bridgeRestoring: "Bridge \uBCF5\uAD6C \uC911\u2026",
     on: "\uCF1C\uC9D0",
     off: "\uAEBC\uC9D0",
+    showStatusPill: "\uC555\uCD95 \uC0C1\uD0DC \uD45C\uC2DC",
+    showStatusPillHint: "\uD45C\uC2DC\uAE30\uB97C \uC228\uAE30\uBA74 \uC0C1\uD0DC \uD3F4\uB9C1\uC774 \uC911\uC9C0\uB429\uB2C8\uB2E4. \uC555\uCD95\uACFC \uBA85\uB839\uC740 \uACC4\uC18D \uC0AC\uC6A9\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.",
     language: "\uD45C\uC2DC \uC5B8\uC5B4",
     languageAuto: "\uC790\uB3D9(AGY \uC5B8\uC5B4 \uC0AC\uC6A9)",
     languageHint: "\uC120\uD0DD\uD558\uBA74 \uBC14\uB85C \uBBF8\uB9AC \uBCFC \uC218 \uC788\uC2B5\uB2C8\uB2E4. \uB2E4\uC74C\uC5D0\uB3C4 \uC0AC\uC6A9\uD558\uB824\uBA74 \uC800\uC7A5\uD558\uC138\uC694.",
@@ -21605,20 +22202,33 @@ var LOCALES_GROUP_1 = {
     refreshList: "\uBAA9\uB85D \uC0C8\uB85C\uACE0\uCE68",
     empty: "\uCD5C\uADFC \uC138\uC158\uC774 \uC5C6\uC2B5\uB2C8\uB2E4.",
     currentId: "\uD604\uC7AC \uC138\uC158 ID",
+    enableSession: "\uC774 \uC138\uC158\uC5D0\uC11C \uCF1C\uAE30",
+    disableSession: "\uC774 \uC138\uC158\uC5D0\uC11C \uB044\uAE30",
+    freezePrompt: "\uC774 \uC138\uC158\uC5D0\uC11C \uC218\uC2E0 \uACB0\uACFC \uBCF4\uAD00, \uB85C\uCEEC \uCD95\uC57D, \uB2E8\uACC4 \uC811\uAE30\uB97C \uC77C\uC2DC \uC911\uC9C0\uD560\uAE4C\uC694? \uC6D0\uBB38 \uC870\uD68C\uC640 \uAE30\uBCF8 \uC555\uCD95\uC740 \uACC4\uC18D \uC0AC\uC6A9\uD560 \uC218 \uC788\uC2B5\uB2C8\uB2E4.",
+    confirmFreeze: "\uC77C\uC2DC \uC911\uC9C0 \uD655\uC778",
+    cancel: "\uCDE8\uC18C",
     freeze: "\uC555\uCD95 \uC77C\uC2DC \uC911\uC9C0",
     resume: "\uC555\uCD95 \uC7AC\uAC1C",
     refreshStatus: "\uC0C1\uD0DC \uC0C8\uB85C\uACE0\uCE68",
+    presetPinned: "\uC774 \uC138\uC158 \uC804\uC6A9",
+    presetFollowing: "\uAE30\uBCF8\uAC12 \uC0AC\uC6A9 \uC911",
     preset: "\uC555\uCD95 \uD504\uB9AC\uC14B",
     policyLatest: "\uC790\uB3D9 \uC870\uC815",
     policyPaper: "\uB17C\uBB38 \uAE30\uC900",
     policyExperimental: "\uC2E4\uD5D8 \uAE30\uB2A5",
     policyMetrics: "\uC7AC\uC0AC\uC6A9 \uAC04\uACA9(\uB2E8\uACC4) / \uC608\uC0C1 \uC7AC\uC870\uD68C \uD655\uB960",
+    restorePolicy: "\uAE30\uBCF8 \uC124\uC815\uC73C\uB85C \uBCF5\uC6D0",
     active: "\uD604\uC7AC \uD1A0\uD070 \uC218",
     peak: "\uCD5C\uB300 \uD1A0\uD070 \uC218",
+    layer: "\uC555\uCD95 \uACC4\uCE35",
+    operationCount: "\uD69F\uC218",
+    sessionTotals: "\uC138\uC158 \uD569\uACC4",
+    sinceTakeover: "Live Compact \uAD00\uB9AC \uC2DC\uC791 \uC774\uD6C4",
     savedTokens: "\uC808\uC57D\uD55C \uD1A0\uD070 \uC218",
     estimatedSavings: "\uC608\uC0C1 \uC808\uAC10\uC561",
     localCut: "\uACB0\uC815\uC801 \uB85C\uCEEC \uCD95\uC57D \uC0AC\uC6A9",
     localCutHint: "\uC694\uC57D\uC744 \uC694\uCCAD\uD558\uC9C0 \uC54A\uACE0 \uC774\uC804 \uB3C4\uAD6C \uACB0\uACFC\uB97C \uB85C\uCEEC\uC5D0\uC11C \uC904\uC785\uB2C8\uB2E4.",
+    cacheSample: "\uCE90\uC2DC \uC77D\uAE30\uB7C9 / \uC2E4\uCE21 \uC785\uB825\uB7C9",
     cache: "\uCE90\uC2DC \uC801\uC911\uB960",
     window: "\uCEE8\uD14D\uC2A4\uD2B8 \uCC3D",
     offloads: "\uC218\uC2E0 \uACB0\uACFC \uBCF4\uAD00",
@@ -21666,7 +22276,7 @@ var LOCALES_GROUP_1 = {
     chunkMax: "\uD68C\uB2F9 \uCD5C\uB300 \uD1A0\uD070 \uC218",
     atLeast: "\uCD5C\uC19F\uAC12: {min}. \uAE30\uBCF8\uAC12: {value}.",
     turnEndMinGain: "\uD134 \uC885\uB8CC \uC2DC \uCD5C\uC18C \uC21C\uC808\uAC10\uB7C9",
-    turnEndMinGainHint: "0(\uAE30\uBCF8\uAC12)\uC774\uBA74 \uD55C\uB3C4\uB97C \uD574\uC81C\uD569\uB2C8\uB2E4.",
+    turnEndMinGainHint: "\uBE44\uC6CC \uB450\uBA74 \uCE90\uC2DC \uACBD\uB85C\uC5D0 \uC5EC\uC720\uAC00 \uC788\uC744 \uB54C \uC7AC\uC791\uC131\uB7C9\uC774 \uC21C\uC808\uAC10\uB7C9\uC758 8\uBC30\uB97C \uB118\uB294 \uBC30\uCE58\uB97C \uC5F0\uAE30\uD569\uB2C8\uB2E4. 0\uC740 \uAC80\uC0AC\uB97C \uB044\uACE0 \uC591\uC758 \uC815\uC218\uB294 \uCD5C\uC18C \uC21C\uC808\uAC10\uB7C9\uC744 \uC124\uC815\uD569\uB2C8\uB2E4.",
     keepRoundTokens: "\uD134 \uC885\uB8CC \uC2DC \uC911\uB2E8 \uAE30\uC900",
     bigGate: "\uBD80\uBD84 \uC555\uCD95 \uAC15\uC81C \uC911\uB2E8 \uAE30\uC900",
     cooldownMs: "\uC555\uCD95 \uD6C4 \uB300\uAE30 \uC2DC\uAC04(ms)",
@@ -21698,6 +22308,8 @@ var LOCALES_GROUP_1 = {
     bridgeRestoring: "\u0110ang kh\xF4i ph\u1EE5c Bridge\u2026",
     on: "B\u1EADt",
     off: "T\u1EAFt",
+    showStatusPill: "Hi\u1EC7n tr\u1EA1ng th\xE1i n\xE9n",
+    showStatusPillHint: "\u1EA8n ch\u1EC9 b\xE1o s\u1EBD d\u1EEBng vi\u1EC7c ki\u1EC3m tra tr\u1EA1ng th\xE1i \u0111\u1ECBnh k\u1EF3. T\xEDnh n\u0103ng n\xE9n v\xE0 c\xE1c l\u1EC7nh v\u1EABn ho\u1EA1t \u0111\u1ED9ng.",
     language: "Ng\xF4n ng\u1EEF",
     languageAuto: "T\u1EF1 \u0111\u1ED9ng (theo AGY)",
     languageHint: "Xem tr\u01B0\u1EDBc ngay khi ch\u1ECDn. L\u01B0u \u0111\u1EC3 gi\u1EEF ng\xF4n ng\u1EEF n\xE0y.",
@@ -21730,20 +22342,33 @@ var LOCALES_GROUP_1 = {
     refreshList: "L\xE0m m\u1EDBi danh s\xE1ch",
     empty: "Kh\xF4ng c\xF3 phi\xEAn g\u1EA7n \u0111\xE2y.",
     currentId: "ID phi\xEAn hi\u1EC7n t\u1EA1i",
+    enableSession: "B\u1EADt cho phi\xEAn n\xE0y",
+    disableSession: "T\u1EAFt cho phi\xEAn n\xE0y",
+    freezePrompt: "T\u1EA1m d\u1EEBng l\u01B0u tr\u1EEF k\u1EBFt qu\u1EA3, c\u1EAFt l\u1ECBch s\u1EED c\u1EE5c b\u1ED9 v\xE0 g\u1ED9p giai \u0111o\u1EA1n cho phi\xEAn n\xE0y? B\u1EA1n v\u1EABn c\xF3 th\u1EC3 truy xu\u1EA5t k\u1EBFt qu\u1EA3 \u0111\xE3 l\u01B0u tr\u1EEF v\xE0 d\xF9ng t\xEDnh n\u0103ng n\xE9n g\u1ED1c.",
+    confirmFreeze: "X\xE1c nh\u1EADn t\u1EA1m d\u1EEBng",
+    cancel: "H\u1EE7y",
     freeze: "T\u1EA1m d\u1EEBng n\xE9n",
     resume: "Ti\u1EBFp t\u1EE5c n\xE9n",
     refreshStatus: "L\xE0m m\u1EDBi tr\u1EA1ng th\xE1i",
+    presetPinned: "Ri\xEAng phi\xEAn n\xE0y",
+    presetFollowing: "\u0110ang d\xF9ng m\u1EB7c \u0111\u1ECBnh",
     preset: "C\u1EA5u h\xECnh n\xE9n",
     policyLatest: "T\u1EF1 \u0111\u1ED9ng",
     policyPaper: "M\u1ED1c theo b\xE0i b\xE1o",
     policyExperimental: "Th\u1EED nghi\u1EC7m",
     policyMetrics: "Kho\u1EA3ng t\xE1i s\u1EED d\u1EE5ng (b\u01B0\u1EDBc) / X\xE1c su\u1EA5t \u0111\u1ECDc l\u1EA1i \u01B0\u1EDBc t\xEDnh",
+    restorePolicy: "D\xF9ng m\u1EB7c \u0111\u1ECBnh",
     active: "Token hi\u1EC7n t\u1EA1i",
     peak: "Token cao nh\u1EA5t",
+    layer: "L\u1EDBp",
+    operationCount: "S\u1ED1 l\u1EA7n",
+    sessionTotals: "T\u1ED5ng phi\xEAn",
+    sinceTakeover: "T\u1EEB khi Live Compact ti\u1EBFp qu\u1EA3n",
     savedTokens: "Token ti\u1EBFt ki\u1EC7m",
     estimatedSavings: "Chi ph\xED ti\u1EBFt ki\u1EC7m \u01B0\u1EDBc t\xEDnh",
     localCut: "B\u1EADt c\u1EAFt c\u1EE5c b\u1ED9 theo quy t\u1EAFc c\u1ED1 \u0111\u1ECBnh",
     localCutHint: "R\xFAt g\u1ECDn k\u1EBFt qu\u1EA3 c\xF4ng c\u1EE5 c\u0169 tr\xEAn m\xE1y m\xE0 kh\xF4ng c\u1EA7n y\xEAu c\u1EA7u t\xF3m t\u1EAFt.",
+    cacheSample: "L\u01B0\u1EE3ng \u0111\u1ECDc t\u1EEB b\u1ED9 nh\u1EDB \u0111\u1EC7m / \u0111\u1EA7u v\xE0o \u0111o \u0111\u01B0\u1EE3c",
     cache: "T\u1EF7 l\u1EC7 tr\xFAng b\u1ED9 nh\u1EDB \u0111\u1EC7m",
     window: "C\u1EEDa s\u1ED5 ng\u1EEF c\u1EA3nh",
     offloads: "K\u1EBFt qu\u1EA3 \u0111\u1EA7u v\xE0o \u0111\xE3 l\u01B0u tr\u1EEF",
@@ -21791,7 +22416,7 @@ var LOCALES_GROUP_1 = {
     chunkMax: "Token t\u1ED1i \u0111a m\u1ED7i l\u1EA7n c\u1EAFt",
     atLeast: "T\u1ED1i thi\u1EC3u: {min}. M\u1EB7c \u0111\u1ECBnh: {value}.",
     turnEndMinGain: "M\u1EE9c ti\u1EBFt ki\u1EC7m t\u1ED1i thi\u1EC3u cu\u1ED1i l\u01B0\u1EE3t",
-    turnEndMinGainHint: "0 (m\u1EB7c \u0111\u1ECBnh) t\u1EAFt gi\u1EDBi h\u1EA1n n\xE0y.",
+    turnEndMinGainHint: "N\u1EBFu \u0111\u1EC3 tr\u1ED1ng v\xE0 tuy\u1EBFn c\xF3 b\u1ED9 nh\u1EDB \u0111\u1EC7m c\xF2n ch\u1ED7, c\xE1c l\xF4 c\xF3 l\u01B0\u1EE3ng ghi l\u1EA1i l\u1EDBn h\u01A1n 8 l\u1EA7n m\u1EE9c ti\u1EBFt ki\u1EC7m r\xF2ng s\u1EBD \u0111\u01B0\u1EE3c ho\xE3n. Nh\u1EADp 0 \u0111\u1EC3 t\u1EAFt ki\u1EC3m tra ho\u1EB7c s\u1ED1 nguy\xEAn d\u01B0\u01A1ng \u0111\u1EC3 \u0111\u1EB7t m\u1EE9c ti\u1EBFt ki\u1EC7m r\xF2ng t\u1ED1i thi\u1EC3u.",
     keepRoundTokens: "Ng\u01B0\u1EE1ng d\u1EEBng cu\u1ED1i l\u01B0\u1EE3t",
     bigGate: "Ng\u01B0\u1EE1ng bu\u1ED9c d\u1EEBng c\u1EAFt",
     cooldownMs: "Th\u1EDDi gian ch\u1EDD sau n\xE9n (ms)",
@@ -21826,6 +22451,8 @@ var spanish = {
   bridgeRestoring: "Restableciendo Bridge\u2026",
   on: "Activado",
   off: "Desactivado",
+  showStatusPill: "Mostrar estado de compresi\xF3n",
+  showStatusPillHint: "Al ocultar el indicador se detienen las consultas peri\xF3dicas de estado. La compresi\xF3n y los comandos siguen funcionando.",
   language: "Idioma",
   languageAuto: "Autom\xE1tico (seg\xFAn AGY)",
   languageHint: "La vista previa cambia al instante. Guarda para conservar el idioma.",
@@ -21858,20 +22485,33 @@ var spanish = {
   refreshList: "Actualizar lista",
   empty: "No hay sesiones recientes.",
   currentId: "ID de la sesi\xF3n actual",
+  enableSession: "Activar para esta sesi\xF3n",
+  disableSession: "Desactivar para esta sesi\xF3n",
+  freezePrompt: "\xBFPausar el archivado, los recortes locales y el plegado de etapas en esta sesi\xF3n? Podr\xE1s seguir consultando los originales y usar la compresi\xF3n nativa.",
+  confirmFreeze: "Confirmar pausa",
+  cancel: "Cancelar",
   freeze: "Pausar compresi\xF3n",
   resume: "Reanudar compresi\xF3n",
   refreshStatus: "Actualizar estado",
+  presetPinned: "Solo esta sesi\xF3n",
+  presetFollowing: "Valores predeterminados",
   preset: "Perfil de compresi\xF3n",
   policyLatest: "Autom\xE1tico",
   policyPaper: "Base del art\xEDculo",
   policyExperimental: "Experimental",
   policyMetrics: "Intervalo de reutilizaci\xF3n (pasos) / Probabilidad de relectura estimada",
+  restorePolicy: "Usar valores predeterminados",
   active: "Tokens actuales",
   peak: "Pico de tokens",
+  layer: "Capa",
+  operationCount: "Recuento",
+  sessionTotals: "Total de la sesi\xF3n",
+  sinceTakeover: "Desde que Live Compact tom\xF3 el control",
   savedTokens: "Tokens ahorrados",
   estimatedSavings: "Ahorro estimado",
   localCut: "Activar recortes locales deterministas",
   localCutHint: "Recorta los resultados anteriores de las herramientas en local sin solicitar un resumen.",
+  cacheSample: "Lecturas de cach\xE9 / entrada medida",
   cache: "Aciertos de cach\xE9",
   window: "Ventana de contexto",
   offloads: "Resultados entrantes archivados",
@@ -21919,7 +22559,7 @@ var spanish = {
   chunkMax: "M\xE1ximo de tokens por recorte",
   atLeast: "M\xEDnimo: {min}. Predeterminado: {value}.",
   turnEndMinGain: "Ahorro neto m\xEDnimo al final del turno",
-  turnEndMinGainHint: "0 (predeterminado) desactiva este l\xEDmite.",
+  turnEndMinGainHint: "En blanco, si la ruta con cach\xE9 tiene margen, se aplazan los lotes que reescriban m\xE1s de 8 veces el ahorro neto. Usa 0 para desactivar la comprobaci\xF3n o un entero positivo para fijar el ahorro neto m\xEDnimo.",
   keepRoundTokens: "Umbral de parada al final del turno",
   bigGate: "L\xEDmite absoluto de recorte",
   cooldownMs: "Espera tras la compresi\xF3n (ms)",
@@ -21952,6 +22592,8 @@ var LOCALES_GROUP_2 = {
     bridgeRestoring: "R\xE9tablissement de Bridge\u2026",
     on: "Activ\xE9",
     off: "D\xE9sactiv\xE9",
+    showStatusPill: "Afficher l\u2019\xE9tat de la compression",
+    showStatusPillHint: "Masquer l\u2019indicateur arr\xEAte les v\xE9rifications p\xE9riodiques de l\u2019\xE9tat. La compression et les commandes restent disponibles.",
     language: "Langue",
     languageAuto: "Automatique (comme AGY)",
     languageHint: "Aper\xE7u imm\xE9diat. Enregistrez pour conserver cette langue.",
@@ -21984,20 +22626,33 @@ var LOCALES_GROUP_2 = {
     refreshList: "Actualiser la liste",
     empty: "Aucune session r\xE9cente.",
     currentId: "ID de la session active",
+    enableSession: "Activer pour cette session",
+    disableSession: "D\xE9sactiver pour cette session",
+    freezePrompt: "Suspendre l\u2019archivage, les coupes locales et le regroupement des \xE9tapes pour cette session ? La r\xE9cup\xE9ration des r\xE9sultats archiv\xE9s et la compression native restent disponibles.",
+    confirmFreeze: "Confirmer la suspension",
+    cancel: "Annuler",
     freeze: "Suspendre la compression",
     resume: "Reprendre la compression",
     refreshStatus: "Actualiser l\u2019\xE9tat",
+    presetPinned: "Cette session uniquement",
+    presetFollowing: "Valeurs par d\xE9faut",
     preset: "Profil de compression",
     policyLatest: "Automatique",
     policyPaper: "R\xE9f\xE9rence de l\u2019article",
     policyExperimental: "Exp\xE9rimental",
     policyMetrics: "Intervalle de r\xE9utilisation (\xE9tapes) / Probabilit\xE9 estim\xE9e de relecture",
+    restorePolicy: "Valeurs par d\xE9faut",
     active: "Tokens actuels",
     peak: "Pic de tokens",
+    layer: "Couche",
+    operationCount: "Nombre",
+    sessionTotals: "Total de la session",
+    sinceTakeover: "Depuis la prise en charge par Live Compact",
     savedTokens: "Tokens \xE9conomis\xE9s",
     estimatedSavings: "\xC9conomies estim\xE9es",
     localCut: "Activer les coupes locales d\xE9terministes",
     localCutHint: "R\xE9duire localement les anciens r\xE9sultats des outils sans demander de r\xE9sum\xE9.",
+    cacheSample: "Lectures du cache / entr\xE9e mesur\xE9e",
     cache: "Taux de succ\xE8s du cache",
     window: "Fen\xEAtre de contexte",
     offloads: "R\xE9sultats entrants archiv\xE9s",
@@ -22045,7 +22700,7 @@ var LOCALES_GROUP_2 = {
     chunkMax: "Tokens maximum par coupe",
     atLeast: "Minimum : {min}. Par d\xE9faut : {value}.",
     turnEndMinGain: "Gain net minimal en fin de tour",
-    turnEndMinGainHint: "0 (par d\xE9faut) d\xE9sactive cette limite.",
+    turnEndMinGainHint: "Si le champ est vide et que la route avec cache a de la marge, les lots r\xE9\xE9crivant plus de 8 fois le gain net sont report\xE9s. Saisissez 0 pour d\xE9sactiver le contr\xF4le ou un entier positif pour fixer le gain net minimal.",
     keepRoundTokens: "Seuil d\u2019arr\xEAt en fin de tour",
     bigGate: "Seuil d\u2019arr\xEAt absolu des coupes",
     cooldownMs: "D\xE9lai apr\xE8s compression (ms)",
@@ -22077,6 +22732,8 @@ var LOCALES_GROUP_2 = {
     bridgeRestoring: "Bridge wird wiederhergestellt\u2026",
     on: "Ein",
     off: "Aus",
+    showStatusPill: "Komprimierungsstatus anzeigen",
+    showStatusPillHint: "Ausblenden stoppt die regelm\xE4\xDFigen Statusabfragen. Komprimierung und Befehle bleiben verf\xFCgbar.",
     language: "Sprache",
     languageAuto: "Automatisch (wie AGY)",
     languageHint: "Die Vorschau \xE4ndert sich sofort. Speichere, um die Sprache beizubehalten.",
@@ -22109,20 +22766,33 @@ var LOCALES_GROUP_2 = {
     refreshList: "Liste aktualisieren",
     empty: "Keine aktuellen Sitzungen.",
     currentId: "Aktuelle Sitzungs-ID",
+    enableSession: "F\xFCr diese Sitzung aktivieren",
+    disableSession: "F\xFCr diese Sitzung deaktivieren",
+    freezePrompt: "Archivierung, lokale K\xFCrzungen und Phasenverdichtung f\xFCr diese Sitzung pausieren? Archivierte Ergebnisse lassen sich weiter abrufen und die native Komprimierung bleibt verf\xFCgbar.",
+    confirmFreeze: "Pause best\xE4tigen",
+    cancel: "Abbrechen",
     freeze: "Komprimierung pausieren",
     resume: "Komprimierung fortsetzen",
     refreshStatus: "Status aktualisieren",
+    presetPinned: "Nur diese Sitzung",
+    presetFollowing: "Standardwerte aktiv",
     preset: "Komprimierungsprofil",
     policyLatest: "Automatisch",
     policyPaper: "Studienreferenz",
     policyExperimental: "Experimentell",
     policyMetrics: "Wiederverwendung (Schritte) / Gesch\xE4tzte Nachlesewahrscheinlichkeit",
+    restorePolicy: "Standardwerte verwenden",
     active: "Aktuelle Token",
     peak: "Token-Spitzenwert",
+    layer: "Ebene",
+    operationCount: "Anzahl",
+    sessionTotals: "Sitzung gesamt",
+    sinceTakeover: "Seit \xDCbernahme durch Live Compact",
     savedTokens: "Eingesparte Token",
     estimatedSavings: "Gesch\xE4tzte Ersparnis",
     localCut: "Deterministische lokale K\xFCrzungen aktivieren",
     localCutHint: "\xC4ltere Werkzeugergebnisse lokal k\xFCrzen, ohne eine Zusammenfassung anzufordern.",
+    cacheSample: "Cache-Lesevolumen / gemessene Eingabe",
     cache: "Cache-Trefferrate",
     window: "Kontextfenster",
     offloads: "Archivierte Ergebnisse",
@@ -22170,7 +22840,7 @@ var LOCALES_GROUP_2 = {
     chunkMax: "Maximale Token pro K\xFCrzung",
     atLeast: "Minimum: {min}. Standard: {value}.",
     turnEndMinGain: "Mindestersparnis am Rundenende",
-    turnEndMinGainHint: "0 (Standard) deaktiviert diese Grenze.",
+    turnEndMinGainHint: "Bei leerem Feld und freier Kapazit\xE4t auf der Cache-Route werden Stapel verschoben, deren Umschreibvolumen das 8-Fache der Nettoeinsparung \xFCbersteigt. 0 deaktiviert die Pr\xFCfung. Eine positive ganze Zahl legt die Mindestnettoeinsparung fest.",
     keepRoundTokens: "Stoppgrenze am Rundenende",
     bigGate: "Absolute Stoppgrenze f\xFCr K\xFCrzungen",
     cooldownMs: "Wartezeit nach Komprimierung (ms)",
@@ -22202,6 +22872,8 @@ var LOCALES_GROUP_2 = {
     bridgeRestoring: "Ripristino di Bridge\u2026",
     on: "Attivo",
     off: "Disattivato",
+    showStatusPill: "Mostra stato della compressione",
+    showStatusPillHint: "Nascondendo l\u2019indicatore si interrompono i controlli periodici dello stato. Compressione e comandi restano disponibili.",
     language: "Lingua",
     languageAuto: "Automatica (come AGY)",
     languageHint: "Anteprima immediata. Salva per mantenere la lingua.",
@@ -22234,20 +22906,33 @@ var LOCALES_GROUP_2 = {
     refreshList: "Aggiorna elenco",
     empty: "Nessuna sessione recente.",
     currentId: "ID sessione corrente",
+    enableSession: "Attiva per questa sessione",
+    disableSession: "Disattiva per questa sessione",
+    freezePrompt: "Sospendere l\u2019archiviazione, i tagli locali e la sintesi delle fasi per questa sessione? Puoi ancora recuperare i risultati archiviati e usare la compressione nativa.",
+    confirmFreeze: "Conferma sospensione",
+    cancel: "Annulla",
     freeze: "Sospendi compressione",
     resume: "Riprendi compressione",
     refreshStatus: "Aggiorna stato",
+    presetPinned: "Solo questa sessione",
+    presetFollowing: "Valori predefiniti",
     preset: "Profilo di compressione",
     policyLatest: "Automatico",
     policyPaper: "Base dello studio",
     policyExperimental: "Sperimentale",
     policyMetrics: "Intervallo di riutilizzo (passi) / Probabilit\xE0 di rilettura stimata",
+    restorePolicy: "Usa impostazioni predefinite",
     active: "Token attuali",
     peak: "Picco di token",
+    layer: "Livello",
+    operationCount: "Conteggio",
+    sessionTotals: "Totale sessione",
+    sinceTakeover: "Da quando Live Compact gestisce la sessione",
     savedTokens: "Token risparmiati",
     estimatedSavings: "Risparmio stimato",
     localCut: "Attiva tagli locali deterministici",
     localCutHint: "Riduci localmente i risultati precedenti degli strumenti senza richiedere un riepilogo.",
+    cacheSample: "Letture dalla cache / input misurato",
     cache: "Percentuale di riscontri nella cache",
     window: "Finestra di contesto",
     offloads: "Risultati in ingresso archiviati",
@@ -22295,7 +22980,7 @@ var LOCALES_GROUP_2 = {
     chunkMax: "Token massimi per taglio",
     atLeast: "Minimo: {min}. Predefinito: {value}.",
     turnEndMinGain: "Risparmio netto minimo a fine turno",
-    turnEndMinGainHint: "0 (predefinito) disattiva il limite.",
+    turnEndMinGainHint: "Se il campo \xE8 vuoto e il percorso con cache ha margine, i lotti che riscrivono pi\xF9 di 8 volte il risparmio netto vengono rinviati. Inserisci 0 per disattivare il controllo o un intero positivo per fissare il risparmio netto minimo.",
     keepRoundTokens: "Soglia di arresto a fine turno",
     bigGate: "Soglia di arresto assoluta dei tagli",
     cooldownMs: "Attesa dopo la compressione (ms)",
@@ -22358,6 +23043,8 @@ var LOCALES_GROUP_3 = {
     bridgeRestoring: "Restaurando o Bridge\u2026",
     on: "Ativado",
     off: "Desativado",
+    showStatusPill: "Mostrar status da compress\xE3o",
+    showStatusPillHint: "Ocultar o indicador interrompe as consultas peri\xF3dicas de status. A compress\xE3o e os comandos continuam funcionando.",
     language: "Idioma",
     languageAuto: "Autom\xE1tico (seguir o AGY)",
     languageHint: "Veja a altera\xE7\xE3o na hora. Salve para manter este idioma.",
@@ -22390,20 +23077,33 @@ var LOCALES_GROUP_3 = {
     refreshList: "Atualizar lista",
     empty: "Nenhuma sess\xE3o recente.",
     currentId: "ID da sess\xE3o atual",
+    enableSession: "Ativar nesta sess\xE3o",
+    disableSession: "Desativar nesta sess\xE3o",
+    freezePrompt: "Pausar o arquivamento, os cortes locais e o resumo de etapas nesta sess\xE3o? Voc\xEA ainda pode recuperar resultados arquivados e usar a compress\xE3o nativa.",
+    confirmFreeze: "Confirmar pausa",
+    cancel: "Cancelar",
     freeze: "Pausar compress\xE3o",
     resume: "Retomar compress\xE3o",
     refreshStatus: "Atualizar status",
+    presetPinned: "S\xF3 nesta sess\xE3o",
+    presetFollowing: "Usando padr\xF5es",
     preset: "Perfil de compress\xE3o",
     policyLatest: "Autom\xE1tico",
     policyPaper: "Base do artigo",
     policyExperimental: "Experimental",
     policyMetrics: "Intervalo de reutiliza\xE7\xE3o (etapas) / Probabilidade de releitura estimada",
+    restorePolicy: "Usar padr\xF5es",
     active: "Tokens atuais",
     peak: "Pico de tokens",
+    layer: "Camada",
+    operationCount: "Contagem",
+    sessionTotals: "Total da sess\xE3o",
+    sinceTakeover: "Desde que o Live Compact assumiu o controle",
     savedTokens: "Tokens economizados",
     estimatedSavings: "Economia estimada",
     localCut: "Ativar cortes locais determin\xEDsticos",
     localCutHint: "Reduza os resultados antigos das ferramentas no dispositivo sem solicitar um resumo.",
+    cacheSample: "Leituras do cache / entrada medida",
     cache: "Taxa de acertos do cache",
     window: "Janela de contexto",
     offloads: "Resultados recebidos arquivados",
@@ -22451,7 +23151,7 @@ var LOCALES_GROUP_3 = {
     chunkMax: "M\xE1ximo de tokens por corte",
     atLeast: "M\xEDnimo: {min}. Padr\xE3o: {value}.",
     turnEndMinGain: "Economia l\xEDquida m\xEDnima ao fim do turno",
-    turnEndMinGainHint: "0 (padr\xE3o) desativa esse limite.",
+    turnEndMinGainHint: "Se o campo ficar em branco e a rota com cache tiver folga, ser\xE3o adiados os lotes que reescreverem mais de 8 vezes a economia l\xEDquida. Digite 0 para desativar a verifica\xE7\xE3o ou um inteiro positivo para definir a economia l\xEDquida m\xEDnima.",
     keepRoundTokens: "Limite de parada no fim do turno",
     bigGate: "Limite absoluto de corte",
     cooldownMs: "Espera ap\xF3s a compress\xE3o (ms)",
@@ -22483,6 +23183,8 @@ var LOCALES_GROUP_3 = {
     bridgeRestoring: "\u0412\u043E\u0441\u0441\u0442\u0430\u043D\u0430\u0432\u043B\u0438\u0432\u0430\u0435\u043C Bridge\u2026",
     on: "\u0412\u043A\u043B\u044E\u0447\u0435\u043D\u043E",
     off: "\u0412\u044B\u043A\u043B\u044E\u0447\u0435\u043D\u043E",
+    showStatusPill: "\u041F\u043E\u043A\u0430\u0437\u044B\u0432\u0430\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435 \u0441\u0436\u0430\u0442\u0438\u044F",
+    showStatusPillHint: "\u0415\u0441\u043B\u0438 \u0441\u043A\u0440\u044B\u0442\u044C \u0438\u043D\u0434\u0438\u043A\u0430\u0442\u043E\u0440, \u043F\u0435\u0440\u0438\u043E\u0434\u0438\u0447\u0435\u0441\u043A\u0430\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0430 \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u044F \u043F\u0440\u0435\u043A\u0440\u0430\u0442\u0438\u0442\u0441\u044F. \u0421\u0436\u0430\u0442\u0438\u0435 \u0438 \u043A\u043E\u043C\u0430\u043D\u0434\u044B \u043E\u0441\u0442\u0430\u043D\u0443\u0442\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.",
     language: "\u042F\u0437\u044B\u043A",
     languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438 (\u043A\u0430\u043A \u0432 AGY)",
     languageHint: "\u042F\u0437\u044B\u043A \u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u0441\u0440\u0430\u0437\u0443. \u0421\u043E\u0445\u0440\u0430\u043D\u0438\u0442\u0435 \u0432\u044B\u0431\u043E\u0440, \u0447\u0442\u043E\u0431\u044B \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u0442\u044C \u0435\u0433\u043E \u0432 \u0434\u0430\u043B\u044C\u043D\u0435\u0439\u0448\u0435\u043C.",
@@ -22515,20 +23217,33 @@ var LOCALES_GROUP_3 = {
     refreshList: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043F\u0438\u0441\u043E\u043A",
     empty: "\u041D\u0435\u0442 \u043D\u0435\u0434\u0430\u0432\u043D\u0438\u0445 \u0441\u0435\u0430\u043D\u0441\u043E\u0432.",
     currentId: "ID \u0442\u0435\u043A\u0443\u0449\u0435\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0430",
+    enableSession: "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0430",
+    disableSession: "\u0412\u044B\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0434\u043B\u044F \u044D\u0442\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0430",
+    freezePrompt: "\u041F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0430\u0440\u0445\u0438\u0432\u0430\u0446\u0438\u044E, \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u043E\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0435 \u0438\u0441\u0442\u043E\u0440\u0438\u0438 \u0438 \u0441\u0432\u0451\u0440\u0442\u043A\u0443 \u044D\u0442\u0430\u043F\u043E\u0432 \u0432 \u044D\u0442\u043E\u043C \u0441\u0435\u0430\u043D\u0441\u0435? \u0418\u0437\u0432\u043B\u0435\u0447\u0435\u043D\u0438\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432 \u0438\u0437 \u0430\u0440\u0445\u0438\u0432\u0430 \u0438 \u0432\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u043E\u0435 \u0441\u0436\u0430\u0442\u0438\u0435 \u043E\u0441\u0442\u0430\u043D\u0443\u0442\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B.",
+    confirmFreeze: "\u041F\u043E\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u044C \u043F\u0430\u0443\u0437\u0443",
+    cancel: "\u041E\u0442\u043C\u0435\u043D\u0430",
     freeze: "\u041F\u0440\u0438\u043E\u0441\u0442\u0430\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0436\u0430\u0442\u0438\u0435",
     resume: "\u0412\u043E\u0437\u043E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u0436\u0430\u0442\u0438\u0435",
     refreshStatus: "\u041E\u0431\u043D\u043E\u0432\u0438\u0442\u044C \u0441\u043E\u0441\u0442\u043E\u044F\u043D\u0438\u0435",
+    presetPinned: "\u0422\u043E\u043B\u044C\u043A\u043E \u044D\u0442\u043E\u0442 \u0441\u0435\u0430\u043D\u0441",
+    presetFollowing: "\u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E",
     preset: "\u041F\u0440\u043E\u0444\u0438\u043B\u044C \u0441\u0436\u0430\u0442\u0438\u044F",
     policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u0435\u0441\u043A\u0438",
     policyPaper: "\u041A\u0430\u043A \u0432 \u0441\u0442\u0430\u0442\u044C\u0435",
     policyExperimental: "\u042D\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442",
     policyMetrics: "\u0418\u043D\u0442\u0435\u0440\u0432\u0430\u043B \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E\u0433\u043E \u0438\u0441\u043F\u043E\u043B\u044C\u0437\u043E\u0432\u0430\u043D\u0438\u044F (\u0448\u0430\u0433\u0438) / \u0412\u0435\u0440\u043E\u044F\u0442\u043D\u043E\u0441\u0442\u044C \u043F\u0435\u0440\u0435\u0447\u0438\u0442\u044B\u0432\u0430\u043D\u0438\u044F",
+    restorePolicy: "\u0412\u0435\u0440\u043D\u0443\u0442\u044C \u043D\u0430\u0441\u0442\u0440\u043E\u0439\u043A\u0438 \u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E",
     active: "\u0422\u043E\u043A\u0435\u043D\u043E\u0432 \u0441\u0435\u0439\u0447\u0430\u0441",
     peak: "\u041F\u0438\u043A\u043E\u0432\u043E\u0435 \u0447\u0438\u0441\u043B\u043E \u0442\u043E\u043A\u0435\u043D\u043E\u0432",
+    layer: "\u0423\u0440\u043E\u0432\u0435\u043D\u044C",
+    operationCount: "\u041A\u043E\u043B\u0438\u0447\u0435\u0441\u0442\u0432\u043E",
+    sessionTotals: "\u0418\u0442\u043E\u0433\u043E \u0437\u0430 \u0441\u0435\u0430\u043D\u0441",
+    sinceTakeover: "\u0421 \u043D\u0430\u0447\u0430\u043B\u0430 \u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u044F \u0441\u0435\u0430\u043D\u0441\u043E\u043C \u0432 Live Compact",
     savedTokens: "\u0421\u044D\u043A\u043E\u043D\u043E\u043C\u043B\u0435\u043D\u043E \u0442\u043E\u043A\u0435\u043D\u043E\u0432",
     estimatedSavings: "\u041E\u0446\u0435\u043D\u043A\u0430 \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u0438",
     localCut: "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0434\u0435\u0442\u0435\u0440\u043C\u0438\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u044F",
     localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043E\u043A\u0440\u0430\u0449\u0430\u0442\u044C \u0441\u0442\u0430\u0440\u044B\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u043E\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0440\u043E\u0441\u0430 \u0441\u0432\u043E\u0434\u043A\u0438.",
+    cacheSample: "\u041F\u0440\u043E\u0447\u0438\u0442\u0430\u043D\u043E \u0438\u0437 \u043A\u0435\u0448\u0430 / \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u044B\u0439 \u043E\u0431\u044A\u0451\u043C \u0432\u0432\u043E\u0434\u0430",
     cache: "\u041F\u043E\u043F\u0430\u0434\u0430\u043D\u0438\u044F \u0432 \u043A\u0435\u0448",
     window: "\u041E\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430",
     offloads: "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432",
@@ -22576,7 +23291,7 @@ var LOCALES_GROUP_3 = {
     chunkMax: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u043E\u0432 \u0437\u0430 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0435",
     atLeast: "\u041C\u0438\u043D\u0438\u043C\u0443\u043C: {min}. \u041F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E: {value}.",
     turnEndMinGain: "\u041C\u0438\u043D\u0438\u043C\u0430\u043B\u044C\u043D\u0430\u044F \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u044F \u0432 \u043A\u043E\u043D\u0446\u0435 \u0445\u043E\u0434\u0430",
-    turnEndMinGainHint: "0 (\u043F\u043E \u0443\u043C\u043E\u043B\u0447\u0430\u043D\u0438\u044E) \u043E\u0442\u043A\u043B\u044E\u0447\u0430\u0435\u0442 \u043E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u0438\u0435.",
+    turnEndMinGainHint: "\u0415\u0441\u043B\u0438 \u043F\u043E\u043B\u0435 \u043F\u0443\u0441\u0442\u043E \u0438 \u043D\u0430 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0435 \u0441 \u043A\u0435\u0448\u0435\u043C \u0435\u0441\u0442\u044C \u0437\u0430\u043F\u0430\u0441, \u043E\u0442\u043A\u043B\u0430\u0434\u044B\u0432\u0430\u044E\u0442\u0441\u044F \u043F\u0430\u043A\u0435\u0442\u044B, \u0433\u0434\u0435 \u043E\u0431\u044A\u0451\u043C \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0438\u0441\u0438 \u043F\u0440\u0435\u0432\u044B\u0448\u0430\u0435\u0442 \u0447\u0438\u0441\u0442\u0443\u044E \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u044E \u0431\u043E\u043B\u0435\u0435 \u0447\u0435\u043C \u0432 8 \u0440\u0430\u0437. \u0412\u0432\u0435\u0434\u0438\u0442\u0435 0 \u0434\u043B\u044F \u043E\u0442\u043A\u043B\u044E\u0447\u0435\u043D\u0438\u044F \u043F\u0440\u043E\u0432\u0435\u0440\u043A\u0438 \u0438\u043B\u0438 \u0446\u0435\u043B\u043E\u0435 \u043F\u043E\u043B\u043E\u0436\u0438\u0442\u0435\u043B\u044C\u043D\u043E\u0435 \u0447\u0438\u0441\u043B\u043E \u0434\u043B\u044F \u0437\u0430\u0434\u0430\u043D\u0438\u044F \u043C\u0438\u043D\u0438\u043C\u0430\u043B\u044C\u043D\u043E\u0439 \u0447\u0438\u0441\u0442\u043E\u0439 \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u0438.",
     keepRoundTokens: "\u041F\u043E\u0440\u043E\u0433 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438 \u0432 \u043A\u043E\u043D\u0446\u0435 \u0445\u043E\u0434\u0430",
     bigGate: "\u0416\u0451\u0441\u0442\u043A\u0438\u0439 \u043F\u043E\u0440\u043E\u0433 \u043E\u0441\u0442\u0430\u043D\u043E\u0432\u043A\u0438 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u0439",
     cooldownMs: "\u041F\u0430\u0443\u0437\u0430 \u043F\u043E\u0441\u043B\u0435 \u0441\u0436\u0430\u0442\u0438\u044F (\u043C\u0441)",
@@ -22608,6 +23323,8 @@ var LOCALES_GROUP_3 = {
     bridgeRestoring: "\u0412\u0456\u0434\u043D\u043E\u0432\u043B\u0435\u043D\u043D\u044F Bridge\u2026",
     on: "\u0423\u0432\u0456\u043C\u043A\u043D\u0435\u043D\u043E",
     off: "\u0412\u0438\u043C\u043A\u043D\u0435\u043D\u043E",
+    showStatusPill: "\u041F\u043E\u043A\u0430\u0437\u0443\u0432\u0430\u0442\u0438 \u0441\u0442\u0430\u043D \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    showStatusPillHint: "\u042F\u043A\u0449\u043E \u043F\u0440\u0438\u0445\u043E\u0432\u0430\u0442\u0438 \u0456\u043D\u0434\u0438\u043A\u0430\u0442\u043E\u0440, \u043F\u0435\u0440\u0456\u043E\u0434\u0438\u0447\u043D\u0430 \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0430 \u0441\u0442\u0430\u043D\u0443 \u043F\u0440\u0438\u043F\u0438\u043D\u0438\u0442\u044C\u0441\u044F. \u0421\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0439 \u043A\u043E\u043C\u0430\u043D\u0434\u0438 \u0437\u0430\u043B\u0438\u0448\u0430\u0442\u044C\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u043C\u0438.",
     language: "\u041C\u043E\u0432\u0430",
     languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u043D\u043E (\u044F\u043A \u0432 AGY)",
     languageHint: "\u041C\u043E\u0432\u0430 \u0437\u043C\u0456\u043D\u044E\u0454\u0442\u044C\u0441\u044F \u043E\u0434\u0440\u0430\u0437\u0443. \u0417\u0431\u0435\u0440\u0435\u0436\u0456\u0442\u044C \u0432\u0438\u0431\u0456\u0440 \u0434\u043B\u044F \u043F\u043E\u0434\u0430\u043B\u044C\u0448\u043E\u0457 \u0440\u043E\u0431\u043E\u0442\u0438.",
@@ -22640,20 +23357,33 @@ var LOCALES_GROUP_3 = {
     refreshList: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u043F\u0438\u0441\u043E\u043A",
     empty: "\u041D\u0435\u043C\u0430\u0454 \u043D\u0435\u0449\u043E\u0434\u0430\u0432\u043D\u0456\u0445 \u0441\u0435\u0430\u043D\u0441\u0456\u0432.",
     currentId: "ID \u043F\u043E\u0442\u043E\u0447\u043D\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443",
+    enableSession: "\u0423\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0434\u043B\u044F \u0446\u044C\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443",
+    disableSession: "\u0412\u0438\u043C\u043A\u043D\u0443\u0442\u0438 \u0434\u043B\u044F \u0446\u044C\u043E\u0433\u043E \u0441\u0435\u0430\u043D\u0441\u0443",
+    freezePrompt: "\u041F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0438\u0442\u0438 \u0430\u0440\u0445\u0456\u0432\u0430\u0446\u0456\u044E, \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0435 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F \u0456\u0441\u0442\u043E\u0440\u0456\u0457 \u0442\u0430 \u0437\u0433\u043E\u0440\u0442\u0430\u043D\u043D\u044F \u0435\u0442\u0430\u043F\u0456\u0432 \u0443 \u0446\u044C\u043E\u043C\u0443 \u0441\u0435\u0430\u043D\u0441\u0456? \u041E\u0442\u0440\u0438\u043C\u0430\u043D\u043D\u044F \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0456\u0432 \u0437 \u0430\u0440\u0445\u0456\u0432\u0443 \u0439 \u0432\u0431\u0443\u0434\u043E\u0432\u0430\u043D\u0435 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F \u0437\u0430\u043B\u0438\u0448\u0430\u0442\u044C\u0441\u044F \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0438\u043C\u0438.",
+    confirmFreeze: "\u041F\u0456\u0434\u0442\u0432\u0435\u0440\u0434\u0438\u0442\u0438 \u043F\u0430\u0443\u0437\u0443",
+    cancel: "\u0421\u043A\u0430\u0441\u0443\u0432\u0430\u0442\u0438",
     freeze: "\u041F\u0440\u0438\u0437\u0443\u043F\u0438\u043D\u0438\u0442\u0438 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
     resume: "\u0412\u0456\u0434\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
     refreshStatus: "\u041E\u043D\u043E\u0432\u0438\u0442\u0438 \u0441\u0442\u0430\u043D",
+    presetPinned: "\u041B\u0438\u0448\u0435 \u0446\u0435\u0439 \u0441\u0435\u0430\u043D\u0441",
+    presetFollowing: "\u0422\u0438\u043F\u043E\u0432\u0456 \u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F",
     preset: "\u041F\u0440\u043E\u0444\u0456\u043B\u044C \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
     policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0438\u0447\u043D\u043E",
     policyPaper: "\u042F\u043A \u0443 \u0441\u0442\u0430\u0442\u0442\u0456",
     policyExperimental: "\u0415\u043A\u0441\u043F\u0435\u0440\u0438\u043C\u0435\u043D\u0442",
     policyMetrics: "\u0406\u043D\u0442\u0435\u0440\u0432\u0430\u043B \u043F\u043E\u0432\u0442\u043E\u0440\u043D\u043E\u0433\u043E \u0432\u0438\u043A\u043E\u0440\u0438\u0441\u0442\u0430\u043D\u043D\u044F (\u043A\u0440\u043E\u043A\u0438) / \u0406\u043C\u043E\u0432\u0456\u0440\u043D\u0456\u0441\u0442\u044C \u043F\u0435\u0440\u0435\u0447\u0438\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
+    restorePolicy: "\u0422\u0438\u043F\u043E\u0432\u0456 \u043D\u0430\u043B\u0430\u0448\u0442\u0443\u0432\u0430\u043D\u043D\u044F",
     active: "\u041F\u043E\u0442\u043E\u0447\u043D\u0430 \u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
     peak: "\u041F\u0456\u043A\u043E\u0432\u0430 \u043A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
+    layer: "\u0420\u0456\u0432\u0435\u043D\u044C",
+    operationCount: "\u041A\u0456\u043B\u044C\u043A\u0456\u0441\u0442\u044C",
+    sessionTotals: "\u0420\u0430\u0437\u043E\u043C \u0437\u0430 \u0441\u0435\u0430\u043D\u0441",
+    sinceTakeover: "\u0412\u0456\u0434 \u043F\u043E\u0447\u0430\u0442\u043A\u0443 \u043A\u0435\u0440\u0443\u0432\u0430\u043D\u043D\u044F \u0441\u0435\u0430\u043D\u0441\u043E\u043C \u0443 Live Compact",
     savedTokens: "\u0417\u0430\u043E\u0449\u0430\u0434\u0436\u0435\u043D\u043E \u0442\u043E\u043A\u0435\u043D\u0456\u0432",
     estimatedSavings: "\u041E\u0440\u0456\u0454\u043D\u0442\u043E\u0432\u043D\u0430 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u044F",
     localCut: "\u0423\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0434\u0435\u0442\u0435\u0440\u043C\u0456\u043D\u043E\u0432\u0430\u043D\u0456 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
     localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043A\u043E\u0440\u043E\u0447\u0443\u0432\u0430\u0442\u0438 \u0434\u0430\u0432\u043D\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438 \u0456\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0456\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0438\u0442\u0443 \u043F\u0456\u0434\u0441\u0443\u043C\u043A\u0443.",
+    cacheSample: "\u0417\u0447\u0438\u0442\u0430\u043D\u043E \u0437 \u043A\u0435\u0448\u0443 / \u0432\u0438\u043C\u0456\u0440\u044F\u043D\u0438\u0439 \u043E\u0431\u0441\u044F\u0433 \u0432\u0432\u043E\u0434\u0443",
     cache: "\u0412\u043B\u0443\u0447\u0430\u043D\u043D\u044F \u0432 \u043A\u0435\u0448",
     window: "\u0412\u0456\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443",
     offloads: "\u0417\u0430\u0430\u0440\u0445\u0456\u0432\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0456\u0432",
@@ -22701,7 +23431,7 @@ var LOCALES_GROUP_3 = {
     chunkMax: "\u041C\u0430\u043A\u0441\u0438\u043C\u0443\u043C \u0442\u043E\u043A\u0435\u043D\u0456\u0432 \u0437\u0430 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
     atLeast: "\u041C\u0456\u043D\u0456\u043C\u0443\u043C: {min}. \u0422\u0438\u043F\u043E\u0432\u043E: {value}.",
     turnEndMinGain: "\u041C\u0456\u043D\u0456\u043C\u0430\u043B\u044C\u043D\u0430 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u044F \u043D\u0430\u043F\u0440\u0438\u043A\u0456\u043D\u0446\u0456 \u0445\u043E\u0434\u0443",
-    turnEndMinGainHint: "0 (\u0442\u0438\u043F\u043E\u0432\u043E) \u0432\u0438\u043C\u0438\u043A\u0430\u0454 \u043E\u0431\u043C\u0435\u0436\u0435\u043D\u043D\u044F.",
+    turnEndMinGainHint: "\u042F\u043A\u0449\u043E \u043F\u043E\u043B\u0435 \u043F\u043E\u0440\u043E\u0436\u043D\u0454 \u0439 \u043D\u0430 \u043C\u0430\u0440\u0448\u0440\u0443\u0442\u0456 \u0437 \u043A\u0435\u0448\u0435\u043C \u0454 \u0437\u0430\u043F\u0430\u0441, \u0432\u0456\u0434\u043A\u043B\u0430\u0434\u0430\u044E\u0442\u044C\u0441\u044F \u043F\u0430\u043A\u0435\u0442\u0438, \u0434\u0435 \u043E\u0431\u0441\u044F\u0433 \u043F\u0435\u0440\u0435\u0437\u0430\u043F\u0438\u0441\u0443 \u043F\u0435\u0440\u0435\u0432\u0438\u0449\u0443\u0454 \u0447\u0438\u0441\u0442\u0443 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u044E \u0431\u0456\u043B\u044C\u0448 \u043D\u0456\u0436 \u0443 8 \u0440\u0430\u0437\u0456\u0432. \u0412\u0432\u0435\u0434\u0456\u0442\u044C 0 \u0434\u043B\u044F \u0432\u0438\u043C\u043A\u043D\u0435\u043D\u043D\u044F \u043F\u0435\u0440\u0435\u0432\u0456\u0440\u043A\u0438 \u0430\u0431\u043E \u0446\u0456\u043B\u0435 \u0434\u043E\u0434\u0430\u0442\u043D\u0435 \u0447\u0438\u0441\u043B\u043E \u0434\u043B\u044F \u0432\u0438\u0437\u043D\u0430\u0447\u0435\u043D\u043D\u044F \u043C\u0456\u043D\u0456\u043C\u0430\u043B\u044C\u043D\u043E\u0457 \u0447\u0438\u0441\u0442\u043E\u0457 \u0435\u043A\u043E\u043D\u043E\u043C\u0456\u0457.",
     keepRoundTokens: "\u041F\u043E\u0440\u0456\u0433 \u0437\u0443\u043F\u0438\u043D\u043A\u0438 \u043D\u0430\u043F\u0440\u0438\u043A\u0456\u043D\u0446\u0456 \u0445\u043E\u0434\u0443",
     bigGate: "\u0413\u0440\u0430\u043D\u0438\u0447\u043D\u0438\u0439 \u043F\u043E\u0440\u0456\u0433 \u0437\u0443\u043F\u0438\u043D\u043A\u0438 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u044C",
     cooldownMs: "\u041F\u0430\u0443\u0437\u0430 \u043F\u0456\u0441\u043B\u044F \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F (\u043C\u0441)",
@@ -22733,6 +23463,8 @@ var LOCALES_GROUP_3 = {
     bridgeRestoring: "Przywracanie Bridge\u2026",
     on: "W\u0142.",
     off: "Wy\u0142.",
+    showStatusPill: "Poka\u017C stan kompresji",
+    showStatusPillHint: "Ukrycie wska\u017Anika zatrzymuje okresowe sprawdzanie stanu. Kompresja i polecenia nadal dzia\u0142aj\u0105.",
     language: "J\u0119zyk",
     languageAuto: "Automatycznie (jak w AGY)",
     languageHint: "Podgl\u0105d zmienia si\u0119 od razu. Zapisz, aby zachowa\u0107 j\u0119zyk.",
@@ -22765,20 +23497,33 @@ var LOCALES_GROUP_3 = {
     refreshList: "Od\u015Bwie\u017C list\u0119",
     empty: "Brak ostatnich sesji.",
     currentId: "ID bie\u017C\u0105cej sesji",
+    enableSession: "W\u0142\u0105cz dla tej sesji",
+    disableSession: "Wy\u0142\u0105cz dla tej sesji",
+    freezePrompt: "Wstrzyma\u0107 archiwizacj\u0119, lokalne skracanie historii i zwijanie etap\xF3w w tej sesji? Nadal mo\u017Cna pobiera\u0107 wyniki z archiwum i korzysta\u0107 z wbudowanej kompresji.",
+    confirmFreeze: "Potwierd\u017A wstrzymanie",
+    cancel: "Anuluj",
     freeze: "Wstrzymaj kompresj\u0119",
     resume: "Wzn\xF3w kompresj\u0119",
     refreshStatus: "Od\u015Bwie\u017C stan",
+    presetPinned: "Tylko ta sesja",
+    presetFollowing: "Ustawienia domy\u015Blne",
     preset: "Profil kompresji",
     policyLatest: "Automatyczna",
     policyPaper: "Wg publikacji",
     policyExperimental: "Eksperymentalna",
     policyMetrics: "Odst\u0119p ponownego u\u017Cycia (kroki) / Szansa ponownego odczytu",
+    restorePolicy: "Przywr\xF3\u0107 domy\u015Blne",
     active: "Bie\u017C\u0105ce tokeny",
     peak: "Szczytowa liczba token\xF3w",
+    layer: "Warstwa",
+    operationCount: "Liczba",
+    sessionTotals: "Suma sesji",
+    sinceTakeover: "Od przej\u0119cia sesji przez Live Compact",
     savedTokens: "Zaoszcz\u0119dzone tokeny",
     estimatedSavings: "Szacowane oszcz\u0119dno\u015Bci",
     localCut: "W\u0142\u0105cz deterministyczne skracanie lokalne",
     localCutHint: "Skracaj starsze wyniki narz\u0119dzi lokalnie bez \u017C\u0105dania podsumowania.",
+    cacheSample: "Odczyty z pami\u0119ci podr\u0119cznej / zmierzony rozmiar danych wej\u015Bciowych",
     cache: "Trafienia w pami\u0119ci podr\u0119cznej",
     window: "Okno kontekstu",
     offloads: "Zarchiwizowane wyniki",
@@ -22826,7 +23571,7 @@ var LOCALES_GROUP_3 = {
     chunkMax: "Maksimum token\xF3w na skr\xF3cenie",
     atLeast: "Minimum: {min}. Domy\u015Blnie: {value}.",
     turnEndMinGain: "Minimalna oszcz\u0119dno\u015B\u0107 netto na koniec tury",
-    turnEndMinGainHint: "0 (domy\u015Blnie) wy\u0142\u0105cza limit.",
+    turnEndMinGainHint: "Gdy pole jest puste, a trasa z pami\u0119ci\u0105 podr\u0119czn\u0105 ma zapas, partie z ilo\u015Bci\u0105 przepisywanych danych wi\u0119ksz\u0105 ni\u017C 8-krotno\u015B\u0107 oszcz\u0119dno\u015Bci netto s\u0105 odk\u0142adane. Wpisz 0, aby wy\u0142\u0105czy\u0107 kontrol\u0119, lub dodatni\u0105 liczb\u0119 ca\u0142kowit\u0105, aby ustawi\u0107 minimaln\u0105 oszcz\u0119dno\u015B\u0107 netto.",
     keepRoundTokens: "Pr\xF3g zatrzymania na koniec tury",
     bigGate: "Bezwzgl\u0119dny pr\xF3g zatrzymania ci\u0119\u0107",
     cooldownMs: "Przerwa po kompresji (ms)",
@@ -22858,6 +23603,8 @@ var LOCALES_GROUP_3 = {
     bridgeRestoring: "Bridge herstellen\u2026",
     on: "Aan",
     off: "Uit",
+    showStatusPill: "Compressiestatus tonen",
+    showStatusPillHint: "Als je de indicator verbergt, stopt de periodieke statuscontrole. Compressie en opdrachten blijven werken.",
     language: "Taal",
     languageAuto: "Automatisch (volg AGY)",
     languageHint: "Je ziet de wijziging meteen. Sla op om de taal te behouden.",
@@ -22890,20 +23637,33 @@ var LOCALES_GROUP_3 = {
     refreshList: "Lijst vernieuwen",
     empty: "Geen recente sessies.",
     currentId: "Huidige sessie-ID",
+    enableSession: "Inschakelen voor deze sessie",
+    disableSession: "Uitschakelen voor deze sessie",
+    freezePrompt: "Archiveren, lokaal inkorten en samenvatten van fasen pauzeren voor deze sessie? Je kunt nog steeds gearchiveerde resultaten ophalen en ingebouwde compressie gebruiken.",
+    confirmFreeze: "Pauze bevestigen",
+    cancel: "Annuleren",
     freeze: "Compressie pauzeren",
     resume: "Compressie hervatten",
     refreshStatus: "Status vernieuwen",
+    presetPinned: "Alleen deze sessie",
+    presetFollowing: "Standaardwaarden actief",
     preset: "Compressieprofiel",
     policyLatest: "Automatisch",
     policyPaper: "Onderzoeksbasis",
     policyExperimental: "Experimenteel",
     policyMetrics: "Hergebruikinterval (stappen) / Geschatte herleeskans",
+    restorePolicy: "Standaardwaarden gebruiken",
     active: "Huidige tokens",
     peak: "Piekverbruik in tokens",
+    layer: "Laag",
+    operationCount: "Aantal",
+    sessionTotals: "Sessietotaal",
+    sinceTakeover: "Sinds de overname door Live Compact",
     savedTokens: "Bespaarde tokens",
     estimatedSavings: "Geschatte besparing",
     localCut: "Deterministisch lokaal inkorten inschakelen",
     localCutHint: "Kort oudere toolresultaten lokaal in zonder een samenvatting aan te vragen.",
+    cacheSample: "Uit cache gelezen / gemeten invoer",
     cache: "Cachetreffers",
     window: "Contextvenster",
     offloads: "Gearchiveerde resultaten",
@@ -22951,7 +23711,7 @@ var LOCALES_GROUP_3 = {
     chunkMax: "Maximaal aantal tokens per inkorting",
     atLeast: "Minimum: {min}. Standaard: {value}.",
     turnEndMinGain: "Minimale nettobesparing aan het einde van de beurt",
-    turnEndMinGainHint: "0 (standaard) schakelt de limiet uit.",
+    turnEndMinGainHint: "Bij een leeg veld en ruimte op de route met cache worden batches uitgesteld als de te herschrijven hoeveelheid groter is dan 8 keer de nettobesparing. Vul 0 in om de controle uit te schakelen of een positief geheel getal voor de minimale nettobesparing.",
     keepRoundTokens: "Stopdrempel aan het einde van de beurt",
     bigGate: "Harde stopgrens voor inkorten",
     cooldownMs: "Wachttijd na compressie (ms)",
@@ -22987,6 +23747,8 @@ var LOCALES_GROUP_4 = {
     bridgeRestoring: "Memulihkan Bridge\u2026",
     on: "Aktif",
     off: "Nonaktif",
+    showStatusPill: "Tampilkan status kompresi",
+    showStatusPillHint: "Menyembunyikan indikator menghentikan pemeriksaan status berkala. Kompresi dan perintah tetap berfungsi.",
     language: "Bahasa",
     languageAuto: "Otomatis (ikuti AGY)",
     languageHint: "Pratinjau langsung berubah. Simpan untuk mempertahankan bahasa ini.",
@@ -23019,20 +23781,33 @@ var LOCALES_GROUP_4 = {
     refreshList: "Muat ulang daftar",
     empty: "Belum ada sesi terbaru.",
     currentId: "ID sesi saat ini",
+    enableSession: "Aktifkan untuk sesi ini",
+    disableSession: "Nonaktifkan untuk sesi ini",
+    freezePrompt: "Jeda pengarsipan, pemangkasan lokal, dan pelipatan tahap untuk sesi ini? Anda tetap bisa mengambil hasil arsip dan menggunakan kompresi bawaan.",
+    confirmFreeze: "Konfirmasi jeda",
+    cancel: "Batal",
     freeze: "Jeda kompresi",
     resume: "Lanjutkan kompresi",
     refreshStatus: "Muat ulang status",
+    presetPinned: "Khusus sesi ini",
+    presetFollowing: "Menggunakan bawaan",
     preset: "Preset kompresi",
     policyLatest: "Otomatis",
     policyPaper: "Acuan makalah",
     policyExperimental: "Eksperimental",
     policyMetrics: "Jarak penggunaan ulang (langkah) / Peluang baca ulang",
+    restorePolicy: "Gunakan setelan awal",
     active: "Token saat ini",
     peak: "Puncak token",
+    layer: "Lapisan",
+    operationCount: "Jumlah",
+    sessionTotals: "Total sesi",
+    sinceTakeover: "Sejak diambil alih Live Compact",
     savedTokens: "Token dihemat",
     estimatedSavings: "Perkiraan penghematan",
     localCut: "Aktifkan pemangkasan lokal deterministik",
     localCutHint: "Pangkas hasil alat lama secara lokal tanpa meminta ringkasan.",
+    cacheSample: "Bacaan cache / input terukur",
     cache: "Rasio hit cache",
     window: "Jendela konteks",
     offloads: "Hasil masuk diarsipkan",
@@ -23080,7 +23855,7 @@ var LOCALES_GROUP_4 = {
     chunkMax: "Token maksimum per pemangkasan",
     atLeast: "Minimum: {min}. Bawaan: {value}.",
     turnEndMinGain: "Penghematan bersih minimum di akhir giliran",
-    turnEndMinGainHint: "0 (bawaan) menonaktifkan batas ini.",
+    turnEndMinGainHint: "Jika kosong dan rute dengan cache masih punya ruang, batch yang menulis ulang lebih dari 8 kali penghematan bersih akan ditunda. Masukkan 0 untuk menonaktifkan pemeriksaan atau bilangan bulat positif untuk menetapkan penghematan bersih minimum.",
     keepRoundTokens: "Ambang berhenti di akhir giliran",
     bigGate: "Batas mutlak pemangkasan",
     cooldownMs: "Waktu tunggu setelah kompresi (ms)",
@@ -23112,6 +23887,8 @@ var LOCALES_GROUP_4 = {
     bridgeRestoring: "Memulihkan Bridge\u2026",
     on: "Aktif",
     off: "Tidak aktif",
+    showStatusPill: "Tunjukkan status pemampatan",
+    showStatusPillHint: "Menyembunyikan penunjuk menghentikan semakan status berkala. Pemampatan dan perintah terus berfungsi.",
     language: "Bahasa",
     languageAuto: "Automatik (ikut AGY)",
     languageHint: "Pratonton berubah serta-merta. Simpan untuk mengekalkan bahasa ini.",
@@ -23144,20 +23921,33 @@ var LOCALES_GROUP_4 = {
     refreshList: "Muat semula senarai",
     empty: "Tiada sesi terkini.",
     currentId: "ID sesi semasa",
+    enableSession: "Aktifkan untuk sesi ini",
+    disableSession: "Nyahaktifkan untuk sesi ini",
+    freezePrompt: "Jeda pengarkiban, pemotongan setempat dan pelipatan peringkat untuk sesi ini? Anda masih boleh mendapatkan hasil arkib dan menggunakan pemampatan terbina dalam.",
+    confirmFreeze: "Sahkan jeda",
+    cancel: "Batal",
     freeze: "Jeda pemampatan",
     resume: "Sambung pemampatan",
     refreshStatus: "Muat semula status",
+    presetPinned: "Sesi ini sahaja",
+    presetFollowing: "Menggunakan nilai lalai",
     preset: "Pratetap pemampatan",
     policyLatest: "Automatik",
     policyPaper: "Asas makalah",
     policyExperimental: "Eksperimen",
     policyMetrics: "Selang penggunaan semula (langkah) / Kebarangkalian baca semula",
+    restorePolicy: "Gunakan lalai",
     active: "Token semasa",
     peak: "Token puncak",
+    layer: "Lapisan",
+    operationCount: "Bilangan",
+    sessionTotals: "Jumlah sesi",
+    sinceTakeover: "Sejak Live Compact mengambil alih",
     savedTokens: "Token dijimatkan",
     estimatedSavings: "Anggaran penjimatan",
     localCut: "Dayakan pemotongan setempat deterministik",
     localCutHint: "Pendekkan hasil alat terdahulu secara setempat tanpa meminta ringkasan.",
+    cacheSample: "Bacaan cache / input yang diukur",
     cache: "Kadar padanan cache",
     window: "Tetingkap konteks",
     offloads: "Hasil masuk diarkibkan",
@@ -23205,7 +23995,7 @@ var LOCALES_GROUP_4 = {
     chunkMax: "Token maksimum setiap potongan",
     atLeast: "Minimum: {min}. Lalai: {value}.",
     turnEndMinGain: "Penjimatan bersih minimum pada akhir giliran",
-    turnEndMinGainHint: "0 (lalai) menyahaktifkan had ini.",
+    turnEndMinGainHint: "Jika kosong dan laluan bercache masih ada ruang, kelompok yang menulis semula lebih daripada 8 kali penjimatan bersih akan ditangguhkan. Masukkan 0 untuk mematikan semakan atau integer positif untuk menetapkan penjimatan bersih minimum.",
     keepRoundTokens: "Ambang berhenti pada akhir giliran",
     bigGate: "Had mutlak pemotongan",
     cooldownMs: "Masa menunggu selepas pemampatan (ms)",
@@ -23237,6 +24027,8 @@ var LOCALES_GROUP_4 = {
     bridgeRestoring: "\u0E01\u0E33\u0E25\u0E31\u0E07\u0E01\u0E39\u0E49\u0E04\u0E37\u0E19 Bridge\u2026",
     on: "\u0E40\u0E1B\u0E34\u0E14",
     off: "\u0E1B\u0E34\u0E14",
+    showStatusPill: "\u0E41\u0E2A\u0E14\u0E07\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14",
+    showStatusPillHint: "\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E0B\u0E48\u0E2D\u0E19\u0E15\u0E31\u0E27\u0E1A\u0E48\u0E07\u0E0A\u0E35\u0E49 \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E2B\u0E22\u0E38\u0E14\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A\u0E2A\u0E16\u0E32\u0E19\u0E30\u0E40\u0E1B\u0E47\u0E19\u0E23\u0E30\u0E22\u0E30 \u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E41\u0E25\u0E30\u0E04\u0E33\u0E2A\u0E31\u0E48\u0E07\u0E22\u0E31\u0E07\u0E17\u0E33\u0E07\u0E32\u0E19\u0E44\u0E14\u0E49",
     language: "\u0E20\u0E32\u0E29\u0E32",
     languageAuto: "\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34 (\u0E15\u0E32\u0E21 AGY)",
     languageHint: "\u0E14\u0E39\u0E15\u0E31\u0E27\u0E2D\u0E22\u0E48\u0E32\u0E07\u0E44\u0E14\u0E49\u0E17\u0E31\u0E19\u0E17\u0E35 \u0E1A\u0E31\u0E19\u0E17\u0E36\u0E01\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E43\u0E0A\u0E49\u0E20\u0E32\u0E29\u0E32\u0E19\u0E35\u0E49\u0E15\u0E48\u0E2D\u0E44\u0E1B",
@@ -23269,20 +24061,33 @@ var LOCALES_GROUP_4 = {
     refreshList: "\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E23\u0E32\u0E22\u0E01\u0E32\u0E23",
     empty: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E25\u0E48\u0E32\u0E2A\u0E38\u0E14",
     currentId: "ID \u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19",
+    enableSession: "\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49",
+    disableSession: "\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49",
+    freezePrompt: "\u0E2B\u0E22\u0E38\u0E14\u0E01\u0E32\u0E23\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C \u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E1B\u0E23\u0E30\u0E27\u0E31\u0E15\u0E34\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07 \u0E41\u0E25\u0E30\u0E01\u0E32\u0E23\u0E22\u0E38\u0E1A\u0E02\u0E31\u0E49\u0E19\u0E15\u0E2D\u0E19\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27\u0E2A\u0E33\u0E2B\u0E23\u0E31\u0E1A\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49\u0E44\u0E2B\u0E21 \u0E22\u0E31\u0E07\u0E40\u0E23\u0E35\u0E22\u0E01\u0E04\u0E37\u0E19\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E17\u0E35\u0E48\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E44\u0E27\u0E49\u0E41\u0E25\u0E30\u0E43\u0E0A\u0E49\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E43\u0E19\u0E15\u0E31\u0E27\u0E44\u0E14\u0E49",
+    confirmFreeze: "\u0E22\u0E37\u0E19\u0E22\u0E31\u0E19\u0E01\u0E32\u0E23\u0E2B\u0E22\u0E38\u0E14\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27",
+    cancel: "\u0E22\u0E01\u0E40\u0E25\u0E34\u0E01",
     freeze: "\u0E2B\u0E22\u0E38\u0E14\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E0A\u0E31\u0E48\u0E27\u0E04\u0E23\u0E32\u0E27",
     resume: "\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14\u0E15\u0E48\u0E2D",
     refreshStatus: "\u0E23\u0E35\u0E40\u0E1F\u0E23\u0E0A\u0E2A\u0E16\u0E32\u0E19\u0E30",
+    presetPinned: "\u0E40\u0E09\u0E1E\u0E32\u0E30\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19\u0E19\u0E35\u0E49",
+    presetFollowing: "\u0E43\u0E0A\u0E49\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19\u0E2D\u0E22\u0E39\u0E48",
     preset: "\u0E0A\u0E38\u0E14\u0E04\u0E48\u0E32\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14",
     policyLatest: "\u0E2D\u0E31\u0E15\u0E42\u0E19\u0E21\u0E31\u0E15\u0E34",
     policyPaper: "\u0E15\u0E32\u0E21\u0E07\u0E32\u0E19\u0E27\u0E34\u0E08\u0E31\u0E22",
     policyExperimental: "\u0E17\u0E14\u0E25\u0E2D\u0E07",
     policyMetrics: "\u0E0A\u0E48\u0E27\u0E07\u0E01\u0E32\u0E23\u0E43\u0E0A\u0E49\u0E0B\u0E49\u0E33 (\u0E02\u0E31\u0E49\u0E19) / \u0E42\u0E2D\u0E01\u0E32\u0E2A\u0E2D\u0E48\u0E32\u0E19\u0E0B\u0E49\u0E33\u0E42\u0E14\u0E22\u0E1B\u0E23\u0E30\u0E21\u0E32\u0E13",
+    restorePolicy: "\u0E43\u0E0A\u0E49\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19",
     active: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E1B\u0E31\u0E08\u0E08\u0E38\u0E1A\u0E31\u0E19",
     peak: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E2A\u0E39\u0E07\u0E2A\u0E38\u0E14",
+    layer: "\u0E0A\u0E31\u0E49\u0E19",
+    operationCount: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E04\u0E23\u0E31\u0E49\u0E07",
+    sessionTotals: "\u0E23\u0E27\u0E21\u0E17\u0E31\u0E49\u0E07\u0E40\u0E0B\u0E2A\u0E0A\u0E31\u0E19",
+    sinceTakeover: "\u0E15\u0E31\u0E49\u0E07\u0E41\u0E15\u0E48 Live Compact \u0E40\u0E23\u0E34\u0E48\u0E21\u0E08\u0E31\u0E14\u0E01\u0E32\u0E23",
     savedTokens: "\u0E42\u0E17\u0E40\u0E04\u0E19\u0E17\u0E35\u0E48\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E44\u0E14\u0E49",
     estimatedSavings: "\u0E04\u0E48\u0E32\u0E43\u0E0A\u0E49\u0E08\u0E48\u0E32\u0E22\u0E17\u0E35\u0E48\u0E04\u0E32\u0E14\u0E27\u0E48\u0E32\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E44\u0E14\u0E49",
     localCut: "\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E15\u0E32\u0E21\u0E01\u0E0E\u0E15\u0E32\u0E22\u0E15\u0E31\u0E27",
     localCutHint: "\u0E15\u0E31\u0E14\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E40\u0E01\u0E48\u0E32\u0E02\u0E2D\u0E07\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E21\u0E37\u0E2D\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E02\u0E2D\u0E43\u0E2B\u0E49\u0E42\u0E21\u0E40\u0E14\u0E25\u0E2A\u0E23\u0E38\u0E1B",
+    cacheSample: "\u0E1B\u0E23\u0E34\u0E21\u0E32\u0E13\u0E17\u0E35\u0E48\u0E2D\u0E48\u0E32\u0E19\u0E08\u0E32\u0E01\u0E41\u0E04\u0E0A / \u0E2D\u0E34\u0E19\u0E1E\u0E38\u0E15\u0E17\u0E35\u0E48\u0E27\u0E31\u0E14\u0E44\u0E14\u0E49",
     cache: "\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E19\u0E41\u0E04\u0E0A",
     window: "\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E1A\u0E23\u0E34\u0E1A\u0E17",
     offloads: "\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E17\u0E35\u0E48\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E23\u0E31\u0E1A\u0E40\u0E02\u0E49\u0E32",
@@ -23330,7 +24135,7 @@ var LOCALES_GROUP_4 = {
     chunkMax: "\u0E08\u0E33\u0E19\u0E27\u0E19\u0E42\u0E17\u0E40\u0E04\u0E19\u0E2A\u0E39\u0E07\u0E2A\u0E38\u0E14\u0E15\u0E48\u0E2D\u0E04\u0E23\u0E31\u0E49\u0E07",
     atLeast: "\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33: {min} \u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19: {value}",
     turnEndMinGain: "\u0E22\u0E2D\u0E14\u0E1B\u0E23\u0E30\u0E2B\u0E22\u0E31\u0E14\u0E2A\u0E38\u0E17\u0E18\u0E34\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E08\u0E1A\u0E23\u0E2D\u0E1A",
-    turnEndMinGainHint: "0 (\u0E04\u0E48\u0E32\u0E40\u0E23\u0E34\u0E48\u0E21\u0E15\u0E49\u0E19) \u0E1B\u0E34\u0E14\u0E02\u0E35\u0E14\u0E08\u0E33\u0E01\u0E31\u0E14\u0E19\u0E35\u0E49",
+    turnEndMinGainHint: "\u0E2B\u0E32\u0E01\u0E40\u0E27\u0E49\u0E19\u0E27\u0E48\u0E32\u0E07\u0E41\u0E25\u0E30\u0E40\u0E2A\u0E49\u0E19\u0E17\u0E32\u0E07\u0E17\u0E35\u0E48\u0E43\u0E0A\u0E49\u0E41\u0E04\u0E0A\u0E22\u0E31\u0E07\u0E21\u0E35\u0E1E\u0E37\u0E49\u0E19\u0E17\u0E35\u0E48 \u0E23\u0E30\u0E1A\u0E1A\u0E08\u0E30\u0E40\u0E25\u0E37\u0E48\u0E2D\u0E19\u0E0A\u0E38\u0E14\u0E07\u0E32\u0E19\u0E17\u0E35\u0E48\u0E40\u0E02\u0E35\u0E22\u0E19\u0E43\u0E2B\u0E21\u0E48\u0E40\u0E01\u0E34\u0E19 8 \u0E40\u0E17\u0E48\u0E32\u0E02\u0E2D\u0E07\u0E1B\u0E23\u0E34\u0E21\u0E32\u0E13\u0E17\u0E35\u0E48\u0E25\u0E14\u0E44\u0E14\u0E49\u0E2A\u0E38\u0E17\u0E18\u0E34 \u0E43\u0E2A\u0E48 0 \u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E1B\u0E34\u0E14\u0E01\u0E32\u0E23\u0E15\u0E23\u0E27\u0E08\u0E2A\u0E2D\u0E1A \u0E2B\u0E23\u0E37\u0E2D\u0E43\u0E2A\u0E48\u0E08\u0E33\u0E19\u0E27\u0E19\u0E40\u0E15\u0E47\u0E21\u0E1A\u0E27\u0E01\u0E40\u0E1E\u0E37\u0E48\u0E2D\u0E01\u0E33\u0E2B\u0E19\u0E14\u0E1B\u0E23\u0E34\u0E21\u0E32\u0E13\u0E17\u0E35\u0E48\u0E25\u0E14\u0E44\u0E14\u0E49\u0E2A\u0E38\u0E17\u0E18\u0E34\u0E02\u0E31\u0E49\u0E19\u0E15\u0E48\u0E33",
     keepRoundTokens: "\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E2B\u0E22\u0E38\u0E14\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E08\u0E1A\u0E23\u0E2D\u0E1A",
     bigGate: "\u0E40\u0E01\u0E13\u0E11\u0E4C\u0E1A\u0E31\u0E07\u0E04\u0E31\u0E1A\u0E2B\u0E22\u0E38\u0E14\u0E15\u0E31\u0E14",
     cooldownMs: "\u0E40\u0E27\u0E25\u0E32\u0E23\u0E2D\u0E2B\u0E25\u0E31\u0E07\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14 (\u0E21\u0E34\u0E25\u0E25\u0E34\u0E27\u0E34\u0E19\u0E32\u0E17\u0E35)",
@@ -23362,6 +24167,8 @@ var LOCALES_GROUP_4 = {
     bridgeRestoring: "Ibinabalik ang Bridge\u2026",
     on: "Naka-on",
     off: "Naka-off",
+    showStatusPill: "Ipakita ang status ng compression",
+    showStatusPillHint: "Kapag itinago ang indicator, hihinto ang regular na pagsuri ng status. Gagana pa rin ang compression at mga command.",
     language: "Wika",
     languageAuto: "Awtomatiko (sundin ang AGY)",
     languageHint: "Makikita agad ang pagbabago. I-save para panatilihin ang wikang ito.",
@@ -23394,20 +24201,33 @@ var LOCALES_GROUP_4 = {
     refreshList: "I-refresh ang listahan",
     empty: "Walang kamakailang session.",
     currentId: "ID ng kasalukuyang session",
+    enableSession: "I-on para sa session na ito",
+    disableSession: "I-off para sa session na ito",
+    freezePrompt: "I-pause ang pag-archive, lokal na pagbabawas ng history at pagbubuod ng mga yugto sa session na ito? Makukuha pa rin ang mga naka-archive na resulta at magagamit ang compression ng AGY.",
+    confirmFreeze: "Kumpirmahin ang pag-pause",
+    cancel: "Kanselahin",
     freeze: "I-pause ang compression",
     resume: "Ipagpatuloy ang compression",
     refreshStatus: "I-refresh ang status",
+    presetPinned: "Sa session na ito lang",
+    presetFollowing: "Gamit ang mga default",
     preset: "Preset ng compression",
     policyLatest: "Awtomatiko",
     policyPaper: "Batay sa papel",
     policyExperimental: "Eksperimento",
     policyMetrics: "Agwat ng muling paggamit (hakbang) / Tsansa ng muling pagbasa",
+    restorePolicy: "Gamitin ang mga default",
     active: "Kasalukuyang token",
     peak: "Pinakamaraming token",
+    layer: "Layer",
+    operationCount: "Bilang",
+    sessionTotals: "Kabuuan ng session",
+    sinceTakeover: "Mula nang pamahalaan ng Live Compact",
     savedTokens: "Mga natipid na token",
     estimatedSavings: "Tinatayang natipid",
     localCut: "I-on ang lokal na pagbabawas ayon sa nakatakdang tuntunin",
     localCutHint: "Paikliin sa device ang mga lumang resulta ng tool nang hindi humihiling ng buod.",
+    cacheSample: "Nabasa sa cache / nasukat na input",
     cache: "Rate ng cache hit",
     window: "Saklaw ng konteksto",
     offloads: "Mga na-archive na resulta",
@@ -23455,7 +24275,7 @@ var LOCALES_GROUP_4 = {
     chunkMax: "Maximum na token bawat bawas",
     atLeast: "Minimum: {min}. Default: {value}.",
     turnEndMinGain: "Minimum na netong matitipid sa dulo ng ikot",
-    turnEndMinGainHint: "Sa 0 (default), walang ganitong limitasyon.",
+    turnEndMinGainHint: "Kung blangko at may espasyo pa sa rutang may cache, ipagpapaliban ang mga batch na muling magsusulat ng higit sa 8 beses ng netong matitipid. Ilagay ang 0 para i-off ang pagsusuri o positibong integer para itakda ang minimum na netong matitipid.",
     keepRoundTokens: "Hangganan ng paghinto sa dulo ng ikot",
     bigGate: "Sapilitang paghinto ng pagbawas",
     cooldownMs: "Paghihintay pagkatapos ng compression (ms)",
@@ -23487,6 +24307,8 @@ var LOCALES_GROUP_4 = {
     bridgeRestoring: "Bridge geri y\xFCkleniyor\u2026",
     on: "A\xE7\u0131k",
     off: "Kapal\u0131",
+    showStatusPill: "S\u0131k\u0131\u015Ft\u0131rma durumunu g\xF6ster",
+    showStatusPillHint: "G\xF6stergeyi gizlemek d\xFCzenli durum sorgular\u0131n\u0131 durdurur. S\u0131k\u0131\u015Ft\u0131rma ve komutlar \xE7al\u0131\u015Fmaya devam eder.",
     language: "Dil",
     languageAuto: "Otomatik (AGY dilini kullan)",
     languageHint: "\xD6nizleme hemen de\u011Fi\u015Fir. Dili korumak i\xE7in kaydedin.",
@@ -23519,20 +24341,33 @@ var LOCALES_GROUP_4 = {
     refreshList: "Listeyi yenile",
     empty: "Son oturum yok.",
     currentId: "Ge\xE7erli oturum kimli\u011Fi",
+    enableSession: "Bu oturum i\xE7in etkinle\u015Ftir",
+    disableSession: "Bu oturum i\xE7in devre d\u0131\u015F\u0131 b\u0131rak",
+    freezePrompt: "Bu oturumda ar\u015Fivleme, yerel k\u0131rpma ve a\u015Fama katlama duraklat\u0131ls\u0131n m\u0131? Ar\u015Fivlenen sonu\xE7lara eri\u015Febilir ve yerle\u015Fik s\u0131k\u0131\u015Ft\u0131rmay\u0131 kullanabilirsiniz.",
+    confirmFreeze: "Duraklatmay\u0131 onayla",
+    cancel: "\u0130ptal",
     freeze: "S\u0131k\u0131\u015Ft\u0131rmay\u0131 duraklat",
     resume: "S\u0131k\u0131\u015Ft\u0131rmaya devam et",
     refreshStatus: "Durumu yenile",
+    presetPinned: "Yaln\u0131zca bu oturum",
+    presetFollowing: "Varsay\u0131lanlar kullan\u0131l\u0131yor",
     preset: "S\u0131k\u0131\u015Ft\u0131rma \xF6n ayar\u0131",
     policyLatest: "Otomatik",
     policyPaper: "Makale temeli",
     policyExperimental: "Deneysel",
     policyMetrics: "Yeniden kullan\u0131m aral\u0131\u011F\u0131 (ad\u0131m) / Tahmini tekrar okuma olas\u0131l\u0131\u011F\u0131",
+    restorePolicy: "Varsay\u0131lanlar\u0131 kullan",
     active: "Ge\xE7erli token say\u0131s\u0131",
     peak: "En y\xFCksek token say\u0131s\u0131",
+    layer: "Katman",
+    operationCount: "Say\u0131",
+    sessionTotals: "Oturum toplam\u0131",
+    sinceTakeover: "Live Compact devrald\u0131\u011F\u0131ndan beri",
     savedTokens: "Tasarruf edilen token",
     estimatedSavings: "Tahmini tasarruf",
     localCut: "Belirlenimci yerel k\u0131rpmay\u0131 etkinle\u015Ftir",
     localCutHint: "Eski ara\xE7 sonu\xE7lar\u0131n\u0131 \xF6zet istemeden yerel olarak k\u0131salt\u0131r.",
+    cacheSample: "\xD6nbellekten okunan / \xF6l\xE7\xFClen girdi",
     cache: "\xD6nbellek isabet oran\u0131",
     window: "Ba\u011Flam penceresi",
     offloads: "Ar\u015Fivlenen sonu\xE7lar",
@@ -23580,7 +24415,7 @@ var LOCALES_GROUP_4 = {
     chunkMax: "K\u0131rpma ba\u015F\u0131na en \xE7ok token",
     atLeast: "En az: {min}. Varsay\u0131lan: {value}.",
     turnEndMinGain: "Tur sonu en d\xFC\u015F\xFCk net kazan\xE7",
-    turnEndMinGainHint: "0 (varsay\u0131lan) bu s\u0131n\u0131r\u0131 kapat\u0131r.",
+    turnEndMinGainHint: "Bo\u015F b\u0131rak\u0131l\u0131rsa ve \xF6nbellekli rotada yer varsa net kazanc\u0131n 8 kat\u0131ndan fazlas\u0131n\u0131 yeniden yazan gruplar ertelenir. Denetimi kapatmak i\xE7in 0, minimum net kazanc\u0131 belirlemek i\xE7in pozitif bir tam say\u0131 girin.",
     keepRoundTokens: "Tur sonu durma e\u015Fi\u011Fi",
     bigGate: "K\u0131rpma i\xE7in kesin durma e\u015Fi\u011Fi",
     cooldownMs: "S\u0131k\u0131\u015Ft\u0131rma sonras\u0131 bekleme (ms)",
@@ -23616,6 +24451,8 @@ var LOCALES_GROUP_5 = {
     bridgeRestoring: "Bridge \u092C\u0939\u093E\u0932 \u0939\u094B \u0930\u0939\u093E \u0939\u0948\u2026",
     on: "\u091A\u093E\u0932\u0942",
     off: "\u092C\u0902\u0926",
+    showStatusPill: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u0940 \u0938\u094D\u0925\u093F\u0924\u093F \u0926\u093F\u0916\u093E\u090F\u0901",
+    showStatusPillHint: "\u0938\u0902\u0915\u0947\u0924\u0915 \u091B\u093F\u092A\u093E\u0928\u0947 \u092A\u0930 \u0938\u094D\u0925\u093F\u0924\u093F \u0915\u0940 \u0928\u093F\u092F\u092E\u093F\u0924 \u091C\u093E\u0901\u091A \u0930\u0941\u0915 \u091C\u093E\u0924\u0940 \u0939\u0948\u0964 \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0914\u0930 \u0915\u092E\u093E\u0902\u0921 \u0915\u093E\u092E \u0915\u0930\u0924\u0947 \u0930\u0939\u0924\u0947 \u0939\u0948\u0902\u0964",
     language: "\u092D\u093E\u0937\u093E",
     languageAuto: "\u0905\u092A\u0928\u0947 \u0906\u092A (AGY \u0915\u0947 \u0905\u0928\u0941\u0938\u093E\u0930)",
     languageHint: "\u092C\u0926\u0932\u093E\u0935 \u0924\u0941\u0930\u0902\u0924 \u0926\u093F\u0916\u0947\u0917\u093E\u0964 \u092D\u093E\u0937\u093E \u092C\u0928\u093E\u090F \u0930\u0916\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0938\u0939\u0947\u091C\u0947\u0902\u0964",
@@ -23648,20 +24485,33 @@ var LOCALES_GROUP_5 = {
     refreshList: "\u0938\u0942\u091A\u0940 \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0947\u0902",
     empty: "\u0939\u093E\u0932 \u092E\u0947\u0902 \u0915\u094B\u0908 \u0938\u0924\u094D\u0930 \u0928\u0939\u0940\u0902 \u0939\u0948\u0964",
     currentId: "\u092E\u094C\u091C\u0942\u0926\u093E \u0938\u0924\u094D\u0930 \u0915\u093E \u0906\u0908\u0921\u0940",
+    enableSession: "\u0907\u0938 \u0938\u0924\u094D\u0930 \u0915\u0947 \u0932\u093F\u090F \u091A\u093E\u0932\u0942 \u0915\u0930\u0947\u0902",
+    disableSession: "\u0907\u0938 \u0938\u0924\u094D\u0930 \u0915\u0947 \u0932\u093F\u090F \u092C\u0902\u0926 \u0915\u0930\u0947\u0902",
+    freezePrompt: "\u0907\u0938 \u0938\u0924\u094D\u0930 \u092E\u0947\u0902 \u0938\u0902\u0917\u094D\u0930\u0939, \u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0907\u0924\u093F\u0939\u093E\u0938 \u0915\u0940 \u0915\u091F\u094C\u0924\u0940 \u0914\u0930 \u091A\u0930\u0923\u094B\u0902 \u0915\u093E \u0938\u0902\u0915\u094D\u0937\u0947\u092A\u0923 \u0930\u094B\u0915\u0947\u0902? \u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0928\u0924\u0940\u091C\u0947 \u0935\u093E\u092A\u0938 \u092A\u093E\u0928\u0947 \u0914\u0930 \u0905\u0902\u0924\u0930\u094D\u0928\u093F\u0939\u093F\u0924 \u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u0940 \u0938\u0941\u0935\u093F\u0927\u093E \u0909\u092A\u0932\u092C\u094D\u0927 \u0930\u0939\u0947\u0917\u0940\u0964",
+    confirmFreeze: "\u0930\u094B\u0915\u0928\u0947 \u0915\u0940 \u092A\u0941\u0937\u094D\u091F\u093F \u0915\u0930\u0947\u0902",
+    cancel: "\u0930\u0926\u094D\u0926 \u0915\u0930\u0947\u0902",
     freeze: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0930\u094B\u0915\u0947\u0902",
     resume: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092B\u093F\u0930 \u0936\u0941\u0930\u0942 \u0915\u0930\u0947\u0902",
     refreshStatus: "\u0938\u094D\u0925\u093F\u0924\u093F \u0930\u0940\u092B\u093C\u094D\u0930\u0947\u0936 \u0915\u0930\u0947\u0902",
+    presetPinned: "\u0938\u093F\u0930\u094D\u092B\u093C \u092F\u0939 \u0938\u0924\u094D\u0930",
+    presetFollowing: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F \u0932\u093E\u0917\u0942 \u0939\u0948\u0902",
     preset: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u092A\u094D\u0930\u0940\u0938\u0947\u091F",
     policyLatest: "\u0938\u094D\u0935\u091A\u093E\u0932\u093F\u0924",
     policyPaper: "\u0936\u094B\u0927\u092A\u0924\u094D\u0930 \u0915\u093E \u0906\u0927\u093E\u0930",
     policyExperimental: "\u092A\u094D\u0930\u093E\u092F\u094B\u0917\u093F\u0915",
     policyMetrics: "\u0926\u094B\u092C\u093E\u0930\u093E \u0909\u092A\u092F\u094B\u0917 \u0915\u093E \u0905\u0902\u0924\u0930\u093E\u0932 (\u091A\u0930\u0923) / \u0926\u094B\u092C\u093E\u0930\u093E \u092A\u0922\u093C\u0928\u0947 \u0915\u0940 \u0905\u0928\u0941\u092E\u093E\u0928\u093F\u0924 \u0938\u0902\u092D\u093E\u0935\u0928\u093E",
+    restorePolicy: "\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F \u0905\u092A\u0928\u093E\u090F\u0901",
     active: "\u092E\u094C\u091C\u0942\u0926\u093E \u091F\u094B\u0915\u0928",
     peak: "\u0905\u0927\u093F\u0915\u0924\u092E \u091F\u094B\u0915\u0928",
+    layer: "\u092A\u0930\u0924",
+    operationCount: "\u0917\u093F\u0928\u0924\u0940",
+    sessionTotals: "\u0938\u0924\u094D\u0930 \u0915\u093E \u0915\u0941\u0932",
+    sinceTakeover: "\u091C\u092C \u0938\u0947 Live Compact \u0928\u0947 \u0938\u0924\u094D\u0930 \u0938\u0902\u092D\u093E\u0932\u093E",
     savedTokens: "\u092C\u091A\u093E\u090F \u0917\u090F \u091F\u094B\u0915\u0928",
     estimatedSavings: "\u0905\u0928\u0941\u092E\u093E\u0928\u093F\u0924 \u092C\u091A\u0924",
     localCut: "\u0928\u093F\u0936\u094D\u091A\u093F\u0924 \u0928\u093F\u092F\u092E\u094B\u0902 \u0938\u0947 \u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0915\u091F\u094C\u0924\u0940 \u091A\u093E\u0932\u0942 \u0915\u0930\u0947\u0902",
     localCutHint: "\u0938\u093E\u0930\u093E\u0902\u0936 \u092E\u093E\u0901\u0917\u0947 \u092C\u093F\u0928\u093E \u091F\u0942\u0932 \u0915\u0947 \u092A\u0941\u0930\u093E\u0928\u0947 \u0928\u0924\u0940\u091C\u0947 \u0907\u0938\u0940 \u0921\u093F\u0935\u093E\u0907\u0938 \u092A\u0930 \u091B\u094B\u091F\u0947 \u0915\u0930\u0947\u0902\u0964",
+    cacheSample: "\u0915\u0948\u0936 \u0938\u0947 \u092A\u0922\u093C\u0940 \u0917\u0908 \u092E\u093E\u0924\u094D\u0930\u093E / \u092E\u093E\u092A\u093E \u0917\u092F\u093E \u0907\u0928\u092A\u0941\u091F",
     cache: "\u0915\u0948\u0936 \u0939\u093F\u091F \u0926\u0930",
     window: "\u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0935\u093F\u0902\u0921\u094B",
     offloads: "\u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0928\u0924\u0940\u091C\u0947",
@@ -23709,7 +24559,7 @@ var LOCALES_GROUP_5 = {
     chunkMax: "\u092A\u094D\u0930\u0924\u093F \u0915\u091F\u094C\u0924\u0940 \u0905\u0927\u093F\u0915\u0924\u092E \u091F\u094B\u0915\u0928",
     atLeast: "\u0928\u094D\u092F\u0942\u0928\u0924\u092E: {min}\u0964 \u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F: {value}\u0964",
     turnEndMinGain: "\u092C\u093E\u0930\u0940 \u0915\u0947 \u0905\u0902\u0924 \u092E\u0947\u0902 \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u0936\u0941\u0926\u094D\u0927 \u092C\u091A\u0924",
-    turnEndMinGainHint: "0 (\u0921\u093F\u092B\u093C\u0949\u0932\u094D\u091F) \u092F\u0939 \u0938\u0940\u092E\u093E \u092C\u0902\u0926 \u0915\u0930\u0924\u093E \u0939\u0948\u0964",
+    turnEndMinGainHint: "\u0916\u093E\u0932\u0940 \u091B\u094B\u0921\u093C\u0928\u0947 \u092A\u0930, \u0915\u0948\u0936 \u0935\u093E\u0932\u0947 \u0930\u0942\u091F \u092E\u0947\u0902 \u091C\u0917\u0939 \u0939\u094B\u0928\u0947 \u092A\u0930 \u0936\u0941\u0926\u094D\u0927 \u092C\u091A\u0924 \u0915\u0947 8 \u0917\u0941\u0928\u093E \u0938\u0947 \u091C\u093C\u094D\u092F\u093E\u0926\u093E \u0926\u094B\u092C\u093E\u0930\u093E \u0932\u093F\u0916\u0928\u0947 \u0935\u093E\u0932\u0947 \u092C\u0948\u091A \u091F\u093E\u0932 \u0926\u093F\u090F \u091C\u093E\u0924\u0947 \u0939\u0948\u0902\u0964 \u091C\u093E\u0901\u091A \u092C\u0902\u0926 \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F 0 \u092F\u093E \u0928\u094D\u092F\u0942\u0928\u0924\u092E \u0936\u0941\u0926\u094D\u0927 \u092C\u091A\u0924 \u0924\u092F \u0915\u0930\u0928\u0947 \u0915\u0947 \u0932\u093F\u090F \u0927\u0928\u093E\u0924\u094D\u092E\u0915 \u092A\u0942\u0930\u094D\u0923\u093E\u0902\u0915 \u0921\u093E\u0932\u0947\u0902\u0964",
     keepRoundTokens: "\u092C\u093E\u0930\u0940 \u0915\u0947 \u0905\u0902\u0924 \u092E\u0947\u0902 \u0930\u0941\u0915\u0928\u0947 \u0915\u0940 \u0938\u0940\u092E\u093E",
     bigGate: "\u0915\u091F\u094C\u0924\u0940 \u0930\u094B\u0915\u0928\u0947 \u0915\u0940 \u0905\u0902\u0924\u093F\u092E \u0938\u0940\u092E\u093E",
     cooldownMs: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u0947 \u092C\u093E\u0926 \u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E (\u092E\u093F\u0932\u0940\u0938\u0947\u0915\u0902\u0921)",
@@ -23741,6 +24591,8 @@ var LOCALES_GROUP_5 = {
     bridgeRestoring: "Bridge \u09AA\u09C1\u09A8\u09B0\u09C1\u09A6\u09CD\u09A7\u09BE\u09B0 \u0995\u09B0\u09BE \u09B9\u099A\u09CD\u099B\u09C7\u2026",
     on: "\u099A\u09BE\u09B2\u09C1",
     off: "\u09AC\u09A8\u09CD\u09A7",
+    showStatusPill: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09A6\u09C7\u0996\u09BE\u09A8",
+    showStatusPillHint: "\u09B8\u09C2\u099A\u0995\u099F\u09BF \u09B2\u09C1\u0995\u09BE\u09B2\u09C7 \u09A8\u09BF\u09AF\u09BC\u09AE\u09BF\u09A4 \u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u09AC\u09A8\u09CD\u09A7 \u09B9\u09AF\u09BC\u0964 \u09B8\u0982\u0995\u09CB\u099A\u09A8 \u0993 \u0995\u09AE\u09BE\u09A8\u09CD\u09A1 \u099A\u09BE\u09B2\u09C1 \u09A5\u09BE\u0995\u09C7\u0964",
     language: "\u09AD\u09BE\u09B7\u09BE",
     languageAuto: "\u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC (AGY \u0985\u09A8\u09C1\u09AF\u09BE\u09AF\u09BC\u09C0)",
     languageHint: "\u09B8\u0999\u09CD\u0997\u09C7 \u09B8\u0999\u09CD\u0997\u09C7\u0987 \u09AA\u09B0\u09BF\u09AC\u09B0\u09CD\u09A4\u09A8 \u09A6\u09C7\u0996\u09A4\u09C7 \u09AA\u09BE\u09AC\u09C7\u09A8\u0964 \u09AD\u09BE\u09B7\u09BE \u09A7\u09B0\u09C7 \u09B0\u09BE\u0996\u09A4\u09C7 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3 \u0995\u09B0\u09C1\u09A8\u0964",
@@ -23773,20 +24625,33 @@ var LOCALES_GROUP_5 = {
     refreshList: "\u09A4\u09BE\u09B2\u09BF\u0995\u09BE \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6",
     empty: "\u0995\u09CB\u09A8\u09CB \u09B8\u09BE\u09AE\u09CD\u09AA\u09CD\u09B0\u09A4\u09BF\u0995 \u09B8\u09C7\u09B6\u09A8 \u09A8\u09C7\u0987\u0964",
     currentId: "\u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u0986\u0987\u09A1\u09BF",
+    enableSession: "\u098F\u0987 \u09B8\u09C7\u09B6\u09A8\u09C7 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09C1\u09A8",
+    disableSession: "\u098F\u0987 \u09B8\u09C7\u09B6\u09A8\u09C7 \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C1\u09A8",
+    freezePrompt: "\u098F\u0987 \u09B8\u09C7\u09B6\u09A8\u09C7 \u09AB\u09B2\u09BE\u09AB\u09B2 \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09A3, \u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC\u09AD\u09BE\u09AC\u09C7 \u0987\u09A4\u09BF\u09B9\u09BE\u09B8 \u099B\u09BE\u0981\u099F\u09BE\u0987 \u0993 \u09A7\u09BE\u09AA\u09C7\u09B0 \u09B8\u09BE\u09B0\u09B8\u0982\u0995\u09CD\u09B7\u09C7\u09AA \u09A4\u09C8\u09B0\u09BF \u09A5\u09BE\u09AE\u09BE\u09AC\u09C7\u09A8? \u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2 \u09AB\u09C7\u09B0\u09A4 \u0986\u09A8\u09BE \u098F\u09AC\u0982 \u0985\u09A8\u09CD\u09A4\u09B0\u09CD\u09A8\u09BF\u09B0\u09CD\u09AE\u09BF\u09A4 \u09B8\u0982\u0995\u09CB\u099A\u09A8 \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09BE \u09AF\u09BE\u09AC\u09C7\u0964",
+    confirmFreeze: "\u09A5\u09BE\u09AE\u09BE\u09A8\u09CB \u09A8\u09BF\u09B6\u09CD\u099A\u09BF\u09A4 \u0995\u09B0\u09C1\u09A8",
+    cancel: "\u09AC\u09BE\u09A4\u09BF\u09B2",
     freeze: "\u09B8\u0982\u0995\u09CB\u099A\u09A8 \u09A5\u09BE\u09AE\u09BE\u09A8",
     resume: "\u09B8\u0982\u0995\u09CB\u099A\u09A8 \u0986\u09AC\u09BE\u09B0 \u099A\u09BE\u09B2\u09BE\u09A8",
     refreshStatus: "\u0985\u09AC\u09B8\u09CD\u09A5\u09BE \u09B0\u09BF\u09AB\u09CD\u09B0\u09C7\u09B6",
+    presetPinned: "\u09B6\u09C1\u09A7\u09C1 \u098F\u0987 \u09B8\u09C7\u09B6\u09A8",
+    presetFollowing: "\u09A1\u09BF\u09AB\u09B2\u09CD\u099F \u0995\u09BE\u09B0\u09CD\u09AF\u0995\u09B0",
     preset: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BF\u09B8\u09C7\u099F",
     policyLatest: "\u09B8\u09CD\u09AC\u09AF\u09BC\u0982\u0995\u09CD\u09B0\u09BF\u09AF\u09BC",
     policyPaper: "\u0997\u09AC\u09C7\u09B7\u09A3\u09BE\u09AA\u09A4\u09CD\u09B0\u09C7\u09B0 \u09AE\u09BE\u09A8",
     policyExperimental: "\u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE\u09AE\u09C2\u09B2\u0995",
     policyMetrics: "\u09AA\u09C1\u09A8\u0983\u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0\u09C7\u09B0 \u09AC\u09CD\u09AF\u09AC\u09A7\u09BE\u09A8 (\u09A7\u09BE\u09AA) / \u09AA\u09C1\u09A8\u09B0\u09BE\u09AF\u09BC \u09AA\u09A1\u09BC\u09BE\u09B0 \u09B8\u09AE\u09CD\u09AD\u09BE\u09AC\u09A8\u09BE",
+    restorePolicy: "\u09A1\u09BF\u09AB\u09B2\u09CD\u099F \u09AC\u09CD\u09AF\u09AC\u09B9\u09BE\u09B0 \u0995\u09B0\u09C1\u09A8",
     active: "\u09AC\u09B0\u09CD\u09A4\u09AE\u09BE\u09A8 \u099F\u09CB\u0995\u09C7\u09A8",
     peak: "\u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u099F\u09CB\u0995\u09C7\u09A8",
+    layer: "\u09B8\u09CD\u09A4\u09B0",
+    operationCount: "\u09B8\u0982\u0996\u09CD\u09AF\u09BE",
+    sessionTotals: "\u09B8\u09C7\u09B6\u09A8\u09C7\u09B0 \u09AE\u09CB\u099F",
+    sinceTakeover: "Live Compact \u09A6\u09BE\u09AF\u09BC\u09BF\u09A4\u09CD\u09AC \u09A8\u09C7\u0993\u09AF\u09BC\u09BE\u09B0 \u09AA\u09B0 \u09A5\u09C7\u0995\u09C7",
     savedTokens: "\u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC\u09C0 \u099F\u09CB\u0995\u09C7\u09A8\u09C7\u09B0 \u09B8\u0982\u0996\u09CD\u09AF\u09BE",
     estimatedSavings: "\u0986\u09A8\u09C1\u09AE\u09BE\u09A8\u09BF\u0995 \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC",
     localCut: "\u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09A8\u09BF\u09AF\u09BC\u09AE\u09C7 \u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC \u099B\u09BE\u0981\u099F\u09BE\u0987 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09C1\u09A8",
     localCutHint: "\u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09A8\u09BE \u099A\u09C7\u09AF\u09BC\u09C7 \u099F\u09C1\u09B2\u09C7\u09B0 \u09AA\u09C1\u09B0\u09CB\u09A8\u09CB \u09AB\u09B2\u09BE\u09AB\u09B2 \u098F\u0987 \u09A1\u09BF\u09AD\u09BE\u0987\u09B8\u09C7\u0987 \u099B\u09CB\u099F \u0995\u09B0\u09C1\u09A8\u0964",
+    cacheSample: "\u0995\u09CD\u09AF\u09BE\u09B6 \u09A5\u09C7\u0995\u09C7 \u09AA\u09A1\u09BC\u09BE \u09AA\u09B0\u09BF\u09AE\u09BE\u09A3 / \u09AE\u09BE\u09AA\u09BE \u0987\u09A8\u09AA\u09C1\u099F",
     cache: "\u0995\u09CD\u09AF\u09BE\u09B6 \u09B9\u09BF\u099F\u09C7\u09B0 \u09B9\u09BE\u09B0",
     window: "\u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F \u0989\u0987\u09A8\u09CD\u09A1\u09CB",
     offloads: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2",
@@ -23834,7 +24699,7 @@ var LOCALES_GROUP_5 = {
     chunkMax: "\u09AA\u09CD\u09B0\u09A4\u09BF \u099B\u09BE\u0981\u099F\u09BE\u0987\u09AF\u09BC\u09C7 \u09B8\u09B0\u09CD\u09AC\u09CB\u099A\u09CD\u099A \u099F\u09CB\u0995\u09C7\u09A8",
     atLeast: "\u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE: {min}\u0964 \u09A1\u09BF\u09AB\u09B2\u09CD\u099F: {value}\u0964",
     turnEndMinGain: "\u09AA\u09BE\u09B2\u09BE \u09B6\u09C7\u09B7\u09C7 \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09A8\u09BF\u099F \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC",
-    turnEndMinGainHint: "0 (\u09A1\u09BF\u09AB\u09B2\u09CD\u099F) \u098F\u0987 \u09B8\u09C0\u09AE\u09BE \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09C7\u0964",
+    turnEndMinGainHint: "\u09AB\u09BE\u0981\u0995\u09BE \u09B0\u09BE\u0996\u09B2\u09C7 \u0995\u09CD\u09AF\u09BE\u09B6\u09AF\u09C1\u0995\u09CD\u09A4 \u09B0\u09C1\u099F\u09C7 \u099C\u09BE\u09AF\u09BC\u0997\u09BE \u09A5\u09BE\u0995\u09B2\u09C7 \u09A8\u09BF\u099F \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC\u09C7\u09B0 8 \u0997\u09C1\u09A3\u09C7\u09B0 \u09AC\u09C7\u09B6\u09BF \u09AA\u09C1\u09A8\u09B0\u09CD\u09B2\u09BF\u0996\u09A8 \u0995\u09B0\u09C7 \u098F\u09AE\u09A8 \u09AC\u09CD\u09AF\u09BE\u099A \u09B8\u09CD\u09A5\u0997\u09BF\u09A4 \u09A5\u09BE\u0995\u09AC\u09C7\u0964 \u09AA\u09B0\u09C0\u0995\u09CD\u09B7\u09BE \u09AC\u09A8\u09CD\u09A7 \u0995\u09B0\u09A4\u09C7 0 \u09AC\u09BE \u09A8\u09CD\u09AF\u09C2\u09A8\u09A4\u09AE \u09A8\u09BF\u099F \u09B8\u09BE\u09B6\u09CD\u09B0\u09AF\u09BC \u09A0\u09BF\u0995 \u0995\u09B0\u09A4\u09C7 \u09A7\u09A8\u09BE\u09A4\u09CD\u09AE\u0995 \u09AA\u09C2\u09B0\u09CD\u09A3\u09B8\u0982\u0996\u09CD\u09AF\u09BE \u09A6\u09BF\u09A8\u0964",
     keepRoundTokens: "\u09AA\u09BE\u09B2\u09BE \u09B6\u09C7\u09B7\u09C7 \u09A5\u09BE\u09AE\u09BE\u09B0 \u09B8\u09C0\u09AE\u09BE",
     bigGate: "\u099B\u09BE\u0981\u099F\u09BE\u0987 \u09AC\u09A8\u09CD\u09A7\u09C7\u09B0 \u099A\u09C2\u09A1\u09BC\u09BE\u09A8\u09CD\u09A4 \u09B8\u09C0\u09AE\u09BE",
     cooldownMs: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u09AA\u09B0 \u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09BE (\u09AE\u09BF\u09B2\u09BF\u09B8\u09C7\u0995\u09C7\u09A8\u09CD\u09A1)",
@@ -23866,6 +24731,8 @@ var LOCALES_GROUP_5 = {
     bridgeRestoring: "Bridge \u0DBA\u0DC5\u0DD2 \u0DB4\u0DD2\u0DC4\u0DD2\u0DA7\u0DD4\u0DC0\u0DB8\u0DD2\u0DB1\u0DCA\u2026",
     on: "\u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA\u0DBA\u0DD2",
     off: "\u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA\u0DBA\u0DD2",
+    showStatusPill: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1 \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB4\u0DD9\u0DB1\u0DCA\u0DC0\u0DB1\u0DCA\u0DB1",
+    showStatusPillHint: "\u0DAF\u0DBB\u0DCA\u0DC1\u0D9A\u0DBA \u0DC3\u0DD0\u0D9F\u0DC0\u0DD6 \u0DC0\u0DD2\u0DA7 \u0DB1\u0DD2\u0DAD\u0DD2\u0DB4\u0DAD\u0DCF \u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8 \u0DB1\u0DC0\u0DAD\u0DD3. \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DC3\u0DC4 \u0DC0\u0DD2\u0DB0\u0DCF\u0DB1 \u0DAF\u0DD2\u0D9C\u0DA7\u0DB8 \u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA\u0DCF \u0D9A\u0DBB\u0DBA\u0DD2.",
     language: "\u0DB7\u0DCF\u0DC2\u0DCF\u0DC0",
     languageAuto: "\u0DC3\u0DCA\u0DC0\u0DBA\u0D82\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA (AGY \u0D85\u0DB1\u0DD4\u0DC0)",
     languageHint: "\u0DC0\u0DD9\u0DB1\u0DC3 \u0DC0\u0DC4\u0DCF\u0DB8 \u0DAF\u0DD2\u0DC3\u0DCA\u0DC0\u0DDA. \u0DB7\u0DCF\u0DC2\u0DCF\u0DC0 \u0DAD\u0DB6\u0DCF \u0D9C\u0DD0\u0DB1\u0DD3\u0DB8\u0DA7 \u0DC3\u0DD4\u0DBB\u0D9A\u0DD2\u0DB1\u0DCA\u0DB1.",
@@ -23898,20 +24765,33 @@ var LOCALES_GROUP_5 = {
     refreshList: "\u0DBD\u0DD0\u0DBA\u0DD2\u0DC3\u0DCA\u0DAD\u0DD4\u0DC0 \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
     empty: "\u0DB8\u0DD1\u0DAD \u0DC3\u0DD0\u0DC3\u0DD2 \u0DB1\u0DD0\u0DAD.",
     currentId: "\u0DC0\u0DAD\u0DCA\u0DB8\u0DB1\u0DCA \u0DC3\u0DD0\u0DC3\u0DD2 \u0DC4\u0DD0\u0DB3\u0DD4\u0DB1\u0DD4\u0DB8",
+    enableSession: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DA7 \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    disableSession: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DA7 \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    freezePrompt: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DDA \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DAB\u0DBA, \u0DAF\u0DDA\u0DC1\u0DD3\u0DBA \u0D89\u0DAD\u0DD2\u0DC4\u0DCF\u0DC3 \u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0 \u0DC3\u0DC4 \u0D85\u0DAF\u0DD2\u0DBA\u0DBB \u0DC4\u0DD0\u0D9A\u0DD2\u0DC5\u0DD3\u0DB8 \u0DAD\u0DCF\u0DC0\u0D9A\u0DCF\u0DBD\u0DD2\u0D9A\u0DC0 \u0DB1\u0DC0\u0DAD\u0DCA\u0DC0\u0DB1\u0DCA\u0DB1\u0DAF? \u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DD2\u0DAD \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0DBD\u0DB6\u0DCF \u0D9C\u0DD0\u0DB1\u0DD3\u0DB8 \u0DC3\u0DC4 \u0DB4\u0DAF\u0DCA\u0DB0\u0DAD\u0DD2 \u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DAD\u0DC0\u0DB8\u0DAD\u0DCA \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0D9A\u0DC5 \u0DC4\u0DD0\u0D9A.",
+    confirmFreeze: "\u0DB1\u0DD0\u0DC0\u0DD0\u0DAD\u0DCA\u0DC0\u0DD3\u0DB8 \u0DAD\u0DC4\u0DC0\u0DD4\u0DBB\u0DD4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    cancel: "\u0D85\u0DC0\u0DBD\u0D82\u0D9C\u0DD4 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
     freeze: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DB1\u0DC0\u0DAD\u0DCA\u0DC0\u0DB1\u0DCA\u0DB1",
     resume: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA \u0DBA\u0DC5\u0DD2 \u0D85\u0DBB\u0DB9\u0DB1\u0DCA\u0DB1",
     refreshStatus: "\u0DAD\u0DAD\u0DCA\u0DAD\u0DCA\u0DC0\u0DBA \u0DB1\u0DD0\u0DC0\u0DD4\u0DB8\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
+    presetPinned: "\u0DB8\u0DD9\u0DB8 \u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DA7 \u0DB4\u0DB8\u0DAB\u0DBA\u0DD2",
+    presetFollowing: "\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2 \u0D85\u0D9C\u0DBA\u0DB1\u0DCA \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0DC0\u0DDA",
     preset: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1 \u0DB4\u0DD9\u0DBB\u0DC3\u0DD0\u0D9A\u0DC3\u0DD4\u0DB8",
     policyLatest: "\u0DC3\u0DCA\u0DC0\u0DBA\u0D82\u0D9A\u0DCA\u200D\u0DBB\u0DD3\u0DBA",
     policyPaper: "\u0DB4\u0DAD\u0DCA\u200D\u0DBB\u0DD2\u0D9A\u0DCF\u0DC0\u0DDA \u0DB4\u0DAF\u0DB1\u0DB8",
     policyExperimental: "\u0DB4\u0DBB\u0DCA\u0DBA\u0DDA\u0DC2\u0DAB\u0DCF\u0DAD\u0DCA\u0DB8\u0D9A",
     policyMetrics: "\u0DB1\u0DD0\u0DC0\u0DAD \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0DB4\u0DBB\u0DAD\u0DBB\u0DBA (\u0DB4\u0DD2\u0DBA\u0DC0\u0DBB) / \u0DB1\u0DD0\u0DC0\u0DAD \u0D9A\u0DD2\u0DBA\u0DC0\u0DD3\u0DB8\u0DDA \u0DC4\u0DD0\u0D9A\u0DD2\u0DBA\u0DCF\u0DC0",
+    restorePolicy: "\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2 \u0DB7\u0DCF\u0DC0\u0DD2\u0DAD \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
     active: "\u0DC0\u0DAD\u0DCA\u0DB8\u0DB1\u0DCA \u0DA7\u0DDD\u0D9A\u0DB1",
     peak: "\u0D8B\u0DB4\u0DBB\u0DD2\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
+    layer: "\u0DC3\u0DCA\u0DAD\u0DBB\u0DBA",
+    operationCount: "\u0D9C\u0DAB\u0DB1",
+    sessionTotals: "\u0DC3\u0DD0\u0DC3\u0DD2\u0DBA\u0DDA \u0D91\u0D9A\u0DAD\u0DD4\u0DC0",
+    sinceTakeover: "Live Compact \u0DB7\u0DCF\u0DBB\u0D9C\u0DAD\u0DCA \u0DAF\u0DCF \u0DC3\u0DD2\u0DA7",
     savedTokens: "\u0D89\u0DAD\u0DD2\u0DBB\u0DD2 \u0D9A\u0DC5 \u0DA7\u0DDD\u0D9A\u0DB1",
     estimatedSavings: "\u0D87\u0DC3\u0DCA\u0DAD\u0DB8\u0DDA\u0DB1\u0DCA\u0DAD\u0DD4\u0D9C\u0DAD \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA",
     localCut: "\u0DC3\u0DCA\u0DAE\u0DCF\u0DC0\u0DBB \u0DB1\u0DD3\u0DAD\u0DD2 \u0D85\u0DB1\u0DD4\u0DC0 \u0DAF\u0DDA\u0DC1\u0DD3\u0DBA \u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0 \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
     localCutHint: "\u0DC3\u0DCF\u0DBB\u0DCF\u0D82\u0DC1\u0DBA\u0D9A\u0DCA \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DD9\u0DB1\u0DCA \u0DAD\u0DDC\u0DBB\u0DC0 \u0DB4\u0DD0\u0DBB\u0DAB\u0DD2 \u0DB8\u0DD9\u0DC0\u0DBD\u0DB8\u0DCA \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0D8B\u0DB4\u0DCF\u0D82\u0D9C\u0DBA\u0DDA\u0DAF\u0DD3\u0DB8 \u0D9A\u0DD9\u0DA7\u0DD2 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
+    cacheSample: "\u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2\u0DBA\u0DD9\u0DB1\u0DCA \u0D9A\u0DD2\u0DBA\u0DC0\u0DD6 \u0DB4\u0DCA\u200D\u0DBB\u0DB8\u0DCF\u0DAB\u0DBA / \u0DB8\u0DB1\u0DD2\u0DB1 \u0DBD\u0DAF \u0D86\u0DAF\u0DCF\u0DB1\u0DBA",
     cache: "\u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2 \u0DC4\u0DB8\u0DD4\u0DC0\u0DD3\u0DB8\u0DCA \u0D85\u0DB1\u0DD4\u0DB4\u0DCF\u0DAD\u0DBA",
     window: "\u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0D9A\u0DC0\u0DD4\u0DC5\u0DD4\u0DC0",
     offloads: "\u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DD2\u0DAD \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD",
@@ -23959,7 +24839,7 @@ var LOCALES_GROUP_5 = {
     chunkMax: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0\u0D9A\u0DA7 \u0D8B\u0DB4\u0DBB\u0DD2\u0DB8 \u0DA7\u0DDD\u0D9A\u0DB1",
     atLeast: "\u0D85\u0DC0\u0DB8\u0DBA: {min}. \u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA: {value}.",
     turnEndMinGain: "\u0DC0\u0DCF\u0DBB\u0DBA \u0D85\u0DC0\u0DC3\u0DCF\u0DB1\u0DBA\u0DDA \u0D85\u0DC0\u0DB8 \u0DC1\u0DD4\u0DAF\u0DCA\u0DB0 \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA",
-    turnEndMinGainHint: "0 (\u0DB4\u0DD9\u0DBB\u0DB1\u0DD2\u0DB8\u0DD2\u0DBA) \u0DB8\u0DD9\u0DB8 \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0 \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DBA\u0DD2.",
+    turnEndMinGainHint: "\u0DC4\u0DD2\u0DC3\u0DCA\u0DC0 \u0DAD\u0DD0\u0DB6\u0DD6 \u0DC0\u0DD2\u0DA7 \u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2\u0DBA \u0DC3\u0DC4\u0DD2\u0DAD \u0DB8\u0DCF\u0DBB\u0DCA\u0D9C\u0DBA\u0DDA \u0D89\u0DA9 \u0D87\u0DAD\u0DCA\u0DB1\u0DB8\u0DCA \u0DC1\u0DD4\u0DAF\u0DCA\u0DB0 \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA \u0DB8\u0DD9\u0DB1\u0DCA 8 \u0D9C\u0DD4\u0DAB\u0DBA\u0D9A\u0DA7 \u0DC0\u0DA9\u0DCF \u0DB1\u0DD0\u0DC0\u0DAD \u0DBD\u0DD2\u0DBA\u0DB1 \u0D9A\u0DCF\u0DAB\u0DCA\u0DA9 \u0D9A\u0DBD\u0DCA \u0DAF\u0DD0\u0DB8\u0DDA. \u0DB4\u0DBB\u0DD3\u0D9A\u0DCA\u0DC2\u0DCF\u0DC0 \u0D85\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8\u0DA7 0 \u0DC4\u0DDD \u0D85\u0DC0\u0DB8 \u0DC1\u0DD4\u0DAF\u0DCA\u0DB0 \u0D89\u0DAD\u0DD2\u0DBB\u0DD2\u0DBA \u0DC3\u0DD0\u0D9A\u0DC3\u0DD3\u0DB8\u0DA7 \u0DB0\u0DB1 \u0DB4\u0DD6\u0DBB\u0DCA\u0DAB \u0DC3\u0D82\u0D9B\u0DCA\u200D\u0DBA\u0DCF\u0DC0\u0D9A\u0DCA \u0D87\u0DAD\u0DD4\u0DC5\u0DAD\u0DCA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
     keepRoundTokens: "\u0DC0\u0DCF\u0DBB\u0DBA \u0D85\u0DC0\u0DC3\u0DCF\u0DB1\u0DBA\u0DDA \u0DB1\u0DD0\u0DC0\u0DAD\u0DD4\u0DB8\u0DCA \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0",
     bigGate: "\u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4 \u0DB1\u0DAD\u0DBB \u0D9A\u0DD2\u0DBB\u0DD3\u0DB8\u0DDA \u0D85\u0DC0\u0DC3\u0DB1\u0DCA \u0DC3\u0DD3\u0DB8\u0DCF\u0DC0",
     cooldownMs: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA\u0DD9\u0DB1\u0DCA \u0DB4\u0DC3\u0DD4 \u0DBB\u0DD0\u0DB3\u0DD3\u0DB8 (\u0DB8\u0DD2\u0DBD\u0DD2 \u0DAD\u0DAD\u0DCA\u0DB4\u0DBB)",
@@ -23991,6 +24871,8 @@ var LOCALES_GROUP_5 = {
     bridgeRestoring: "Bridge tiklanmoqda\u2026",
     on: "Yoqilgan",
     off: "O\u02BBchirilgan",
+    showStatusPill: "Siqish holatini ko\u02BBrsatish",
+    showStatusPillHint: "Indikator yashirilsa, holatni muntazam tekshirish to\u02BBxtaydi. Siqish va buyruqlar ishlashda davom etadi.",
     language: "Til",
     languageAuto: "Avtomatik (AGY tili)",
     languageHint: "Natija darhol ko\u02BBrinadi. Tilni saqlab qolish uchun sozlamalarni saqlang.",
@@ -24023,20 +24905,33 @@ var LOCALES_GROUP_5 = {
     refreshList: "Ro\u02BByxatni yangilash",
     empty: "So\u02BBnggi seanslar yo\u02BBq.",
     currentId: "Joriy seans ID raqami",
+    enableSession: "Bu seansda yoqish",
+    disableSession: "Bu seansda o\u02BBchirish",
+    freezePrompt: "Bu seansda arxivlash, tarixni mahalliy qisqartirish va bosqichlarni jamlash pauza qilinsinmi? Arxivlangan natijalarni olish va ichki siqishdan foydalanish mumkin bo\u02BBladi.",
+    confirmFreeze: "Pauzani tasdiqlash",
+    cancel: "Bekor qilish",
     freeze: "Siqishni pauza qilish",
     resume: "Siqishni davom ettirish",
     refreshStatus: "Holatni yangilash",
+    presetPinned: "Faqat shu seans",
+    presetFollowing: "Standart qiymatlar faol",
     preset: "Siqish profili",
     policyLatest: "Avtomatik",
     policyPaper: "Maqola mezoni",
     policyExperimental: "Tajribaviy",
     policyMetrics: "Qayta ishlatish oralig\u02BBi (qadam) / Taxminiy qayta o\u02BBqish ehtimoli",
+    restorePolicy: "Standartlarni qo\u02BBllash",
     active: "Joriy tokenlar",
     peak: "Eng ko\u02BBp tokenlar",
+    layer: "Qatlam",
+    operationCount: "Soni",
+    sessionTotals: "Seans bo\u02BByicha jami",
+    sinceTakeover: "Live Compact boshqaruvni olganidan beri",
     savedTokens: "Tejalgan tokenlar",
     estimatedSavings: "Taxminiy tejam",
     localCut: "Qat\u02BCiy qoidalar asosida mahalliy qisqartirishni yoqish",
     localCutHint: "Xulosa so\u02BBramasdan eski vosita natijalarini qurilmada qisqartirish.",
+    cacheSample: "Keshdan o\u02BBqilgan / o\u02BBlchangan kirish hajmi",
     cache: "Keshdan topish ulushi",
     window: "Kontekst oynasi",
     offloads: "Arxivlangan natijalar",
@@ -24084,7 +24979,7 @@ var LOCALES_GROUP_5 = {
     chunkMax: "Har qisqartirishda eng ko\u02BBp tokenlar",
     atLeast: "Eng kam: {min}. Standart: {value}.",
     turnEndMinGain: "Navbat oxiridagi eng kam sof tejam",
-    turnEndMinGainHint: "0 (standart) bu chegarani o\u02BBchiradi.",
+    turnEndMinGainHint: "Bo\u02BBsh qoldirilsa, keshli yo\u02BBnalishda joy bo\u02BBlganda sof tejamdan 8 baravardan ko\u02BBp ma\u02BClumotni qayta yozadigan paketlar kechiktiriladi. Tekshiruvni o\u02BBchirish uchun 0, minimal sof tejamni belgilash uchun musbat butun son kiriting.",
     keepRoundTokens: "Navbat oxirida to\u02BBxtash chegarasi",
     bigGate: "Qisqartirishni majburiy to\u02BBxtatish chegarasi",
     cooldownMs: "Siqishdan keyingi kutish (ms)",
@@ -24116,6 +25011,8 @@ var LOCALES_GROUP_5 = {
     bridgeRestoring: "Bridge \u049B\u0430\u043B\u043F\u044B\u043D\u0430 \u043A\u0435\u043B\u0442\u0456\u0440\u0456\u043B\u0443\u0434\u0435\u2026",
     on: "\u049A\u043E\u0441\u0443\u043B\u044B",
     off: "\u04E8\u0448\u0456\u0440\u0443\u043B\u0456",
+    showStatusPill: "\u0421\u044B\u0493\u0443 \u043A\u04AF\u0439\u0456\u043D \u043A\u04E9\u0440\u0441\u0435\u0442\u0443",
+    showStatusPillHint: "\u0418\u043D\u0434\u0438\u043A\u0430\u0442\u043E\u0440 \u0436\u0430\u0441\u044B\u0440\u044B\u043B\u0441\u0430, \u043A\u04AF\u0439\u0434\u0456 \u0436\u04AF\u0439\u0435\u043B\u0456 \u0442\u0435\u043A\u0441\u0435\u0440\u0443 \u0442\u043E\u049B\u0442\u0430\u0439\u0434\u044B. \u0421\u044B\u0493\u0443 \u043C\u0435\u043D \u043F\u04D9\u0440\u043C\u0435\u043D\u0434\u0435\u0440 \u0436\u04B1\u043C\u044B\u0441 \u0456\u0441\u0442\u0435\u0439 \u0431\u0435\u0440\u0435\u0434\u0456.",
     language: "\u0422\u0456\u043B",
     languageAuto: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0442\u044B (AGY \u0442\u0456\u043B\u0456)",
     languageHint: "\u04E8\u0437\u0433\u0435\u0440\u0456\u0441 \u0431\u0456\u0440\u0434\u0435\u043D \u043A\u04E9\u0440\u0456\u043D\u0435\u0434\u0456. \u041E\u0441\u044B \u0442\u0456\u043B\u0434\u0456 \u049B\u0430\u043B\u0434\u044B\u0440\u0443 \u04AF\u0448\u0456\u043D \u0441\u0430\u049B\u0442\u0430\u04A3\u044B\u0437.",
@@ -24148,20 +25045,33 @@ var LOCALES_GROUP_5 = {
     refreshList: "\u0422\u0456\u0437\u0456\u043C\u0434\u0456 \u0436\u0430\u04A3\u0430\u0440\u0442\u0443",
     empty: "\u0421\u043E\u04A3\u0493\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430\u0440 \u0436\u043E\u049B.",
     currentId: "\u0410\u0493\u044B\u043C\u0434\u0430\u0493\u044B \u0441\u0435\u0430\u043D\u0441 ID",
+    enableSession: "\u041E\u0441\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430 \u049B\u043E\u0441\u0443",
+    disableSession: "\u041E\u0441\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430 \u04E9\u0448\u0456\u0440\u0443",
+    freezePrompt: "\u041E\u0441\u044B \u0441\u0435\u0430\u043D\u0441\u0442\u0430 \u043C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u0443\u0434\u044B, \u0442\u0430\u0440\u0438\u0445\u0442\u044B \u0436\u0435\u0440\u0433\u0456\u043B\u0456\u043A\u0442\u0456 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u0436\u04D9\u043D\u0435 \u043A\u0435\u0437\u0435\u04A3\u0434\u0435\u0440\u0434\u0456 \u044B\u049B\u0448\u0430\u043C\u0434\u0430\u0443\u0434\u044B \u043A\u0456\u0434\u0456\u0440\u0442\u0443 \u043A\u0435\u0440\u0435\u043A \u043F\u0435? \u041C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u043B\u0493\u0430\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0434\u0456 \u0430\u043B\u0443\u0493\u0430 \u0436\u04D9\u043D\u0435 \u043A\u0456\u0440\u0456\u0441\u0442\u0456\u0440\u0456\u043B\u0433\u0435\u043D \u0441\u044B\u0493\u0443\u0434\u044B \u049B\u043E\u043B\u0434\u0430\u043D\u0443\u0493\u0430 \u0431\u043E\u043B\u0430\u0434\u044B.",
+    confirmFreeze: "\u041A\u0456\u0434\u0456\u0440\u0442\u0443\u0434\u0456 \u0440\u0430\u0441\u0442\u0430\u0443",
+    cancel: "\u0411\u0430\u0441 \u0442\u0430\u0440\u0442\u0443",
     freeze: "\u0421\u044B\u0493\u0443\u0434\u044B \u043A\u0456\u0434\u0456\u0440\u0442\u0443",
     resume: "\u0421\u044B\u0493\u0443\u0434\u044B \u0436\u0430\u043B\u0493\u0430\u0441\u0442\u044B\u0440\u0443",
     refreshStatus: "\u041A\u04AF\u0439\u0434\u0456 \u0436\u0430\u04A3\u0430\u0440\u0442\u0443",
+    presetPinned: "\u0422\u0435\u043A \u043E\u0441\u044B \u0441\u0435\u0430\u043D\u0441",
+    presetFollowing: "\u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D\u0434\u0435\u0440 \u049B\u043E\u043B\u0434\u0430\u043D\u044B\u043B\u0443\u0434\u0430",
     preset: "\u0421\u044B\u0493\u0443 \u043F\u0440\u043E\u0444\u0438\u043B\u0456",
     policyLatest: "\u0410\u0432\u0442\u043E\u043C\u0430\u0442\u0442\u044B",
     policyPaper: "\u041C\u0430\u049B\u0430\u043B\u0430 \u04AF\u043B\u0433\u0456\u0441\u0456",
     policyExperimental: "\u0422\u04D9\u0436\u0456\u0440\u0438\u0431\u0435\u043B\u0456\u043A",
     policyMetrics: "\u049A\u0430\u0439\u0442\u0430 \u043F\u0430\u0439\u0434\u0430\u043B\u0430\u043D\u0443 \u0430\u0440\u0430\u043B\u044B\u0493\u044B (\u049B\u0430\u0434\u0430\u043C) / \u049A\u0430\u0439\u0442\u0430 \u043E\u049B\u0443 \u044B\u049B\u0442\u0438\u043C\u0430\u043B\u0434\u044B\u0493\u044B",
+    restorePolicy: "\u04D8\u0434\u0435\u043F\u043A\u0456 \u0431\u0430\u043F\u0442\u0430\u0443\u043B\u0430\u0440\u0434\u044B \u049B\u043E\u043B\u0434\u0430\u043D\u0443",
     active: "\u0410\u0493\u044B\u043C\u0434\u0430\u0493\u044B \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
     peak: "\u0415\u04A3 \u043A\u04E9\u043F \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
+    layer: "\u049A\u0430\u0431\u0430\u0442",
+    operationCount: "\u0421\u0430\u043D\u044B",
+    sessionTotals: "\u0421\u0435\u0430\u043D\u0441 \u0436\u0438\u044B\u043D\u044B",
+    sinceTakeover: "Live Compact \u0431\u0430\u0441\u049B\u0430\u0440\u0443\u0434\u044B \u049B\u043E\u043B\u0493\u0430 \u0430\u043B\u0493\u0430\u043B\u044B",
     savedTokens: "\u04AE\u043D\u0435\u043C\u0434\u0435\u043B\u0433\u0435\u043D \u0442\u043E\u043A\u0435\u043D\u0434\u0435\u0440",
     estimatedSavings: "\u0411\u043E\u043B\u0436\u0430\u043C\u0434\u044B \u04AF\u043D\u0435\u043C",
     localCut: "\u0411\u0435\u043B\u0433\u0456\u043B\u0435\u043D\u0433\u0435\u043D \u0435\u0440\u0435\u0436\u0435\u043C\u0435\u043D \u0436\u0435\u0440\u0433\u0456\u043B\u0456\u043A\u0442\u0456 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u049B\u043E\u0441\u0443",
     localCutHint: "\u049A\u043E\u0440\u044B\u0442\u044B\u043D\u0434\u044B \u0441\u04B1\u0440\u0430\u043C\u0430\u0439, \u049B\u04B1\u0440\u0430\u043B\u0434\u044B\u04A3 \u0431\u04B1\u0440\u044B\u043D\u0493\u044B \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0456\u043D \u049B\u04B1\u0440\u044B\u043B\u0493\u044B\u0434\u0430 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443.",
+    cacheSample: "\u041A\u044D\u0448\u0442\u0435\u043D \u043E\u049B\u044B\u043B\u0493\u0430\u043D \u043A\u04E9\u043B\u0435\u043C / \u04E9\u043B\u0448\u0435\u043D\u0433\u0435\u043D \u043A\u0456\u0440\u0456\u0441",
     cache: "\u041A\u044D\u0448\u0442\u0435\u043D \u0442\u0430\u0431\u0443 \u04AF\u043B\u0435\u0441\u0456",
     window: "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0442\u0435\u0440\u0435\u0437\u0435\u0441\u0456",
     offloads: "\u041C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u043B\u0493\u0430\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440",
@@ -24209,7 +25119,7 @@ var LOCALES_GROUP_5 = {
     chunkMax: "\u0411\u0456\u0440 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u0430\u0493\u044B \u0435\u04A3 \u043A\u04E9\u043F \u0442\u043E\u043A\u0435\u043D",
     atLeast: "\u0415\u04A3 \u0430\u0437\u044B: {min}. \u04D8\u0434\u0435\u043F\u043A\u0456 \u043C\u04D9\u043D: {value}.",
     turnEndMinGain: "\u041A\u0435\u0437\u0435\u043A \u0441\u043E\u04A3\u044B\u043D\u0434\u0430\u0493\u044B \u0435\u04A3 \u0430\u0437 \u0442\u0430\u0437\u0430 \u04AF\u043D\u0435\u043C",
-    turnEndMinGainHint: "0 (\u04D9\u0434\u0435\u043F\u043A\u0456) \u0431\u04B1\u043B \u0448\u0435\u043A\u0442\u0456 \u04E9\u0448\u0456\u0440\u0435\u0434\u0456.",
+    turnEndMinGainHint: "\u0411\u043E\u0441 \u049B\u0430\u043B\u0434\u044B\u0440\u0441\u0430\u04A3\u044B\u0437, \u043A\u044D\u0448\u0456 \u0431\u0430\u0440 \u0431\u0430\u0493\u044B\u0442\u0442\u0430 \u043E\u0440\u044B\u043D \u0431\u043E\u043B\u0493\u0430\u043D\u0434\u0430 \u0442\u0430\u0437\u0430 \u04AF\u043D\u0435\u043C\u043D\u0435\u043D 8 \u0435\u0441\u0435\u0434\u0435\u043D \u0430\u0440\u0442\u044B\u049B \u0434\u0435\u0440\u0435\u043A \u049B\u0430\u0439\u0442\u0430 \u0436\u0430\u0437\u0430\u0442\u044B\u043D \u0442\u043E\u043F\u0442\u0430\u043C\u0430\u043B\u0430\u0440 \u043A\u0435\u0439\u0456\u043D\u0433\u0435 \u049B\u0430\u043B\u0430\u0434\u044B. \u0422\u0435\u043A\u0441\u0435\u0440\u0443\u0434\u0456 \u04E9\u0448\u0456\u0440\u0443 \u04AF\u0448\u0456\u043D 0, \u0435\u04A3 \u0430\u0437 \u0442\u0430\u0437\u0430 \u04AF\u043D\u0435\u043C\u0434\u0456 \u0431\u0435\u043B\u0433\u0456\u043B\u0435\u0443 \u04AF\u0448\u0456\u043D \u043E\u04A3 \u0431\u04AF\u0442\u0456\u043D \u0441\u0430\u043D \u0435\u043D\u0433\u0456\u0437\u0456\u04A3\u0456\u0437.",
     keepRoundTokens: "\u041A\u0435\u0437\u0435\u043A \u0441\u043E\u04A3\u044B\u043D\u0434\u0430 \u0442\u043E\u049B\u0442\u0430\u0443 \u0448\u0435\u0433\u0456",
     bigGate: "\u049A\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u043C\u0456\u043D\u0434\u0435\u0442\u0442\u0456 \u0442\u043E\u049B\u0442\u0430\u0442\u0443 \u0448\u0435\u0433\u0456",
     cooldownMs: "\u0421\u044B\u0493\u0443\u0434\u0430\u043D \u043A\u0435\u0439\u0456\u043D\u0433\u0456 \u043A\u0456\u0434\u0456\u0440\u0456\u0441 (\u043C\u0441)",
@@ -24245,6 +25155,8 @@ var LOCALES_GROUP_6 = {
     bridgeRestoring: "Se restabile\u0219te Bridge\u2026",
     on: "Activat",
     off: "Dezactivat",
+    showStatusPill: "Arat\u0103 starea comprim\u0103rii",
+    showStatusPillHint: "Ascunderea indicatorului opre\u0219te verific\u0103rile periodice ale st\u0103rii. Comprimarea \u0219i comenzile func\u021Bioneaz\u0103 \xEEn continuare.",
     language: "Limb\u0103",
     languageAuto: "Automat (ca \xEEn AGY)",
     languageHint: "Previzualizarea se schimb\u0103 imediat. Salveaz\u0103 pentru a p\u0103stra limba.",
@@ -24277,20 +25189,33 @@ var LOCALES_GROUP_6 = {
     refreshList: "Actualizeaz\u0103 lista",
     empty: "Nicio sesiune recent\u0103.",
     currentId: "ID sesiune curent\u0103",
+    enableSession: "Activeaz\u0103 pentru aceast\u0103 sesiune",
+    disableSession: "Dezactiveaz\u0103 pentru aceast\u0103 sesiune",
+    freezePrompt: "Suspenda\u021Bi arhivarea, reducerile locale \u0219i comasarea etapelor pentru aceast\u0103 sesiune? Recuperarea rezultatelor arhivate \u0219i comprimarea nativ\u0103 r\u0103m\xE2n disponibile.",
+    confirmFreeze: "Confirm\u0103 suspendarea",
+    cancel: "Anuleaz\u0103",
     freeze: "Suspend\u0103 comprimarea",
     resume: "Reia comprimarea",
     refreshStatus: "Actualizeaz\u0103 starea",
+    presetPinned: "Doar aceast\u0103 sesiune",
+    presetFollowing: "Valori implicite active",
     preset: "Profil de comprimare",
     policyLatest: "Automat",
     policyPaper: "Modelul studiului",
     policyExperimental: "Experimental",
     policyMetrics: "Interval de reutilizare (pa\u0219i) / Probabilitatea recitirii",
+    restorePolicy: "Folose\u0219te set\u0103rile implicite",
     active: "Tokenuri curente",
     peak: "Maxim de tokenuri",
+    layer: "Nivel",
+    operationCount: "Num\u0103r",
+    sessionTotals: "Total sesiune",
+    sinceTakeover: "De la preluarea de c\u0103tre Live Compact",
     savedTokens: "Tokenuri economisite",
     estimatedSavings: "Economii estimate",
     localCut: "Activeaz\u0103 reducerile locale deterministe",
     localCutHint: "Scurteaz\u0103 local rezultatele vechi ale instrumentelor f\u0103r\u0103 a cere un rezumat.",
+    cacheSample: "Citiri din cache / intrare m\u0103surat\u0103",
     cache: "Rat\u0103 de acces\u0103ri \xEEn cache",
     window: "Fereastr\u0103 de context",
     offloads: "Rezultate primite arhivate",
@@ -24338,7 +25263,7 @@ var LOCALES_GROUP_6 = {
     chunkMax: "Maxim de tokenuri pe reducere",
     atLeast: "Minim: {min}. Implicit: {value}.",
     turnEndMinGain: "Economie net\u0103 minim\u0103 la finalul turei",
-    turnEndMinGainHint: "0 (implicit) dezactiveaz\u0103 limita.",
+    turnEndMinGainHint: "Dac\u0103 l\u0103sa\u021Bi c\xE2mpul gol \u0219i ruta cu cache are spa\u021Biu, loturile care rescriu mai mult de 8 ori economia net\u0103 sunt am\xE2nate. Introduce\u021Bi 0 pentru a opri verificarea sau un \xEEntreg pozitiv pentru economia net\u0103 minim\u0103.",
     keepRoundTokens: "Prag de oprire la finalul turei",
     bigGate: "Prag absolut de oprire a reducerilor",
     cooldownMs: "Pauz\u0103 dup\u0103 comprimare (ms)",
@@ -24370,6 +25295,8 @@ var LOCALES_GROUP_6 = {
     bridgeRestoring: "\xC5terst\xE4ller Bridge\u2026",
     on: "P\xE5",
     off: "Av",
+    showStatusPill: "Visa komprimeringsstatus",
+    showStatusPillHint: "Om du d\xF6ljer indikatorn stoppas regelbundna statuskontroller. Komprimering och kommandon fungerar fortfarande.",
     language: "Spr\xE5k",
     languageAuto: "Automatiskt (f\xF6lj AGY)",
     languageHint: "\xC4ndringen visas direkt. Spara f\xF6r att beh\xE5lla spr\xE5ket.",
@@ -24402,20 +25329,33 @@ var LOCALES_GROUP_6 = {
     refreshList: "Uppdatera listan",
     empty: "Inga senaste sessioner.",
     currentId: "Aktuellt sessions-ID",
+    enableSession: "Aktivera f\xF6r sessionen",
+    disableSession: "Inaktivera f\xF6r sessionen",
+    freezePrompt: "Pausa arkivering, lokal f\xF6rkortning av historiken och sammanfattning av steg f\xF6r sessionen? Du kan fortfarande h\xE4mta arkiverade resultat och anv\xE4nda inbyggd komprimering.",
+    confirmFreeze: "Bekr\xE4fta paus",
+    cancel: "Avbryt",
     freeze: "Pausa komprimering",
     resume: "\xC5teruppta komprimering",
     refreshStatus: "Uppdatera status",
+    presetPinned: "Endast den h\xE4r sessionen",
+    presetFollowing: "Standardv\xE4rden anv\xE4nds",
     preset: "Komprimeringsprofil",
     policyLatest: "Automatisk",
     policyPaper: "Studiens baslinje",
     policyExperimental: "Experimentell",
     policyMetrics: "\xC5teranv\xE4ndningsintervall (steg) / Ber\xE4knad sannolikhet f\xF6r oml\xE4sning",
+    restorePolicy: "Anv\xE4nd standardv\xE4rden",
     active: "Aktuella token",
     peak: "H\xF6gsta antal token",
+    layer: "Lager",
+    operationCount: "Antal",
+    sessionTotals: "Totalt f\xF6r sessionen",
+    sinceTakeover: "Sedan Live Compact tog \xF6ver",
     savedTokens: "Sparade token",
     estimatedSavings: "Ber\xE4knad besparing",
     localCut: "Aktivera deterministisk lokal f\xF6rkortning",
     localCutHint: "Korta \xE4ldre verktygsresultat lokalt utan att beg\xE4ra en sammanfattning.",
+    cacheSample: "L\xE4st fr\xE5n cache / uppm\xE4tt indata",
     cache: "Tr\xE4ffgrad i cache",
     window: "Kontextf\xF6nster",
     offloads: "Arkiverade resultat",
@@ -24463,7 +25403,7 @@ var LOCALES_GROUP_6 = {
     chunkMax: "H\xF6gsta antal token per f\xF6rkortning",
     atLeast: "Minimum: {min}. Standard: {value}.",
     turnEndMinGain: "Minsta nettobesparing vid turens slut",
-    turnEndMinGainHint: "0 (standard) st\xE4nger av gr\xE4nsen.",
+    turnEndMinGainHint: "Om f\xE4ltet \xE4r tomt och det finns utrymme p\xE5 den cachade rutten skjuts batcher upp om de skriver om mer \xE4n 8 g\xE5nger nettobesparingen. Ange 0 f\xF6r att st\xE4nga av kontrollen eller ett positivt heltal f\xF6r minsta nettobesparing.",
     keepRoundTokens: "Stoppgr\xE4ns vid turens slut",
     bigGate: "Absolut stoppgr\xE4ns f\xF6r f\xF6rkortning",
     cooldownMs: "V\xE4ntetid efter komprimering (ms)",
@@ -24495,6 +25435,8 @@ var LOCALES_GROUP_6 = {
     bridgeRestoring: "Obnovov\xE1n\xED Bridge\u2026",
     on: "Zapnuto",
     off: "Vypnuto",
+    showStatusPill: "Zobrazit stav komprese",
+    showStatusPillHint: "Skryt\xEDm indik\xE1toru se zastav\xED pravideln\xE9 kontroly stavu. Komprese a p\u0159\xEDkazy funguj\xED d\xE1l.",
     language: "Jazyk",
     languageAuto: "Automaticky (podle AGY)",
     languageHint: "N\xE1hled se zm\u011Bn\xED okam\u017Eit\u011B. Pro zachov\xE1n\xED jazyka nastaven\xED ulo\u017Ete.",
@@ -24527,20 +25469,33 @@ var LOCALES_GROUP_6 = {
     refreshList: "Aktualizovat seznam",
     empty: "\u017D\xE1dn\xE9 ned\xE1vn\xE9 relace.",
     currentId: "ID aktu\xE1ln\xED relace",
+    enableSession: "Zapnout pro tuto relaci",
+    disableSession: "Vypnout pro tuto relaci",
+    freezePrompt: "Pozastavit archivaci, m\xEDstn\xED zkracov\xE1n\xED historie a sbalov\xE1n\xED f\xE1z\xED v t\xE9to relaci? Na\u010D\xEDt\xE1n\xED archivovan\xFDch v\xFDsledk\u016F a vestav\u011Bn\xE1 komprese z\u016Fstanou dostupn\xE9.",
+    confirmFreeze: "Potvrdit pozastaven\xED",
+    cancel: "Zru\u0161it",
     freeze: "Pozastavit kompresi",
     resume: "Obnovit kompresi",
     refreshStatus: "Aktualizovat stav",
+    presetPinned: "Pouze tato relace",
+    presetFollowing: "V\xFDchoz\xED hodnoty",
     preset: "Profil komprese",
     policyLatest: "Automaticky",
     policyPaper: "Podle studie",
     policyExperimental: "Experiment\xE1ln\xED",
     policyMetrics: "Interval op\u011Btovn\xE9ho pou\u017Eit\xED (kroky) / Odhad pravd\u011Bpodobnosti op\u011Btovn\xE9ho \u010Dten\xED",
+    restorePolicy: "Obnovit v\xFDchoz\xED",
     active: "Aktu\xE1ln\xED po\u010Det token\u016F",
     peak: "Nejvy\u0161\u0161\xED po\u010Det token\u016F",
+    layer: "Vrstva",
+    operationCount: "Po\u010Det",
+    sessionTotals: "Celkem za relaci",
+    sinceTakeover: "Od p\u0159evzet\xED relace slu\u017Ebou Live Compact",
     savedTokens: "U\u0161et\u0159en\xE9 tokeny",
     estimatedSavings: "Odhadovan\xE1 \xFAspora",
     localCut: "Zapnout deterministick\xE9 m\xEDstn\xED zkracov\xE1n\xED",
     localCutHint: "Zkra\u0165te star\u0161\xED v\xFDsledky n\xE1stroj\u016F m\xEDstn\u011B bez \u017E\xE1dosti o shrnut\xED.",
+    cacheSample: "P\u0159e\u010Dteno z mezipam\u011Bti / nam\u011B\u0159en\xFD vstup",
     cache: "\xDAsp\u011B\u0161nost mezipam\u011Bti",
     window: "Kontextov\xE9 okno",
     offloads: "Archivovan\xE9 v\xFDsledky",
@@ -24588,7 +25543,7 @@ var LOCALES_GROUP_6 = {
     chunkMax: "Maximum token\u016F na zkr\xE1cen\xED",
     atLeast: "Minimum: {min}. V\xFDchoz\xED: {value}.",
     turnEndMinGain: "Minim\xE1ln\xED \u010Dist\xE1 \xFAspora na konci tahu",
-    turnEndMinGainHint: "0 (v\xFDchoz\xED) toto omezen\xED vyp\xEDn\xE1.",
+    turnEndMinGainHint: "Pokud je pole pr\xE1zdn\xE9 a na trase s mezipam\u011Bt\xED je rezerva, odlo\u017E\xED se d\xE1vky, kter\xE9 p\u0159ep\xED\u0161\xED v\xEDce ne\u017E 8n\xE1sobek \u010Dist\xE9 \xFAspory. Zad\xE1n\xEDm 0 kontrolu vypnete, kladn\xFDm cel\xFDm \u010D\xEDslem nastav\xEDte minim\xE1ln\xED \u010Distou \xFAsporu.",
     keepRoundTokens: "Pr\xE1h zastaven\xED na konci tahu",
     bigGate: "Pevn\xFD pr\xE1h zastaven\xED zkracov\xE1n\xED",
     cooldownMs: "Prodleva po kompresi (ms)",
@@ -24620,6 +25575,8 @@ var LOCALES_GROUP_6 = {
     bridgeRestoring: "Palautetaan Bridge\xE4\u2026",
     on: "K\xE4yt\xF6ss\xE4",
     off: "Pois",
+    showStatusPill: "N\xE4yt\xE4 pakkauksen tila",
+    showStatusPillHint: "Ilmaisimen piilottaminen lopettaa s\xE4\xE4nn\xF6lliset tilakyselyt. Pakkaus ja komennot toimivat edelleen.",
     language: "Kieli",
     languageAuto: "Automaattinen (AGY:n mukaan)",
     languageHint: "Muutos n\xE4kyy heti. S\xE4ilyt\xE4 kielivalinta tallentamalla.",
@@ -24652,20 +25609,33 @@ var LOCALES_GROUP_6 = {
     refreshList: "P\xE4ivit\xE4 luettelo",
     empty: "Ei viimeaikaisia istuntoja.",
     currentId: "Nykyisen istunnon tunnus",
+    enableSession: "Ota k\xE4ytt\xF6\xF6n t\xE4ss\xE4 istunnossa",
+    disableSession: "Poista k\xE4yt\xF6st\xE4 t\xE4ss\xE4 istunnossa",
+    freezePrompt: "Keskeytet\xE4\xE4nk\xF6 arkistointi, historian paikallinen lyhent\xE4minen ja vaiheiden tiivist\xE4minen t\xE4ss\xE4 istunnossa? Voit edelleen hakea arkistoituja tuloksia ja k\xE4ytt\xE4\xE4 sis\xE4ist\xE4 pakkausta.",
+    confirmFreeze: "Vahvista keskeytys",
+    cancel: "Peruuta",
     freeze: "Keskeyt\xE4 pakkaus",
     resume: "Jatka pakkausta",
     refreshStatus: "P\xE4ivit\xE4 tila",
+    presetPinned: "Vain t\xE4m\xE4 istunto",
+    presetFollowing: "Oletusarvot k\xE4yt\xF6ss\xE4",
     preset: "Pakkausprofiili",
     policyLatest: "Automaattinen",
     policyPaper: "Tutkimuksen l\xE4ht\xF6taso",
     policyExperimental: "Kokeellinen",
     policyMetrics: "Uudelleenk\xE4yt\xF6n v\xE4li (askeleet) / Uudelleenluvun todenn\xE4k\xF6isyys",
+    restorePolicy: "K\xE4yt\xE4 oletuksia",
     active: "Tokeneita nyt",
     peak: "Tokeneita enimmill\xE4\xE4n",
+    layer: "Taso",
+    operationCount: "M\xE4\xE4r\xE4",
+    sessionTotals: "Istunto yhteens\xE4",
+    sinceTakeover: "Siit\xE4 l\xE4htien, kun Live Compact otti istunnon hallintaansa",
     savedTokens: "S\xE4\xE4stetyt tokenit",
     estimatedSavings: "Arvioitu s\xE4\xE4st\xF6",
     localCut: "K\xE4yt\xE4 deterministisi\xE4 paikallisia lyhennyksi\xE4",
     localCutHint: "Lyhenn\xE4 vanhoja ty\xF6kalutuloksia paikallisesti pyyt\xE4m\xE4tt\xE4 yhteenvetoa.",
+    cacheSample: "V\xE4limuistista luettu / mitattu sy\xF6te",
     cache: "V\xE4limuistin osumaprosentti",
     window: "Konteksti-ikkuna",
     offloads: "Arkistoidut tulokset",
@@ -24713,7 +25683,7 @@ var LOCALES_GROUP_6 = {
     chunkMax: "Tokeneita enint\xE4\xE4n lyhennyst\xE4 kohti",
     atLeast: "V\xE4hint\xE4\xE4n {min}. Oletus: {value}.",
     turnEndMinGain: "Pienin nettos\xE4\xE4st\xF6 vuoron lopussa",
-    turnEndMinGainHint: "0 (oletus) poistaa rajan k\xE4yt\xF6st\xE4.",
+    turnEndMinGainHint: "Jos kentt\xE4 on tyhj\xE4 ja v\xE4limuistia k\xE4ytt\xE4v\xE4ll\xE4 reitill\xE4 on tilaa, eri\xE4 lyk\xE4t\xE4\xE4n, kun uudelleenkirjoituksen m\xE4\xE4r\xE4 ylitt\xE4\xE4 8 kertaa nettos\xE4\xE4st\xF6n. Arvo 0 poistaa tarkistuksen k\xE4yt\xF6st\xE4. Positiivinen kokonaisluku m\xE4\xE4ritt\xE4\xE4 pienimm\xE4n nettos\xE4\xE4st\xF6n.",
     keepRoundTokens: "Pys\xE4ytysraja vuoron lopussa",
     bigGate: "Lyhent\xE4misen ehdoton pys\xE4ytysraja",
     cooldownMs: "Odotus pakkauksen j\xE4lkeen (ms)",
@@ -24982,6 +25952,16 @@ function sessionPanel(viewId, hasBridge) {
     background-color: var(--selected); color: var(--ink); font-weight: var(--semibold);
   }
   .current-preset:empty { display: none; }
+  #freeze-confirmation { margin-top: 10px; padding: 12px; background: var(--field); border-radius: var(--radius); }
+  #freeze-confirmation .controls-row { margin-top: 8px; }
+  .layers { margin-top: 16px; width: 100%; border-collapse: collapse; font-size: var(--small); }
+  .layers caption { text-align: start; font-weight: var(--semibold); }
+  .layers th, .layers td { padding-block: 8px; text-align: end; border-bottom: 1px solid var(--line); }
+  .layers th { color: var(--muted); font-size: var(--caption); font-weight: var(--medium); }
+  .layers th:first-child { text-align: start; }
+  .layers td { padding-inline-start: 8px; font-variant-numeric: tabular-nums; }
+  .window-meter { flex-basis: 100%; line-height: 1; }
+  #window-usage { width: 100%; height: 8px; accent-color: var(--accent); }
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 24px; margin-top: 10px; }
   .stats > div {
     display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
@@ -25075,8 +26055,16 @@ function sessionPanel(viewId, hasBridge) {
           <code id="target-id" class="target-id"></code>
         </div>
         <div class="controls-row">
-          <button id="freeze-toggle" class="action-button" type="button" disabled></button>
+          <button id="session-toggle" class="action-button" type="button" disabled></button>
+          <button id="freeze-toggle" class="quiet" type="button" aria-controls="freeze-confirmation" aria-expanded="false" disabled></button>
           <button id="refresh-status" class="quiet" type="button" disabled data-i18n="refreshStatus"></button>
+        </div>
+      </div>
+      <div id="freeze-confirmation" role="group" aria-labelledby="freeze-prompt" hidden>
+        <p id="freeze-prompt" data-i18n="freezePrompt"></p>
+        <div class="controls-row">
+          <button id="confirm-freeze" class="action-button" type="button" data-i18n="confirmFreeze"></button>
+          <button id="cancel-freeze" class="quiet" type="button" data-i18n="cancel"></button>
         </div>
       </div>
       <div class="controls-row preset-row">
@@ -25087,6 +26075,7 @@ function sessionPanel(viewId, hasBridge) {
           <button class="preset-button" type="button" data-preset="experimental" title="experimental" data-i18n="policyExperimental" aria-pressed="false" disabled></button>
         </div>
         <span id="current-preset" class="current-preset"></span>
+        <button id="inherit-preset" type="button" class="quiet" hidden></button>
       </div>
       <dl class="stats totals">
         <div><dt data-i18n="active"></dt><dd id="stat-active">—</dd></div>
@@ -25096,13 +26085,27 @@ function sessionPanel(viewId, hasBridge) {
       </dl>
       <dl class="stats">
         <div><dt data-i18n="estimatedSavings"></dt><dd id="stat-savings">—</dd></div>
-        <div><dt data-i18n="window"></dt><dd id="stat-window">—</dd></div>
-        <div><dt data-i18n="offloads"></dt><dd id="stat-offloads">—</dd></div>
-        <div><dt data-i18n="cuts"></dt><dd id="stat-cuts">—</dd></div>
-        <div><dt data-i18n="folds"></dt><dd id="stat-folds">—</dd></div>
-        <div><dt data-i18n="native"></dt><dd id="stat-native">—</dd></div>
+        <div><dt data-i18n="cacheSample"></dt><dd id="stat-sample">—</dd></div>
         <div><dt data-i18n="policyMetrics" title="τ / offload_q"></dt><dd id="stat-policy">—</dd></div>
+        <div>
+          <dt id="window-label" data-i18n="window"></dt><dd id="stat-window">—</dd>
+          <dd class="window-meter"><progress id="window-usage" aria-labelledby="window-label" hidden></progress></dd>
+        </div>
       </dl>
+      <table class="layers">
+        <caption id="stat-scope"></caption>
+        <thead><tr>
+          <th scope="col" data-i18n="layer"></th>
+          <th scope="col" data-i18n="operationCount"></th>
+          <th scope="col" data-i18n="savedTokens"></th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row">L1 <span data-i18n="offloads"></span></th><td id="stat-offloads">—</td><td id="saved-offloads">—</td></tr>
+          <tr><th scope="row">L2 <span data-i18n="cuts"></span></th><td id="stat-cuts">—</td><td id="saved-cuts">—</td></tr>
+          <tr><th scope="row">L3 <span data-i18n="folds"></span></th><td id="stat-folds">—</td><td id="saved-folds">—</td></tr>
+          <tr><th scope="row" data-i18n="native"></th><td id="stat-native">—</td><td>—</td></tr>
+        </tbody>
+      </table>
     </section>
     <p id="feedback" class="feedback" role="status" aria-live="polite"></p>
     <p id="error" class="error" role="alert" hidden></p>
@@ -25125,6 +26128,9 @@ function modeName(mode) {
   return mode;
 }
 const ADVANCED_GROUPS = [
+  { id: "controls", keys: [
+    ["showStatusPill", "showStatusPill", "bool", true, "showStatusPillHint"],
+  ]},
   { id: "archive", keys: [
     ["ingressOffload", "ingressOffload", "bool", true, "ingressOffloadHint"],
     ["ingressMinTokens", "ingressMinTokens", "int", 0, "ingressMinTokensHint"],
@@ -25137,7 +26143,7 @@ const ADVANCED_GROUPS = [
     ["localCut", "localCut", "bool", true, "localCutHint"],
     ["chunkMin", "chunkMin", "int", 1000, "atLeast"],
     ["chunkMax", "chunkMax", "int", 32000, "atLeast"],
-    ["turnEndMinGain", "turnEndMinGain", "int", 0, "turnEndMinGainHint"],
+    ["turnEndMinGain", "turnEndMinGain", "int", null, "turnEndMinGainHint"],
     ["keepRoundTokens", "keepRoundTokens", "int", 32000, "atLeast"],
     ["bigGate", "bigGate", "int", 650000, "atLeast"],
     ["cooldownMs", "cooldownMs", "int", 0, "cooldownMsHint"],
@@ -25158,9 +26164,12 @@ const capsule = $("capsule"), capsuleText = $("capsule-text"), statusDot = $("st
 const sessionList = $("session-list"), sessionsEmpty = $("sessions-empty"), refreshSessionsButton = $("refresh-sessions");
 const detail = $("detail"), targetIdEl = $("target-id"), stateBadge = $("state-badge");
 const freezeButton = $("freeze-toggle"), refreshStatusButton = $("refresh-status"), currentPresetEl = $("current-preset");
+const sessionToggle = $("session-toggle"), inheritPreset = $("inherit-preset");
+const freezeConfirmation = $("freeze-confirmation"), cancelFreeze = $("cancel-freeze");
+const windowUsage = $("window-usage");
 const presetButtons = Array.from(document.querySelectorAll("[data-preset]"));
 const feedback = $("feedback"), errorBox = $("error");
-const statEls = Object.fromEntries(["active","peak","saved","savings","cache","offloads","cuts","folds","native","policy","window"].map(k => [k, $("stat-" + k)]));
+const statEls = Object.fromEntries(["active","peak","saved","savings","cache","sample","offloads","cuts","folds","native","policy","window","scope"].map(k => [k, $("stat-" + k)]));
 const advancedEl = $("advanced"), advancedGroupsEl = $("advanced-groups"), advancedStatusEl = $("advanced-status"), advancedErrorEl = $("advanced-error");
 const advancedBadge = $("advanced-badge"), saveAdvancedButton = $("advanced-save"), discardAdvancedButton = $("advanced-discard"), reloadAdvancedButton = $("advanced-reload");
 const localeSelect = $("cfg-ui-locale");
@@ -25208,7 +26217,7 @@ function applyStaticI18n() {
   for (const { spec, control, reset, custom } of fieldControls.values()) {
     const [, label, , fallback] = spec;
     reset.setAttribute("aria-label", t("reset") + " · " + t(label));
-    if (control.type === "number") control.placeholder = t("defaultValue", { value: numberFormat.format(fallback) });
+    if (control.type === "number") control.placeholder = t("defaultValue", { value: fallback === null ? t("auto") : numberFormat.format(fallback) });
     if (custom) {
       custom.placeholder = t("positive");
       custom.setAttribute("aria-label", t(label) + " · " + t("custom"));
@@ -25593,6 +26602,24 @@ function parsePrefs(result) {
   return { revision: data.revision, values, defaults: data.defaults ?? {} };
 }
 
+function setPillVisible(visible) {
+  capsule.hidden = !visible;
+  // The pill is also the only way to reopen collapsed controls.
+  if (!visible && !panelOpen) {
+    panelOpen = true;
+    capsule.setAttribute("aria-expanded", "true");
+    $("panel").hidden = false;
+  }
+}
+
+function applyPreferences(next) {
+  prefRevision = next.revision;
+  prefValues = next.values;
+  layerDefaults = next.defaults;
+  setPillVisible(prefValues.showStatusPill ?? layerDefaults.showStatusPill ?? true);
+  renderStatus();
+}
+
 async function loadPreferences(force = false) {
   if (!connected || prefSaving || (!force && prefLoading)) return;
   const gen = ++prefGeneration;
@@ -25609,9 +26636,7 @@ async function loadPreferences(force = false) {
       return;
     }
     const changedExternally = prefLoaded && next.revision !== prefRevision;
-    prefRevision = next.revision;
-    prefValues = next.values;
-    layerDefaults = next.defaults;
+    applyPreferences(next);
     for (const name of Object.keys(draft)) {
       const parsed = parseField(name);
       if (!parsed.invalid && !parsed.dirty) delete draft[name];
@@ -25653,9 +26678,7 @@ async function savePreferences() {
       prefError(result?._meta?.messageKey || "saveFailed");
       return;
     }
-    prefRevision = next.revision;
-    prefValues = next.values;
-    layerDefaults = next.defaults;
+    applyPreferences(next);
     draft = {};
     for (const name of fieldControls.keys()) syncField(name);
     prefSaved = true;
@@ -25715,8 +26738,15 @@ function renderSessionList() {
   }
 }
 
+function showFreezeConfirmation(show) {
+  freezeConfirmation.hidden = !show;
+  freezeButton.setAttribute("aria-expanded", String(show));
+  if (show) cancelFreeze.focus();
+}
+
 function renderStatus() {
   detail.hidden = !selectedId;
+  if (!statusData || statusData.frozen || writeInFlight || !panelOpen) showFreezeConfirmation(false);
   capsule.dataset.frozen = String(!!statusData?.frozen && !!selectedId);
   if (!selectedId) {
     statusDot.dataset.state = errorBox.hidden ? "" : "error";
@@ -25729,31 +26759,57 @@ function renderStatus() {
   }
   targetIdEl.textContent = selectedId; targetIdEl.title = selectedId;
   const busy = !!writeInFlight, usable = !!statusData && statusData.sessionId === selectedId;
+  const disabled = usable && statusData.enabled === false;
+  sessionToggle.disabled = !connected || !usable || busy;
+  sessionToggle.textContent = t(usable ? (disabled ? "enableSession" : "disableSession") : "loading");
+  sessionToggle.setAttribute("aria-label", sessionToggle.textContent + " · " + selectedId);
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
   freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
   freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
-  stateBadge.textContent = t(usable ? (statusData.frozen ? "frozen" : "notFrozen") : "loading");
+  stateBadge.textContent = usable
+    ? t(disabled ? "off" : "on") + " · " + t(statusData.frozen ? "frozen" : "notFrozen")
+    : t("loading");
   stateBadge.dataset.frozen = String(usable && statusData.frozen);
   for (const button of presetButtons) {
     button.disabled = !connected || !usable || busy;
-    button.setAttribute("aria-pressed", String(usable && statusData.preset === button.dataset.preset));
+    button.setAttribute("aria-pressed", String(usable && statusData.presetOverride !== false && statusData.preset === button.dataset.preset));
   }
-  currentPresetEl.textContent = usable && !PRESETS.includes(statusData.preset) ? statusData.preset : "";
+  currentPresetEl.textContent = "";
+  if (usable && typeof statusData.presetOverride === "boolean") {
+    currentPresetEl.textContent = t(statusData.presetOverride ? "presetPinned" : "presetFollowing") + " · " + policyName(statusData.preset);
+  } else if (usable && !PRESETS.includes(statusData.preset)) currentPresetEl.textContent = statusData.preset;
+  inheritPreset.hidden = !usable || !statusData.presetOverride || !PRESETS.includes(statusData.defaultPreset);
+  inheritPreset.disabled = !connected || busy;
+  if (!inheritPreset.hidden) inheritPreset.textContent = t("restorePolicy") + " · " + policyName(statusData.defaultPreset);
   statEls.active.textContent = usable ? formatInteger(statusData.activeTokens) : "—";
   statEls.peak.textContent = usable ? formatInteger(statusData.peakTokens) : "—";
   statEls.saved.textContent = usable ? formatInteger(statusData.savedTokens) : "—";
   statEls.savings.textContent = usable && finiteNumber(statusData.estimatedSavingsUsd)
     ? usdFormat.format(statusData.estimatedSavingsUsd) : "—";
   statEls.cache.textContent = usable ? formatRatio(statusData.cacheHitRate) : "—";
-  statEls.offloads.textContent = usable ? formatInteger(statusData.offloads) : "—";
-  statEls.cuts.textContent = usable ? formatInteger(statusData.cuts) : "—";
-  statEls.folds.textContent = usable ? formatInteger(statusData.folds) : "—";
+  const validSample = usable && nonNegative(statusData.cacheReadTokens) && nonNegative(statusData.measuredPromptTokens)
+    && statusData.measuredPromptTokens > 0 && statusData.cacheReadTokens <= statusData.measuredPromptTokens;
+  statEls.sample.textContent = validSample
+    ? formatInteger(statusData.cacheReadTokens) + " / " + formatInteger(statusData.measuredPromptTokens) : "—";
+  statEls.scope.textContent = usable ? t(statusData.sessionTotals ? "sessionTotals" : "sinceTakeover") : "";
+  for (const layer of ["offloads", "cuts", "folds"]) {
+    statEls[layer].textContent = usable ? formatInteger(statusData[layer]) : "—";
+    $("saved-" + layer).textContent = usable ? formatInteger(statusData.savedByLayer?.[layer]) : "—";
+  }
   statEls.native.textContent = usable ? formatInteger(statusData.nativeCompactions) : "—";
   statEls.policy.textContent = usable ? formatPolicy(statusData.tau) + " / " + formatPolicy(statusData.offload_q) : "—";
-  statEls.window.textContent = usable ? formatInteger(statusData.window) : "—";
+  windowUsage.hidden = !usable || statusData.window <= 0;
+  statEls.window.textContent = "—";
+  if (!windowUsage.hidden) {
+    windowUsage.max = statusData.window;
+    windowUsage.value = statusData.activeTokens;
+    statEls.window.textContent = formatInteger(statusData.activeTokens) + " / " + formatInteger(statusData.window)
+      + " · " + formatRatio(statusData.activeTokens / statusData.window);
+  }
+  const suffix = disabled ? " · " + t("off") : usable && statusData.frozen ? " · " + t("frozen") : "";
   const summary = usable
-    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · " + t("cache") + " " + formatRatio(statusData.cacheHitRate) + (statusData.frozen ? " · " + t("frozen") : "")
+    ? shortId(selectedId) + " · " + formatCompact(statusData.activeTokens) + "/" + formatCompact(statusData.peakTokens) + " · −" + formatCompact(statusData.savedTokens) + " · " + t("cache") + " " + formatRatio(statusData.cacheHitRate) + suffix
     : shortId(selectedId) + " · " + t("loading");
   statusDot.dataset.state = !errorBox.hidden ? "error" : usable && statusData.frozen ? "frozen" : "";
   capsuleText.textContent = summary;
@@ -25799,9 +26855,16 @@ async function loadSessions(quiet = false) {
   }
 }
 
+function acceptStatus(next, request) {
+  statusData = next;
+  if (prefRevision === request.prefRevision && typeof next.showStatusPill === "boolean") {
+    setPillVisible(next.showStatusPill);
+  }
+}
+
 async function fetchStatus() {
   if (!connected || !selectedId || writeInFlight || readInFlight || document.hidden) return;
-  const req = { id: selectedId, epoch: targetEpoch, gen: ++statusGeneration };
+  const req = { id: selectedId, epoch: targetEpoch, gen: ++statusGeneration, prefRevision };
   readInFlight = req; renderStatus();
   try {
     const result = await callTool({ viewId, sessionId: req.id, action: "status" });
@@ -25812,9 +26875,9 @@ async function fetchStatus() {
       renderStatus();
       return;
     }
-    if (!statusData || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
+    if (!statusData || statusData.enabled !== next.enabled || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
         notices.get(feedback)?.key === "refreshing") report("");
-    statusData = next;
+    acceptStatus(next, req);
     clearError();
   } catch {
     if (readInFlight === req && req.epoch === targetEpoch && req.id === selectedId) showError("statusFailed");
@@ -25825,8 +26888,11 @@ async function fetchStatus() {
 
 async function sendAction(action, preset) {
   if (!connected || !selectedId || !statusData || writeInFlight || document.hidden) return;
-  if (action === "preset" ? !PRESETS.includes(preset) : action !== "freeze" && action !== "unfreeze") return;
-  const write = { sessionId: selectedId, epoch: targetEpoch, action, preset };
+  if (action === "preset") {
+    if (preset !== "inherit" && !PRESETS.includes(preset)) return;
+  } else if (!["enable", "disable", "freeze", "unfreeze"].includes(action)) return;
+  if (action === "freeze" && (freezeConfirmation.hidden || statusData.frozen || !panelOpen)) return;
+  const write = { sessionId: selectedId, epoch: targetEpoch, prefRevision };
   writeInFlight = write; statusGeneration += 1; readInFlight = null;
   clearError(); report("saving"); renderStatus();
   try {
@@ -25837,13 +26903,21 @@ async function sendAction(action, preset) {
     const next = result?.isError ? null : parseStatus(result?.structuredContent, write.sessionId);
     if (!next) showError(result?._meta?.messageKey || "actionFailed");
     else {
-      statusData = next; statusGeneration += 1;
-      report(action === "preset" ? "presetChanged" : next.frozen ? "paused" : "resumed", { preset: policyName(next.preset) });
+      acceptStatus(next, write);
+      statusGeneration += 1;
+      if (action === "preset") report("presetChanged", { preset: policyName(next.preset) });
+      else if (action === "enable" || action === "disable") report("saved");
+      else report(next.frozen ? "paused" : "resumed");
     }
   } catch {
     if (writeInFlight === write && write.epoch === targetEpoch && selectedId === write.sessionId) showError("actionFailed");
   } finally {
-    if (writeInFlight === write) { writeInFlight = null; renderStatus(); void fetchStatus(); }
+    if (writeInFlight === write) {
+      writeInFlight = null;
+      renderStatus();
+      if (action === "freeze" && panelOpen) freezeButton.focus();
+      if (!capsule.hidden || !errorBox.hidden) void fetchStatus();
+    }
   }
 }
 
@@ -25873,7 +26947,7 @@ window.addEventListener("message", event => {
 });
 
 capsule.addEventListener("click", event => {
-  if (!event.isTrusted) return;
+  if (!event.isTrusted || capsule.hidden) return;
   panelOpen = !panelOpen;
   capsule.setAttribute("aria-expanded", String(panelOpen));
   $("panel").hidden = !panelOpen;
@@ -25912,33 +26986,53 @@ refreshSessionsButton.addEventListener("click", event => { if (event.isTrusted &
 refreshStatusButton.addEventListener("click", event => {
   if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
 });
+sessionToggle.addEventListener("click", event => {
+  if (event.isTrusted && statusData) void sendAction(statusData.enabled === false ? "enable" : "disable");
+});
 freezeButton.addEventListener("click", event => {
-  if (event.isTrusted && connected && statusData && !writeInFlight && !document.hidden) void sendAction(statusData.frozen ? "unfreeze" : "freeze");
+  if (!event.isTrusted || !connected || !statusData || writeInFlight || document.hidden || !panelOpen) return;
+  if (statusData.frozen) void sendAction("unfreeze");
+  else showFreezeConfirmation(freezeConfirmation.hidden);
+});
+$("confirm-freeze").addEventListener("click", event => {
+  if (event.isTrusted) void sendAction("freeze");
+});
+function dismissFreeze(event) {
+  if (!event.isTrusted || freezeConfirmation.hidden) return;
+  showFreezeConfirmation(false);
+  freezeButton.focus();
+}
+cancelFreeze.addEventListener("click", dismissFreeze);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") dismissFreeze(event);
+});
+inheritPreset.addEventListener("click", event => {
+  if (event.isTrusted && !inheritPreset.hidden) void sendAction("preset", "inherit");
 });
 for (const button of presetButtons) {
   button.addEventListener("click", event => {
     if (!event.isTrusted || !connected || !statusData || writeInFlight || document.hidden) return;
     const preset = button.dataset.preset;
-    if (statusData.preset !== preset) void sendAction("preset", preset);
+    if (statusData.preset !== preset || statusData.presetOverride === false) void sendAction("preset", preset);
   });
 }
 window.addEventListener("focus", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId) void fetchStatus();
+  if (selectedId && !capsule.hidden) void fetchStatus();
   if (!prefSaving && !prefLoading && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId) void fetchStatus();
+  if (selectedId && !capsule.hidden) void fetchStatus();
   void loadSessions(true);
 });
 setInterval(() => {
   void refreshActivity();
   if (!connected || document.hidden || !panelOpen) return;
   pollTicks += 1;
-  if (selectedId) void fetchStatus();
+  if (selectedId && !capsule.hidden) void fetchStatus();
   if (pollTicks % 5 === 0) void loadSessions(true);
 }, 4000);
 
@@ -25948,7 +27042,7 @@ applyEffectiveLocale();
 
 async function initialize() {
   const result = await request("ui/initialize", {
-    protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: "1.3.0" }, appCapabilities: {},
+    protocolVersion: "2026-01-26", appInfo: { name: "Live Compact", version: "1.3.1" }, appCapabilities: {},
   });
   applyHostContext(result.hostContext);
   send({ method: "ui/notifications/initialized", params: {} });
@@ -25971,7 +27065,8 @@ initialize().catch(() => { report(""); showError("reopen"); renderAll(); });
 import { createHash as createHash10, randomUUID as randomUUID11 } from "node:crypto";
 import fs17 from "node:fs";
 import path16 from "node:path";
-var allowed = /* @__PURE__ */ new Set(["localCut", ...Object.values(ADVANCED_GROUPS).flat()]);
+var booleanSettings = /* @__PURE__ */ new Set(["showStatusPill", "localCut", "ingressOffload", "stageFold"]);
+var allowed = /* @__PURE__ */ new Set([...booleanSettings, ...Object.values(ADVANCED_GROUPS).flat()]);
 allowed.delete("forceCurrentModel");
 allowed.delete("compactionRetries");
 function uiLocale(value) {
@@ -25983,7 +27078,7 @@ function uiLocale(value) {
 }
 function valid2(name, value) {
   if (!allowed.has(name)) return false;
-  if (name === "localCut" || name === "ingressOffload" || name === "stageFold") return typeof value === "boolean";
+  if (booleanSettings.has(name)) return typeof value === "boolean";
   if (name === "penroPreset") return value === "latest" || value === "paper-v1" || value === "experimental" || value === "vnext";
   if (name === "foldConservatism" && (value === "auto" || value === "light" || value === "standard")) return true;
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
@@ -26002,6 +27097,7 @@ function readPreferences(file) {
   const raw = JSON.parse(text);
   if (!record(raw)) throw Error("Invalid settings file");
   const flat = flattenAdvancedGroups(raw);
+  flat.turnEndMinGain = turnEndGainSetting(flat, {});
   const values = {};
   const locale = uiLocale(raw.uiLocale);
   if (locale) values.uiLocale = locale;
@@ -26103,10 +27199,10 @@ var sessionControl = {
     properties: {
       viewId: { type: "string" },
       sessionId: { type: "string" },
-      action: { type: "string", enum: ["status", "freeze", "unfreeze", "preset", "preferences"] },
+      action: { type: "string", enum: [...SESSION_ACTIONS, "preferences"] },
       revision: { type: "string" },
       changes: { type: "object" },
-      preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental"] }
+      preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental", "inherit"] }
     }
   },
   _meta: { ui: { visibility: ["app"] } }
@@ -26169,7 +27265,7 @@ var BridgeApp = class _BridgeApp {
       if (keys.length === 1) {
         return { structuredContent: { sessions: store.recentSessions() }, content: [{ type: "text", text: resource.title }] };
       }
-      if (typeof args.sessionId !== "string" || typeof args.action !== "string" || !["status", "freeze", "unfreeze", "preset"].includes(args.action) || (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== void 0) || keys.some((key) => !["viewId", "sessionId", "action", "preset"].includes(key))) {
+      if (typeof args.sessionId !== "string" || typeof args.action !== "string" || !SESSION_ACTIONS.includes(args.action) || (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== void 0) || keys.some((key) => !["viewId", "sessionId", "action", "preset"].includes(key))) {
         return toolError("\u4F1A\u8BDD\u64CD\u4F5C\u65E0\u6548\u3002");
       }
       try {
@@ -26265,8 +27361,14 @@ var MCP_TOOLS = [
             type: "object",
             required: ["start_id", "text"],
             properties: {
-              start_id: { type: "string" },
-              end_id: { type: "string" },
+              start_id: {
+                type: "string",
+                description: 'First group ID. For notice A..B pass {"start_id":"A","end_id":"B"}. For a single ID omit end_id.'
+              },
+              end_id: {
+                type: "string",
+                description: 'Last group ID, inclusive. For A..B pass {"start_id":"A","end_id":"B"}. Omit end_id for a single entry.'
+              },
               text: {
                 anyOf: [{ type: "string", minLength: 1 }, { type: "null" }],
                 description: "Replacement summary text, or null to archive and delete the span (replace with a minimal tombstone)."
@@ -26334,12 +27436,14 @@ function resolveTransportConversationId(store, shadowDir, args, meta) {
   if (rawMetaConv !== void 0) {
     const hostConv = usableHostConversationId(rawMetaConv);
     if (!hostConv) return unavailable2;
+    const canonical2 = store.resolveCanonicalSessionId(hostConv);
+    let hostBound = false;
     try {
-      resolveMcpBinding(shadowDir, args, metaRecord);
+      const matched = resolveMcpBinding(shadowDir, args, metaRecord);
+      hostBound = !!matched && store.resolveCanonicalSessionId(matched) === canonical2;
     } catch {
     }
-    const canonical2 = store.resolveCanonicalSessionId(hostConv);
-    return validId2(canonical2) && canonical2 !== "__doctor__" ? { conversationId: canonical2 } : unavailable2;
+    return validId2(canonical2) && canonical2 !== "__doctor__" ? { conversationId: canonical2, hostBound } : unavailable2;
   }
   let bound;
   try {
@@ -26349,7 +27453,7 @@ function resolveTransportConversationId(store, shadowDir, args, meta) {
   }
   if (!bound) return unavailable2;
   const canonical = store.resolveCanonicalSessionId(bound);
-  return validId2(canonical) && canonical !== "__doctor__" ? { conversationId: canonical } : unavailable2;
+  return validId2(canonical) && canonical !== "__doctor__" ? { conversationId: canonical, hostBound: true } : unavailable2;
 }
 var activeFoldFlights = /* @__PURE__ */ new WeakMap();
 async function executeUpstreamContextTool(actionRaw, args, store, settings = loadSettings(), exec, mcpMeta) {
@@ -26361,6 +27465,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
     const resolved = resolveTransportConversationId(store, settings.shadowDir, args, mcpMeta);
     if ("error" in resolved) return { isError: true, text: resolved.error };
     activeConv = resolved.conversationId;
+    if (exec && resolved.hostBound) exec = { ...exec, hostBound: true };
   } else {
     const explicitConv = typeof args.conversationId === "string" && args.conversationId.trim() ? store.resolveCanonicalSessionId(args.conversationId.trim()) : void 0;
     if (checkpoint2 && !explicitConv) return { isError: true, text: "Checkpoint requires a session" };
@@ -26385,11 +27490,16 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
         return { isError: true, text: FOLD_SOLO_ERROR };
       }
       const input = action === "read" ? { target: args.target } : args;
-      const result = checkpointTool(store, activeConv, input, sessionSettings.frozen);
+      const result = checkpointTool(store, activeConv, input, sessionSettings);
       return { text: JSON.stringify(result) };
     } catch (error) {
       return { isError: true, text: error instanceof Error ? error.message : "Checkpoint unavailable" };
     }
+  }
+  function rememberBridgeRoute() {
+    if (!observeMcpBridge(penro, exec, action)) return;
+    sess.penroStateJson = serializePenroRuntime(penro);
+    store.upsertSessionState(sess);
   }
   if (action === "read") {
     const target = args.target ?? args.ref ?? args.toolCallId;
@@ -26401,16 +27511,20 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
       if (isToolCallSealed(penro, exec) || hasToolExecutionConflict(exec)) {
         return { isError: true, text: FOLD_SOLO_ERROR };
       }
+      rememberBridgeRoute();
       const spec = parseArchiveTargetSpec(target);
       const readArgs = { target: spec.normalized };
       for (const key of ["offset", "limit", "query", "column"]) {
         if (args[key] !== void 0) readArgs[key] = args[key];
       }
+      let source;
       const { value: page } = runWithFoldVaultScope(
         { store, conversationId: activeConv },
-        () => readArchive2({ id: activeConv }, readArgs)
+        () => readArchive2({ id: activeConv }, readArgs, void 0, void 0, (key) => {
+          source = key;
+        })
       );
-      if (spec.key !== "fold:index") recordRecallFeedback(penro, spec.normalized);
+      if (spec.key !== "fold:index") recordRecallFeedback(penro, spec.normalized, source);
       const refreshedSess = store.getSessionState(activeConv, sessionSettings.mode);
       refreshedSess.recallCount++;
       refreshedSess.penroStateJson = serializePenroRuntime(penro);
@@ -26445,6 +27559,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
     }
     let found;
     try {
+      rememberBridgeRoute();
       found = await findGroups(penro, groups, sessionSettings, activeConv, stringQueries, exec);
     } catch (err) {
       if (exec?.aborted || exec?.signal?.aborted || err?.name === "AbortError") {
@@ -26473,6 +27588,9 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
     };
   }
   if (action === "fold" || action === "replace") {
+    if (sessionSettings.enabled === false) {
+      return { isError: true, text: "Live Compact is disabled for this session" };
+    }
     if (sessionSettings.frozen) {
       return { isError: true, text: "Live Compact is frozen for this session" };
     }
@@ -26552,7 +27670,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
           }));
           throwIfExecutionAborted(exec);
           const currentSettings = effectiveSessionSettings(settings, activeConv);
-          if (currentSettings.frozen || currentSettings.preset !== sessionSettings.preset) {
+          if (paused(currentSettings) || currentSettings.preset !== sessionSettings.preset) {
             throw Error("Live Compact session settings changed");
           }
           const current = store.getSessionState(activeConv, sessionSettings.mode);
@@ -26589,6 +27707,10 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
             } else {
               penro.grant = next.grant;
               penro.foldRejections = next.foldRejections;
+              if (err instanceof Error && err.message === FOLD_BRIDGE_ERROR) {
+                penro.state = next.state;
+                penro.noticeFingerprint = next.noticeFingerprint;
+              }
             }
             store.upsertSessionState({ ...fresh, penroStateJson: serializePenroRuntime(penro) });
           }
@@ -27170,7 +28292,7 @@ async function main() {
         `  agy-live-compact launch <cli|app|ide> [-- arguments]    Start Antigravity with a session-owned Bridge`,
         `  agy-live-compact cli teardown                           Restore routes from a legacy installation`,
         `  agy-live-compact cli stats [--json]                     Show cumulative ingress archival, local cut and stage folding statistics`,
-        `  agy-live-compact cli session <id> [status|freeze|unfreeze|preset <name>] [--json]`,
+        `  agy-live-compact cli session <id> [status|enable|disable|freeze|unfreeze|preset <name|inherit>] [--json]`,
         `  agy-live-compact cli stats --review [--json]            Review recent cut batches and suffix rewrites`,
         `  agy-live-compact cli economics [--prices=i,r,w,o] [--calls=N] [--json]`,
         `  agy-live-compact cli mode [fusion|penro|classic]        View or switch compaction mode`,

@@ -1,4 +1,4 @@
-# agy-live-compact v1.3.0 验收记录
+# agy-live-compact v1.3.1 验收记录
 
 [英文版](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -8,11 +8,17 @@
 
 ## 验收环境与构建
 
-内核固定到提交 `7d8e09b1b94831970fd31526c86d8ad23a591e73`。Windows 上使用 Node.js 24.22.1、AGY 桌面应用 2.43.1 和命令行 1.6.4。桌面端以桌面应用为验收对象。[dsh-live-compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73)
+内核固定到提交 `e48a8f404c15f4d06e39dce4675bfd4d94c0c956`。原始验收在 Windows 上使用 Node.js 24.22.1。桌面端以桌面应用为验收对象。[dsh-live-compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956)
+
+原始验收构建 `cb4ce33d1e65563ead0bd6b01edae4e84c05921fc881015ec4aba3e78ec40995` 通过本地 318 项回归。计量对照包含 20 项固定样本和三套参考宿主各 32 项，合计 116 项通过。AGY 在独立配置中安装并默认启用了 v1.3.1，安装目录通过严格校验，入口文件哈希与验收构建一致。
+
+在隔离的 MCP 进程中运行 v1.3.0 发布包，保持一条本地模拟生成响应处于传输中，再替换为 v1.3.1。旧响应完整结束后，Bridge 在同一进程、端口和实例接管，`updateAvailable` 依次为 `false`、`true`、`false`。后续同一份 62,720 字节的合成历史，在启用、禁用、重新启用会话压缩时，上游分别收到 2,178、62,720、2,178 字节。每次请求只转发一次。[生命周期测试](../tests/bridge-lifecycle.test.mjs) · [会话控制测试](../tests/session-controls.test.mjs)
+
+专项覆盖缓存重写保护、推理回放、受保护新输出的入站归档、折叠区间简写、带外 MCP 与并行工具调用区分、按来源去重回读及归档轮换后的分层统计。[策略](../tests/v131-policy.test.mjs) · [折叠](../tests/v131-fold.test.mjs) · [回读](../tests/v13-reads.test.mjs) · [存储](../tests/v131-storage.test.mjs)
 
 ## 会话控制与实际请求
 
-2026-12-25，通过 `agy plugin install` 在独立配置中安装了四项技能、一条规则、一组钩子和一个 MCP 服务。两端均使用本地测试程序启动已安装包内的 Bridge，仅给测试进程设置模型地址。桌面应用首次加载模型时遇到一次上游连接重置，恢复后在同一窗口完成测试。两端使用同一组三份合成文件，第一轮返回 `HOST1 HOST2 HOST3`，第二轮在冻结状态下返回 `HOST3 HOST2 HOST1`。
+2026-12-25 的 v1.3.0 实测使用 AGY 桌面应用 2.43.1 和命令行 1.6.4，通过 `agy plugin install` 在独立配置中安装了四项技能、一条规则、一组钩子和一个 MCP 服务。两端均使用本地测试程序启动已安装包内的 Bridge，仅给测试进程设置模型地址。桌面应用首次加载模型时遇到一次上游连接重置，恢复后在同一窗口完成测试。两端使用同一组三份合成文件，第一轮返回 `HOST1 HOST2 HOST3`，第二轮在冻结状态下返回 `HOST3 HOST2 HOST1`。
 
 | 场景 | 结果 |
 | --- | --- |
@@ -188,18 +194,19 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-按[来源清单](../src/upstream/source.json)核对 21 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
+按[来源清单](../src/upstream/source.json)核对 23 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
 
 ### 上游原生参考测试
 
-在独立目录中运行 v1.3.0 的 8 个原始 Penro 测试文件。相同用例在两个参考宿主上分别执行。[上游测试定义](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/package.json)
+在独立目录中运行 v1.3.1 的 8 个原始 Penro 测试文件，结果见下表。三套参考宿主还分别通过了 `test:release131` 的 26 项用例，以及本项目的原生压缩与雷霆路径验收。0.4 通过 `agent/request-finish` 接收窗口溢出事件，0.2 和 0.3 使用 `agent/request-error`。[上游测试定义](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/package.json) · [原生压力压缩](../tests/native-pressure-acceptance.test.mjs) · [雷霆路径](../tests/thunder-acceptance.test.mjs)
 
 | 参考宿主 | 通过 | 失败 | 跳过 |
 | --- | ---: | ---: | ---: |
-| DSH 0.2.0-rc.2 | 193 | 0 | 3 |
-| DSH 0.4.0-alpha.1 | 196 | 0 | 0 |
+| DSH 0.2.0-rc.2 | 211 | 0 | 3 |
+| DSH 0.3.0-rc.5 | 214 | 0 | 0 |
+| DSH 0.4.0-alpha.1 | 214 | 0 | 0 |
 
-0.2 宿主跳过的三项要求 V4 分叉数据，0.4 参考宿主已全部执行通过。AGY 使用自身的会话与归档机制。
+0.2 宿主跳过的三项要求 V4 分叉数据，0.3 和 0.4 参考宿主已全部执行通过。AGY 使用自身的会话与归档机制。
 
 ### 适配器验收
 
@@ -401,7 +408,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.0 源码目录，安装好依赖并确认其中有 test/helpers/runtime.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.1 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

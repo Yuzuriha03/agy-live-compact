@@ -72,6 +72,7 @@ export function extractGeminiUsageMetadata(rawText: string): ParsedUsageMetadata
 
 function inspectGeneration(rawText: string, checkpoint = false) {
   let observedCache = false;
+  let interrupted = false;
   let cacheRead: number | undefined;
   let cacheWrite: number | undefined;
   let reportedTotal: number | undefined;
@@ -121,14 +122,20 @@ function inspectGeneration(rawText: string, checkpoint = false) {
   const inspectEnvelope = (obj: unknown) => {
     if (!obj || typeof obj !== "object") return;
     const rec = obj as Record<string, unknown>;
-    const body = (rec.response ?? rec) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { id?: string } }> } }> };
+    const body = (rec.response ?? rec) as {
+      interrupted?: boolean;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { id?: string } }> } }>;
+    };
+    if (rec.interrupted === true || body.interrupted === true) interrupted = true;
     const parts = body.candidates?.[0]?.content?.parts;
     if (Array.isArray(parts)) {
       for (const part of parts) {
         if (checkpoint && !part?.thought && typeof part?.text === "string") summary.push(part.text);
         const call = part?.functionCall;
-        if (!call || (call.id && ids.has(call.id))) continue;
-        if (call.id) ids.add(call.id);
+        if (!call) continue;
+        const id = typeof call.id === "string" ? call.id.trim() : "";
+        if (id && ids.has(id)) continue;
+        if (id) ids.add(id);
         calls++;
       }
     }
@@ -160,7 +167,7 @@ function inspectGeneration(rawText: string, checkpoint = false) {
   }
 
   for (const line of parsedBody ? [] : trimmed.split(/\r?\n/)) {
-    if (!checkpoint && !line.includes("usageMetadata") && !line.includes("functionCall")) continue;
+    if (!checkpoint && !line.includes("usageMetadata") && !line.includes("functionCall") && !line.includes("interrupted")) continue;
     const payloadStr = line.startsWith("data:") ? line.slice(5).trim() : line.trim();
     if (!payloadStr || payloadStr === "[DONE]") continue;
     try {
@@ -173,6 +180,8 @@ function inspectGeneration(rawText: string, checkpoint = false) {
   return {
     usage: found ? { promptTokens: latestPrompt, outputTokens: latestOutput } : null,
     calls,
+    observedCallId: calls === 1 ? ids.values().next().value : undefined,
+    interrupted,
     observedCache,
     cacheRead, cacheWrite, reportedTotal,
     hasSummary: checkpoint && /<summary>\s*\S[\s\S]*?<\/summary>/.test(summary.join("")),
@@ -196,6 +205,7 @@ function recordObservation(
   const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
   try {
     const settings = effectiveSessionSettings(context.settings, conversationKey);
+    if (settings.enabled === false || observation.interrupted) return;
     const sess = store.getSessionState(conversationKey, settings.mode);
     const penro = hydratePenroRuntime(
       settings,
@@ -215,6 +225,7 @@ function recordObservation(
     if (penro.model !== activeModel) return;
     if (observation.observedCache) penro.observedCache = true;
     if (penro.grant && observation.calls > 1) penro.grant.parallel = true;
+    if (penro.grant && observation.observedCallId) penro.grant.observedCallId = observation.observedCallId;
     const { usage } = observation;
     const { cacheRead, cacheWrite, reportedTotal } = observation;
     // Gemini's prompt total includes its cache reads and writes.
@@ -350,7 +361,9 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     }
   }
   const leaseOwner = { pid: process.pid, instance };
-  const privateWorker = !!opts.socketPath && !!opts.hosted;
+  // A pre-upgrade owner may load new worker bytes after a crash. Only
+  // digest-aware owners publish the listener record and can replace workers.
+  const privateWorker = !!opts.socketPath && !!opts.hosted && !!opts.bundleDigest;
   const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : undefined);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
@@ -506,7 +519,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
             tapBytes += chunk.length;
           });
           upstreamRes.on("end", () => {
-            if (tapOverflow || tapChunks.length === 0) return;
+            if (tapOverflow || !upstreamRes.complete || tapChunks.length === 0) return;
             try {
               const rawResp = Buffer.concat(tapChunks);
               const enc =
@@ -515,7 +528,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
                   : undefined;
               const decoded = decodeCompressedBuffer(rawResp, enc).toString("utf8");
               const observation = inspectGeneration(decoded, Boolean(usageTapContext.checkpointId));
-              if (observation.usage || observation.calls > 1 || observation.hasSummary || observation.observedCache) {
+              if (observation.usage || observation.calls || observation.hasSummary || observation.observedCache) {
                 recordObservation(store, usageTapContext, observation);
               }
             } catch {
@@ -736,7 +749,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
           originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
           const outcome = applyGeminiLocalCuts(parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner);
-          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "stand-down") {
+          if (outcome.skipReason !== "frozen" && outcome.skipReason !== "session-disabled" && outcome.skipReason !== "stand-down") {
             forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
             retrySummary = curSettings.maxOverflowRetries === 0 ? undefined : outcome.retrySummary;
             bodyWasRewritten = true;

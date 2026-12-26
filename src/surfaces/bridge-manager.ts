@@ -32,6 +32,8 @@ export interface BridgeHealthStatus {
   idleMs?: number;
   updateAvailable?: boolean;
   liveUpgrade?: boolean;
+  bundleDigest?: string;
+  missingRecord?: boolean;
   upstreamDigest?: string;
 }
 
@@ -41,18 +43,34 @@ export async function probeBridgeHealth(
   return probeListener(port, timeoutMs, shadowDir);
 }
 
-async function probeListener(port: number, timeoutMs: number, shadowDir: string, legacyAgent?: http.Agent): Promise<BridgeHealthStatus> {
+// Both v1.3.0 builds loaded by a legacy host after heartbeat recovery reported
+// liveUpgrade but left PID publication to a host that could not publish it.
+// Only the login migration may consider this unverified candidate. Windows
+// must independently identify the listening process before any handoff.
+const mixedWorkerDigests = new Set([
+  "ab3baf98ad65896a80d644d3f09386aeb785bc332293eff5967ee4d3066809e6",
+  "28dd07bac96c2105b3153083d69f357ef4cd3b776f582c0ea28e6303c0d59f7e",
+]);
+
+export function probeStartupCandidate(port: number, dir: string, instance: string) {
+  return probeListener(port, 1500, dir, undefined, instance);
+}
+
+async function probeListener(
+  port: number, timeoutMs: number, shadowDir: string, legacyAgent?: http.Agent, startupId?: string,
+): Promise<BridgeHealthStatus> {
   const offline = { alive: false, port };
-  let record: { pid: number; port: number; instance?: string; host?: string; startedAt?: string };
+  let record: { pid: number; port: number; instance?: string; host?: string; startedAt?: string } | undefined;
   try {
     const scoped = clientScope();
     record = JSON.parse(fs.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
-    if (scoped && (record.instance !== scoped.instance || legacyAgent)) return offline;
+    if (!record || (scoped && (record.instance !== scoped.instance || legacyAgent))) return offline;
     if (record.port !== port || !processExists(record.pid)) return offline;
     if (legacyAgent && (scoped || record.pid === process.pid || record.instance !== undefined ||
         record.host !== "127.0.0.1" || !validTimestamp(record.startedAt))) return offline;
-  } catch {
-    return offline;
+  } catch (error) {
+    if (!startupId || (error as NodeJS.ErrnoException).code !== "ENOENT") return offline;
+    record = undefined;
   }
   return new Promise(resolve => {
     const req = http.get({
@@ -72,7 +90,10 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
         try {
           const info = JSON.parse(Buffer.concat(chunks).toString("utf8"));
           if (res.statusCode !== 200 || info.ok !== true || info.service !== "agy-live-compact-bridge" ||
-              info.pid !== record.pid || typeof info.version !== "string" || info.instance !== record.instance) {
+              typeof info.version !== "string" || info.instance !== (record ? record.instance : startupId) ||
+              (record ? info.pid !== record.pid :
+                info.owner !== "startup" || info.liveUpgrade !== true || !mixedWorkerDigests.has(info.bundleDigest) ||
+                !Number.isSafeInteger(info.pid) || info.pid <= 1)) {
             resolve(offline);
             return;
           }
@@ -98,6 +119,7 @@ async function probeListener(port: number, timeoutMs: number, shadowDir: string,
             shortenedGenerations: Number.isSafeInteger(info.shortenedGenerations) ? info.shortenedGenerations : undefined,
             idleMs: Number.isSafeInteger(info.idleMs) ? info.idleMs : undefined,
             liveUpgrade: info.liveUpgrade === true,
+            ...(startupId && { bundleDigest: info.bundleDigest, missingRecord: !record }),
             updateAvailable: !!diskDigest && typeof info.bundleDigest === "string" && info.bundleDigest !== diskDigest,
             upstreamDigest: typeof info.upstreamDigest === "string" ? info.upstreamDigest : undefined,
             mode: typeof info.mode === "string" ? info.mode : undefined,

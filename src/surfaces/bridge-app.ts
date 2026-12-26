@@ -3,7 +3,7 @@ import { bridgeActivity, bridgePreference, canConfigureStartup } from "../bridge
 import type { LiveCompactSettings } from "../types.js";
 import type { I18nKey } from "../i18n/en.js";
 import { sessionPanel } from "./session-panel.js";
-import { applySessionControl } from "../host/session-controls.js";
+import { applySessionControl, SESSION_ACTIONS } from "../host/session-controls.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import { loadSettings } from "../config/settings.js";
 import { sessionPreferences } from "../config/preferences.js";
@@ -57,9 +57,9 @@ const sessionControl = {
     type: "object", required: ["viewId"], additionalProperties: false,
     properties: {
       viewId: { type: "string" }, sessionId: { type: "string" },
-      action: { type: "string", enum: ["status", "freeze", "unfreeze", "preset", "preferences"] },
+      action: { type: "string", enum: [...SESSION_ACTIONS, "preferences"] },
       revision: { type: "string" }, changes: { type: "object" },
-      preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental"] },
+      preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental", "inherit"] },
     },
   },
   _meta: { ui: { visibility: ["app"] } },
@@ -133,7 +133,7 @@ export class BridgeApp {
         return { structuredContent: { sessions: store.recentSessions() }, content: [{ type: "text", text: resource.title }] };
       }
       if (typeof args.sessionId !== "string" || typeof args.action !== "string" ||
-          !["status", "freeze", "unfreeze", "preset"].includes(args.action) ||
+          !SESSION_ACTIONS.includes(args.action) ||
           (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== undefined) ||
           keys.some(key => !["viewId", "sessionId", "action", "preset"].includes(key))) {
         return toolError("会话操作无效。");

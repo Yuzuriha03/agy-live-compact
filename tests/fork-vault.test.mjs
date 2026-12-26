@@ -32,9 +32,9 @@ const compiled = await build({
     setup(builder) {
       builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, async args => {
         const source = fs.readFileSync(args.path, "utf8");
-        const needle = "lookup(session, key, resultSeq).split";
+        const needle = "lookup(session, key, resultSeq)";
         assert.equal(source.split(needle).length, 2, "pager binding anchor must be unique");
-        return { contents: source.replace(needle, "session.text.split"), resolveDir: path.dirname(args.path) };
+        return { contents: source.replace(needle, "session"), resolveDir: path.dirname(args.path) };
       });
     },
   }],

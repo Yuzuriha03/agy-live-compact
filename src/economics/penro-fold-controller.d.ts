@@ -4,6 +4,7 @@ declare module "*/upstream/penro-fold.js" {
     key?: string;
     preset?: string;
     frozen?: boolean;
+    enabled?: boolean;
     archiveMissCount?: number;
     foldCorrectionCount?: number;
     foldDeleteCount?: number;
@@ -25,6 +26,8 @@ declare module "*/upstream/penro-fold.js" {
   export class PenroSessionController {
     constructor(engine: unknown, state: Record<string, unknown>, pairing: unknown);
     pending: Map<string, number>;
+    recalledThisTurn: Set<string>;
+    routeKey: string;
     sealedOuterIds: Set<string>;
     steps: number;
     lastRead: Map<string, number>;
@@ -98,7 +101,7 @@ declare module "*/upstream/penro-fold.js" {
     onLocalPrune(info: Record<string, unknown>, session: unknown): void;
     rebaseSurface(delta: number, session: unknown): void;
     recordReread(target: string): void;
-    recordArchiveMiss(): void;
+    recordArchiveMiss(source?: string): void;
     expireOffloads(force?: boolean): void;
     observe(event: Record<string, unknown>, session?: unknown): void;
     observeFiles(paths: Iterable<string>, step: number): void;

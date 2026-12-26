@@ -22,7 +22,7 @@ function available(store: ISpineStore, sessionId: string, target: string) {
 }
 
 export function checkpointTool(
-  store: ISpineStore, sessionId: string, args: Record<string, unknown>, frozen: boolean,
+  store: ISpineStore, sessionId: string, args: Record<string, unknown>, settings: LiveCompactSettings,
 ) {
   if (args.summary === undefined) {
     const anchor = store.updateCheckpoint(sessionId, state => state.anchor);
@@ -31,7 +31,8 @@ export function checkpointTool(
     }
     return anchor;
   }
-  if (frozen) throw Error("Live Compact is frozen for this session");
+  if (settings.enabled === false) throw Error("Live Compact is disabled for this session");
+  if (settings.frozen) throw Error("Live Compact is frozen for this session");
   if (typeof args.summary !== "string" || !args.summary.trim() || args.target !== undefined) {
     throw Error("Provide a nonempty checkpoint summary");
   }

@@ -1,4 +1,4 @@
-# Live Compact 上下文协议 · v1.3.0
+# Live Compact 上下文协议 · v1.3.1
 
 [英文版](../../rules/live-compact-protocol.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -26,8 +26,10 @@
 
 任务接近完成或可省略的内容很少时，跳过折叠。常规 `fold` 或 `replace` 需要请求末尾的当前 `<live_compact_notice>`。必须单独调用上下文工具。使用 `changes: [{ start_id, end_id?, text }]`，按提示顺序提交 1 至 8 个连续区间。每个区间限于同一授权块和同一类型，包含中间所有列出的条目。不得跨越用户轮次或受保护轮次。
 
+处理 `A..B` 时传入 `{"start_id":"A","end_id":"B"}`。单个编号省略 `end_id`。若路由提示带外 MCP 调用，停止在该路由重试折叠，继续使用 `read` 与 `find`。
+
 摘要须为不超过 32,000 个字符的非空文本，不能含 `<penro_directory>` 标签。获准删除的区间可用 `text: null` 先归档再删除。合并不相邻的摘要时，在同一次调用中删除较早的摘要，把合并后的正文写入较晚的区间，保留中间的工作和请求。
 
 仅在实验功能（`experimental`）下可以用 `override: true` 改写一条已授权的摘要，即使长度增加。唯一可免除折叠提示要求的情况，是在实验功能（`experimental`）下用 `correction: true` 纠正一条已有摘要的事实。先回读原始证据。单独调用成功后追加纠正，保留原摘要。两项标记每次只能选一项。
 
-只有用户可以选择策略和暂停状态。暂停期间使用 `read` 和 `find` 回读原文。
+只有用户可以选择策略、暂停状态和启用状态。暂停或禁用期间使用 `read` 和 `find` 回读原文。

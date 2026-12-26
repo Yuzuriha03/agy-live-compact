@@ -1,10 +1,10 @@
-# Configuration and recovery · agy-live-compact v1.3.0
+# Configuration and recovery · agy-live-compact v1.3.1
 
 [Chinese edition](./RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [Installation](../README.md) · [Verification results](BEHAVIOR-ACCEPTANCE.md)
 
 ## Where each operation takes effect
 
-The adapter uses [DSH Live Compact v1.3.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/7d8e09b1b94831970fd31526c86d8ad23a591e73). The [manifest](../src/upstream/source.json) pins 21 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
+The adapter uses [DSH Live Compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956). The [manifest](../src/upstream/source.json) pins 23 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
 
 | Operation | Hook and MCP | When a request passes through Bridge |
 | --- | --- | --- |
@@ -81,10 +81,12 @@ Open **Live Compact** in the AGY App and select the intended session. The panel 
 Use `/live-compact` on its own line in the current `lastUserInput`, or run the CLI with an exact session ID. The default command is `status`. A blank, placeholder, path-like or unknown ID is rejected.
 
 ```text
-node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|unfreeze|preset latest|vnext|paper-v1|experimental] --json
+node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|disable|freeze|unfreeze|preset latest|vnext|paper-v1|experimental|inherit] --json
 ```
 
 `freeze` pauses new ingress archival, local cuts, fold notices and fold submissions. Existing cards and summaries, `read`, `find` and native compaction stay available. Use `unfreeze` to lift the pause. Session changes are rejected while another engine has taken over (`standDown`).
+
+`enable` and `disable` change session enablement independently of `freeze`. A frozen session stays frozen when re-enabled. `preset inherit` clears the local override. Changing any of these controls invalidates unconsumed fold grants and pending receipts. The Windows Bridge switch controls routing across sessions.
 
 | Policy | Cost and active work | Folding and search |
 | --- | --- | --- |
@@ -92,7 +94,9 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|freeze|u
 | Paper baseline (`paper-v1`) | Fixes `lambda` at 1 and the multiplier at 2. | Checks net savings per span. More than 20 matches cause an error. |
 | Experimental (`experimental`) | Uses the automatic defaults. | Adds correction and override. Tracks archives by compression interval, decays past misses and lets quiet turns restore the reuse interval. Search truncates at 20. |
 
-A successful page read of a known ingress archive calls `recordReread`. Other successful content reads can register an archive miss. Failed reads, missing sources and listing `fold:index` leave the feedback unchanged.
+Under `latest`, feedback follows the verified source of a nonempty read. Ingress reads match the original tracked result. Other archives count at most once per source per turn across pages and aliases. Directory navigation, failed reads and empty searches add no penalty. After a work turn with a policy evaluation and no new miss, past misses lose 10% of their weight at the next turn.
+
+Session totals survive archive rotation. The last 1,024 evicted references suppress duplicate counts. A reference outside that history can count again. Totals for older records removed before counters were stored cannot be reconstructed.
 
 ### Advanced settings
 
@@ -100,11 +104,14 @@ The panel writes changed, valid fields to the global `settings.json`. Clear a fi
 
 | Group | Fields |
 | --- | --- |
+| Session controls | `showStatusPill` |
 | Ingress and stage folding | `ingressOffload`, `ingressMinTokens`, `stageFold`, `penroPreset`, `activeWorkHysteresis`, `foldConservatism` |
 | Cut limits and cooldown | `localCut`, `chunkMin`, `chunkMax`, `turnEndMinGain`, `keepRoundTokens`, `bigGate`, `cooldownMs` |
 | Compaction and retries | `thresholdRatio`, `headroomTokens`, `retainTokens`, `maxOverflowRetries` |
 
 **Enable deterministic local cuts** controls `localCut`. Use the default to inherit the mode and environment. The language selector supports 30 locales. Save the preview to keep the selected language.
+
+Turning off `showStatusPill` hides the indicator and stops its status polling. Commands and compression continue. AGY schedules native compaction for main sessions and subagents. The DSH reference host allows separate presets to inherit the root threshold and override it per preset or model. With sufficient headroom, a ratio of 0.25 on a 200,000-token window gives a 50,000-token trigger in DSH. [Upstream threshold test](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/test/subagent-threshold.test.mjs)
 
 ### Resume after native compaction
 
@@ -115,6 +122,8 @@ The model can use `checkpoint` to save a summary, decisions, constraints, files 
 ## Archival and recall
 
 The adapter checks tool ownership and the complete result before archiving. `penro-ingress.js` evaluates the threshold, preview, diagnostic excerpts and savings. The default floor for a file read is 12,000 estimated tokens. Errors have a dynamic floor of at least 8,000. `ingressMinTokens` can raise the floor. A failed backup leaves the original text intact.
+
+The AGY marker `[... tool result middle pruned ...]` counts only on a line of its own. With a protected reasoning prefix, `latest` can archive a new, successful search or command at the tail when the full result would reach the compaction threshold and an eligible preview would stay below it. The minimum size and savings checks still apply.
 
 Search with `find`. Pass `refId`, `line` and optional `column` to `read` as `target`, `offset` and `column`. A tool call ID also identifies a result. An ambiguous ID needs its sequence suffix. For longer results, continue with `nextOffset` and `nextColumn`. The default page size is 160 lines.
 
@@ -134,15 +143,19 @@ The upstream planner uses `selectNewestChunk` and `midTurnSkipReason`. The defau
 
 The DSH estimator counts messages, reasoning, system text and tool schemas. Reported input usage can anchor a matching prefix. A route change, edit or native compaction invalidates the baseline. `engineMode` accepts `auto`, `cloud` or `local`.
 
-Automatic mode uses the upstream address and observed cache activity on local proxies. `turnEndMinGain` defaults to 0. A positive value defers a turn-end batch when the window has headroom, the rewrite exceeds the savings and the net reduction falls below that value.
+Automatic mode checks the upstream address, subscription provider and cache reads and writes. When `turnEndMinGain` and `SPINE_TURN_END_MIN_GAIN` are both unset, cloud routes and proxies with observed cache activity can defer batches whose rewrite exceeds eight times the net saving while the window has headroom. Set 0 to disable the check. A positive value sets a net token floor instead. It defers a batch only when there is headroom, rewriting exceeds savings and net savings fall below the floor.
 
 The append-only reasoning guard (`appendOnlyReasoningGuard`) defaults to `auto`. It suspends local cuts and stage folding for protected signed or encrypted reasoning. A signature on a standalone tool call is evaluated separately. `on` forces protection and `off` disables it. With `firstStepPrefix` enabled, the adapter can reorder stable instructions at the first step of a new session and verifies that order on replay.
+
+Matching pi-ai v2 replay metadata, signed or redacted thinking and protected Responses routes also activate the guard. `statelessResponsesRoutes` in `settings.json` defaults to `[]`. In automatic mode an exact `provider` and `model` entry can allow a Responses route to rewrite only after session and source verification. Assistant history must contain plain text or tool calls with no opaque state, signatures or continuation IDs. The adapter rechecks each request.
 
 Run `cli stats --review` to inspect committed batches. Set `SPINE_OBSERVE_CUTS=1` in the Bridge process and use `cli economics --json` to compare adjacent usage samples reported by the provider.
 
 ## Stage folding
 
 The upstream `PenroSessionController` checks eligibility, authorizes ranges, builds directories and manages retries. A current `<live_compact_notice>` lists the allowed blocks. Call `mcp_agy-live-compact_spine_context` alone with `fold` or `replace`. Supply 1–8 changes in listed order. Use `start_id` and optional `end_id` for a contiguous range in one block. Keep intervening entries of the same kind. Respect user messages and protected boundaries.
+
+For `A..B`, send `start_id: "A", end_id: "B"`. The combined range also works in `start_id` when `end_id` is empty or absent. A parallel call must be resubmitted alone. If the route reports an out-of-band MCP call, use `read` and `find` there and stop retrying folds.
 
 - **Delete a span.** `text: null` archives the original first and leaves `<live_compact_deleted/>` and a `[shadow:fold:<id>]` pointer. The span still needs deletion permission.
 - **Merge separated summaries.** In one call, delete the earlier summary and place the combined text in the later span. Leave intervening work intact. Source links follow the surviving directory. Automatic and Experimental can combine savings when every affected span contains summaries only.
@@ -155,7 +168,7 @@ AGY controls the model, schedule and general retries. On the default summary pat
 
 `maxOverflowRetries` accepts 1 (default) or 0 to disable that retry. The adapter uses `thresholdRatio` for pressure estimates and the summary input threshold. `headroomTokens` reserves space and `retainTokens` controls the recent text kept during shortening. The panel leaves `forceCurrentModel` and `compactionRetries` to the host.
 
-DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/7d8e09b1b94831970fd31526c86d8ad23a591e73/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
+DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/e48a8f404c15f4d06e39dce4675bfd4d94c0c956/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
 
 - `attach` includes the full history when the shared prefix covers at least 90% of the previous text and the model permits it.
 - `send-less` includes the task, extracted facts and remaining prose if the previous prefix is missing or the match is below 90%. `SPINE_THUNDER_MODEL` defaults to `flash`. With `27b`, a prefix over 80,000 tokens also selects this path.

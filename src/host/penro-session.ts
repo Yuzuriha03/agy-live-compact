@@ -14,10 +14,13 @@ import { runWithFoldVaultScope } from "./fold-vault.js";
 import {
   buildDshToolExec,
   classifyFoldExecution,
+  FOLD_BRIDGE_ERROR,
   FOLD_SOLO_ERROR,
   foldLifecycleError,
+  isBridgeRoute,
   isToolCallSealed,
   isNestedToolExecution,
+  observeMcpBridge,
   outerCallIdOf,
   readSealedOuterIds,
   sealOuterCallId,
@@ -98,7 +101,8 @@ function openSession(
   settings: LiveCompactSettings,
   totalTokens: number,
   id?: string,
-  exec?: ToolExecutionContext
+  exec?: ToolExecutionContext,
+  mirrored = false,
 ) {
   const events = new Map<number, ViewerEvent>();
   const prices = new Map<Message, number>();
@@ -138,7 +142,7 @@ function openSession(
     seqs.set(group.id, ids);
   }
   const invocationSeq = (groups.at(-1)?.endIdx ?? -1) + 2;
-  if (id) {
+  if (id && !mirrored) {
     // The MCP invocation is in flight and has no result on the submitted surface yet.
     const message: Message = {
       role: "assistant", content: [{ type: "tool-call", id: outerCallId, name: outerToolName, arguments: "{}" }],
@@ -272,6 +276,7 @@ function openSession(
   const state = runtime.state ?? { frozen: settings.frozen, preset };
   state.preset = preset;
   state.frozen = settings.frozen;
+  state.enabled = settings.enabled;
   runtime.state = state;
   const controller = new PenroSessionController(engine, state as unknown as Record<string, unknown>, pairing);
   Object.assign(controller, {
@@ -282,7 +287,10 @@ function openSession(
     requestGeneration: 0,
     sealedOuterIds: new Set(readSealedOuterIds(runtime)),
   });
-  const agent = { session, options: { maxTokens: runtime.contextWindow - runtime.usableWindow } };
+  const agent = {
+    session,
+    options: { provider: state.provider, maxTokens: runtime.contextWindow - runtime.usableWindow },
+  };
   // execute() never calls configure() (the request boundary usually does),
   // so settle policy preset/hysteresis from effective settings first.
   controller.configure(agent, {
@@ -293,7 +301,8 @@ function openSession(
   runtime.tier = controller.tier;
   const saved = runtime.grant;
   if (saved && saved.userGroupId === lastUser?.id && saved.window === runtime.contextWindow &&
-      (!saved.userFp || saved.userFp === lastUser?.startMsgFp) && !settings.frozen) {
+      (!saved.userFp || saved.userFp === lastUser?.startMsgFp) && !settings.frozen &&
+      settings.enabled !== false && !isBridgeRoute(runtime)) {
     const spans = new Map<string, string>();
     for (const [key, fps] of saved.spans) {
       const current = groups.find(g => g.id === key);
@@ -315,11 +324,12 @@ export function generateStageFoldNotice(
   totalTokens: number
 ): string | undefined {
   const key = sha256Hex(JSON.stringify([
-    runtime.model, runtime.contextWindow, runtime.usableWindow, settings.foldConservatism,
+    runtime.state?.provider, runtime.model, runtime.contextWindow, runtime.usableWindow, settings.foldConservatism,
     settings.preset ?? "latest", settings.activeWorkHysteresis, settings.frozen === true,
     groups.map(g => [g.id, g.complete, g.msgFps]),
   ]));
-  if (settings.standDown || settings.frozen || !settings.stageFold || runtime.appendOnly || settings.appendOnlyReasoningGuard === "on") {
+  if (settings.standDown || settings.enabled === false || settings.frozen || !settings.stageFold ||
+      runtime.appendOnly || settings.appendOnlyReasoningGuard === "on" || isBridgeRoute(runtime)) {
     runtime.grant = null;
     runtime.noticeFingerprint = undefined;
     return;
@@ -385,16 +395,34 @@ export async function executeFold(
   exec?: ToolExecutionContext
 ) {
   throwIfExecutionAborted(exec);
-  if (runtime.grant?.parallel || groups.some(g => g.tool && !g.complete && g.messages.length <= g.toolCallCount)) {
-    throw Error(FOLD_SOLO_ERROR);
-  }
   const verdict = classifyFoldExecution(exec, {
     parallelGrant: runtime.grant?.parallel,
     sealedIds: readSealedOuterIds(runtime),
   });
-  if (exec && !verdict.allowed) throw foldLifecycleError(verdict.reason);
+  if (!verdict.allowed) {
+    if (verdict.reason === "grant-parallel" || verdict.reason === "sibling-calls") runtime.grant = null;
+    throw foldLifecycleError(verdict.reason);
+  }
+  // A sibling result can already be present in the trailing group. Consuming
+  // that bundled call's grant must not disable notices on a native route.
+  const tail = groups.at(-1);
+  const matched = tail?.messages[0]?.calls?.find(call => call.id === verdict.outerId);
+  if (tail && matched && (tail.toolCallCount !== 1 || tail.messages.length !== 1 ||
+      tail.messages[0]?.role !== "assistant" || (!verdict.nested &&
+      ![AGY_CONTEXT_TOOL_NAME, "context", "live_compact_context", "call_mcp_tool", "CallMcpTool"].includes(matched.name)))) {
+    runtime.grant = null;
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  if (groups.some(g => g.tool && !g.complete && g.messages.length <= g.toolCallCount && !(matched && g === tail))) {
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  const observed = runtime.grant?.observedCallId;
+  if (verdict.nested && observed && observed !== verdict.outerId && !exec?.callId?.startsWith("agy-mcp-")) {
+    throw Error(FOLD_SOLO_ERROR);
+  }
+  if (isBridgeRoute(runtime) || (!matched && observeMcpBridge(runtime, exec, action))) throw Error(FOLD_BRIDGE_ERROR);
   const total = groups.reduce((sum, g) => sum + g.tokens, 0);
-  const opened = openSession(runtime, groups, settings, total, conversationId, exec);
+  const opened = openSession(runtime, groups, settings, total, conversationId, exec, Boolean(matched));
   const { controller, agent, callId, plans } = opened;
   const { value, staged } = runWithFoldVaultScope({ store, conversationId }, () =>
     controller.execute({ action, changes }, buildDshToolExec(agent, exec, callId))
