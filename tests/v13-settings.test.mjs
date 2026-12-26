@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { build } from "esbuild";
+import { buildHost } from "../scripts/build.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +12,7 @@ import { resolvePriceRates, resolvePricingCliff } from "../src/upstream/penro-ra
 // in production). This mirrors tests/import-host.mjs.
 let bundleNonce = 0;
 async function importBundled(entry) {
-  const result = await build({
+  const result = await buildHost({
     entryPoints: [path.resolve(import.meta.dirname, "../src", entry)],
     bundle: true,
     platform: "node",
@@ -104,11 +104,11 @@ test("v1.3.1 preferences can hide the status pill and restore automatic turn-end
   const routes = [{ provider: "Provider", model: "model" }];
   writeSettings(dir, { limits: { turnEndMinGain: "0" }, statelessResponsesRoutes: routes });
   const initial = await sessionPreferences(dir);
-  assert.deepEqual(initial.values, { turnEndMinGain: 0 });
+  assert.deepEqual(initial.values, { turnEndMinGain: 0, statelessResponsesRoutes: routes });
   assert.equal(initial.defaults.showStatusPill, true);
   await assert.rejects(sessionPreferences(dir, initial.revision, { showStatusPill: "false" }));
   const saved = await sessionPreferences(dir, initial.revision, { showStatusPill: false, turnEndMinGain: null });
-  assert.deepEqual(saved.values, { showStatusPill: false });
+  assert.deepEqual(saved.values, { showStatusPill: false, statelessResponsesRoutes: routes });
   const settings = loadSettings(baseEnv(dir));
   assert.equal(settings.showStatusPill, false);
   assert.equal(settings.enabled, true);
@@ -117,6 +117,109 @@ test("v1.3.1 preferences can hide the status pill and restore automatic turn-end
   await sessionPreferences(dir, saved.revision, { showStatusPill: null, turnEndMinGain: 0 });
   assert.equal(loadSettings(baseEnv(dir)).showStatusPill, true);
   assert.equal(loadSettings(baseEnv(dir)).turnEndMinGain, 0);
+});
+
+test("v1.3.2 route rows validate as a single draft and preserve exact IDs across guard changes", async t => {
+  const { sessionPreferences } = await importBundled("config/preferences.ts");
+  const dir = tempDir(t);
+  const env = baseEnv(dir);
+  const key = "statelessResponsesRoutes";
+  const pair = { provider: "Bridge-A", model: "org/project/gpt-6.3" };
+  const padded = { provider: " Bridge-A ", model: " org/project/gpt-6.3 " };
+  writeSettings(dir, { advanced: { controls: { [key]: [] } }, custom: "keep" });
+  const initial = await sessionPreferences(dir);
+  assert.deepEqual(initial.values[key], []);
+  for (const bad of [
+    {}, "[]", [null], [{}], [{ ...pair, extra: true }], [{ ...pair, model: " " }],
+    [{ ...pair, provider: false }], [{ ...pair, model: "org/*" }], [{ ...pair, provider: "B?" }], [pair, padded],
+  ]) {
+    await assert.rejects(sessionPreferences(dir, initial.revision, { localCut: false, [key]: bad }));
+    assert.deepEqual(await sessionPreferences(dir), initial);
+  }
+  const lower = { ...pair, provider: "bridge-a" };
+  const saved = await sessionPreferences(dir, initial.revision, {
+    [key]: [padded, lower], appendOnlyReasoningGuard: "on",
+  });
+  assert.deepEqual(saved.values[key], [pair, lower]);
+  assert.equal(loadSettings(env).appendOnlyReasoningGuard, "on");
+  const auto = await sessionPreferences(dir, saved.revision, { appendOnlyReasoningGuard: "auto" });
+  assert.deepEqual(loadSettings(env)[key], [pair, lower]);
+  await assert.rejects(sessionPreferences(dir, saved.revision, { [key]: null }), /changed/);
+  const cleared = await sessionPreferences(dir, auto.revision, { [key]: null });
+  assert.equal(Object.hasOwn(cleared.values, key), false);
+  assert.deepEqual(loadSettings(env)[key], []);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8")).custom, "keep");
+});
+
+test("v1.3.2 malformed route settings can be reset without exposing unrelated data", async t => {
+  const { sessionPreferences } = await importBundled("config/preferences.ts");
+  const dir = tempDir(t);
+  writeSettings(dir, { statelessResponsesRoutes: [{ provider: "p", model: "m", extra: "private" }] });
+  const initial = await sessionPreferences(dir);
+  assert.deepEqual(initial.values, { statelessResponsesRoutes: null });
+  const reset = await sessionPreferences(dir, initial.revision, { statelessResponsesRoutes: null });
+  assert.deepEqual(reset.values, {});
+});
+
+test("route, prefix and cut controls round-trip through the panel and the runtime", async t => {
+  const { sessionPreferences } = await importBundled("config/preferences.ts");
+  const dir = tempDir(t);
+  const env = baseEnv(dir);
+  writeSettings(dir, {
+    engine: "local", advanced: { limits: { keepRounds: 4 }, controls: { firstStepPrefix: true } },
+    cooldownMs: "250", foldConservatism: "2junk", auto: false,
+    modelPolicies: [{ provider: "p", model: "m", thresholdRatio: 0.5 }, null],
+  });
+  const previous = await sessionPreferences(dir);
+  assert.equal(previous.values.engineMode, "local");
+  assert.equal(previous.values.keepRounds, 4);
+  assert.equal(previous.values.firstStepPrefix, true);
+  assert.equal(loadSettings(env).cooldownMs, 250);
+  assert.equal(loadSettings(env).foldConservatism, "auto");
+  assert.equal(loadSettings(env).auto, false);
+  assert.deepEqual(loadSettings(env).modelPolicies, [
+    { provider: "p", model: "m", thresholdRatio: 0.5, headroomTokens: 65536 },
+  ]);
+  for (const invalid of [{ keepRounds: 0 }, { minTokens: 0 }, { pointerTokens: -1 }, { engineMode: "off" },
+    { appendOnlyReasoningGuard: true }, { firstStepPrefix: "on" }, { forceCurrentModel: true }, { compactionRetries: 2 }]) {
+    await assert.rejects(sessionPreferences(dir, previous.revision, invalid));
+  }
+  const changes = {
+    engineMode: "cloud", appendOnlyReasoningGuard: "on", firstStepPrefix: false,
+    minTokens: 12345, keepRounds: 2, pointerTokens: 9000,
+  };
+  const saved = await sessionPreferences(dir, previous.revision, changes);
+  const active = loadSettings(env);
+  for (const [name, value] of Object.entries(changes)) {
+    assert.equal(saved.values[name], value);
+    assert.equal(active[name], value);
+  }
+  const reset = Object.fromEntries(Object.keys(changes).map(name => [name, null]));
+  await sessionPreferences(dir, saved.revision, reset);
+  assert.equal(loadSettings(env).engineMode, "auto");
+  assert.equal(loadSettings(env).keepRounds, 3);
+  assert.equal(loadSettings(env).pointerTokens, 32000);
+});
+
+test("mode selection clears nested layer overrides and preferences reset legacy limits", async t => {
+  const dir = tempDir(t);
+  const env = baseEnv(dir);
+  const { sessionPreferences } = await importBundled("config/preferences.ts");
+  writeSettings(dir, {
+    chunkMinTokens: 500, chunkMaxTokens: 8000, stopCutCeiling: 90000,
+    limits: { localCut: false, keepRounds: 2 },
+    advanced: { archive: { ingressOffload: true, stageFold: true, penroPreset: "paper-v1" } },
+  });
+  settings.saveModeSetting("classic", env);
+  const active = loadSettings(env);
+  assert.deepEqual([active.localCut, active.ingressOffload, active.stageFold], [true, false, false]);
+  const draft = await sessionPreferences(dir);
+  assert.deepEqual(draft.values, {
+    chunkMin: 500, chunkMax: 8000, bigGate: 90000, keepRounds: 2, penroPreset: "paper-v1",
+  });
+  await sessionPreferences(dir, draft.revision, { chunkMin: null, chunkMax: null, bigGate: null });
+  const reset = loadSettings({ ...env, SPINE_CHUNK_MIN: "600", SPINE_CHUNK_MAX: "10000", SPINE_BIG_GATE: "99000" });
+  assert.deepEqual([reset.chunkMinTokens, reset.chunkMaxTokens, reset.stopCutCeiling], [600, 10000, 99000]);
 });
 
 test("Gemini policy uses the original DSH model key, independently of displayed savings", t => {
@@ -195,7 +298,8 @@ test("v13 engineMode priority: explicit config beats SPINE_ENGINE beats SPINE_EN
 test("v13 advanced groups: nested archive/limits/summary fill absent flat keys, flat keys win", (t) => {
   const dir = tempDir(t);
   assert.deepEqual([...ADVANCED_GROUPS.archive], ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"]);
-  assert.deepEqual([...ADVANCED_GROUPS.limits], ["chunkMin", "chunkMax", "turnEndMinGain", "keepRoundTokens", "bigGate", "cooldownMs"]);
+  assert.deepEqual([...ADVANCED_GROUPS.controls], ["showStatusPill", "engineMode", "appendOnlyReasoningGuard", "statelessResponsesRoutes", "firstStepPrefix"]);
+  assert.deepEqual([...ADVANCED_GROUPS.limits], ["localCut", "minTokens", "keepRounds", "pointerTokens", "chunkMin", "chunkMax", "turnEndMinGain", "keepRoundTokens", "bigGate", "cooldownMs"]);
   assert.deepEqual([...ADVANCED_GROUPS.summary], ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"]);
   writeSettings(dir, {
     limits: { chunkMin: 7000, chunkMax: 9000, cooldownMs: 1234 },

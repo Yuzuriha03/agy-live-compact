@@ -135,7 +135,10 @@ async function aboveThresholdScenario() {
     assert.equal(first.compactStarts, 1);
     assert.equal(first.compactSummaries, 1);
     assert.equal(first.compactEnds, 1);
-    assert.equal(first.summaryText, SUMMARY_TEXT);
+    assert.equal(first.summaryText.slice(0, SUMMARY_TEXT.length), SUMMARY_TEXT);
+    const pointer = first.summaryText.slice(SUMMARY_TEXT.length);
+    assert.match(pointer, /^\\[shadow:official:\\d+-[a-f0-9]{8}\\]\\n/);
+    assert.match(pointer, /Never invent or redefine missing codebooks/);
     assert.equal(first.replacementMentionsSummary, true);
 
     // Old-session restoration: a newly constructed Session from the durable
@@ -275,7 +278,7 @@ test("the upstream engine triggers native compaction under context pressure", { 
   }
 
   const manifest = JSON.parse(readFileSync(join(refDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.3.1", "reference checkout must be the pinned dsh-live-compact 1.3.1 tree");
+  assert.equal(manifest.version, "1.3.2", "reference checkout must be the pinned dsh-live-compact 1.3.2 tree");
   const source = JSON.parse(readFileSync(new URL("../src/upstream/source.json", import.meta.url), "utf8"));
   assert.equal(manifest.version, source.version);
   for (const [file, hash] of Object.entries(source.files)) {

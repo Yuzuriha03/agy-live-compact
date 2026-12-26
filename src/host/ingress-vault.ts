@@ -1,32 +1,14 @@
-import { resolveSpineHome } from "../config/settings.js";
+export { shadowDirectory, withShadowDirectory } from "./dsh-shadow.js";
 
 export interface IngressStageExtra {
   resultFrom?: number;
-  previewSha256?: string;
 }
 
 export interface IngressEngine {
-  thresholdTokens: number;
+  observeIngress(threshold: number, read: boolean, ptcSearch: boolean, large: boolean): void;
+  appendOnlyGuard?: () => boolean | undefined;
+  avoidsGuardedPressure?: (agent: unknown, request: unknown, original: number, preview: number) => boolean;
   stage: (target: string, text: string, lengths: number[], extra?: IngressStageExtra) => void;
-}
-
-// Upstream offload checks Shadow directories through shadowDirectory() from
-// ./shadow.js (bound to this module by the build). Scope it to the caller's
-// settings.shadowDir so Shadow directory exclusion never depends on process-wide env.
-let scopedShadowDir: string | undefined;
-
-export function shadowDirectory(): string {
-  return scopedShadowDir ?? resolveSpineHome();
-}
-
-export function withShadowDirectory<T>(dir: string | undefined, fn: () => T): T {
-  const previous = scopedShadowDir;
-  scopedShadowDir = dir && dir.trim() ? dir : undefined;
-  try {
-    return fn();
-  } finally {
-    scopedShadowDir = previous;
-  }
 }
 
 // DSH calls archive synchronously before registering a reread. Each invocation
@@ -38,8 +20,5 @@ export function archive(
   text: string,
   metadata: { lengths: number[] } & IngressStageExtra
 ): void {
-  engine.stage(target, text, metadata.lengths, {
-    ...(metadata.resultFrom !== undefined ? { resultFrom: metadata.resultFrom } : {}),
-    ...(metadata.previewSha256 !== undefined ? { previewSha256: metadata.previewSha256 } : {}),
-  });
+  engine.stage(target, text, metadata.lengths, metadata);
 }

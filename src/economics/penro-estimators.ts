@@ -1,15 +1,22 @@
 import type { ThunderPrefix } from "../host/thunder.js";
+import { sha256Hex } from "../cutter/encoding.js";
+import { canonicalJsonValue, isSpineContextTool } from "../host/mcp-binding.js";
+import type { appendOnlyReason } from "../upstream/penro-route.js";
 import {
   POLICY_PRIORS,
   PolicyController,
   type PolicyDecision,
 } from "../upstream/penro-policy.js";
 import type { GeminiContent, GeminiPart, LiveCompactSettings, PenroPreset } from "../types.js";
-import { canonicalToolName, pairToolResponses } from "../cutter/gemini-surface-session.js";
+import {
+  canonicalToolArgs, canonicalToolName, isGeminiToolError, isMixedToolResponse, pairToolResponses,
+} from "../cutter/gemini-surface-session.js";
 import { withShadowDirectory } from "../host/ingress-vault.js";
-import { getModelRateProfile, resolveConservatismTier } from "./penro-rates.js";
+import { getModelRateProfile } from "./penro-rates.js";
 
 import { PenroSessionController } from "../upstream/penro-fold.js";
+import { applyControls, paused as isPaused } from "../upstream/penro-controls.js";
+import { collectReadTargets, failedCalls } from "../upstream/penro-read-targets.js";
 import { resolvePreset } from "../upstream/penro-presets.js";
 import type { UsageState } from "../upstream/penro-economics.js";
 
@@ -39,6 +46,8 @@ export interface SerializedFoldGrant {
   spans: Array<[string, string]>;
   retryStepFp?: string;
   retryAction?: string;
+  retryOuterCallId?: string;
+  retryNested?: boolean;
   userFp?: string;
 }
 
@@ -56,6 +65,8 @@ export interface FirstStepPrefixCommit {
 // A provider measurement belongs to a specific request and retained surface.
 // Persist only prices and fingerprints so another process can check its prefix.
 export interface MeterRequest {
+  rawCaptured?: boolean;
+  guardedRequest?: { provider: string; model: string; maxTokens: number; contextWindow: number };
   header: string;
   prefix: string;
   count: number;
@@ -71,12 +82,32 @@ interface UsageAnchor extends MeterRequest {
   output: number;
 }
 
+// The HTTP reply is billed before its assistant message reaches the transcript.
+interface BridgeUsageEcho {
+  request: string;
+  callIds: string[];
+  prompt: number;
+  counted: boolean;
+}
+
+type Dispatch = { type: string; data: Record<string, unknown> };
+type PendingRead = [key: string, step: number, dispatches?: Dispatch[]];
+
+interface BridgeTool {
+  step?: number;
+  hookStep?: number | null;
+  registeredAt?: number;
+  runCode?: boolean;
+  success?: boolean;
+  reads?: Dispatch[];
+}
+
 export interface PenroRuntimeController {
   cutUsage?: UsageState;
   foldRejections?: FoldRejections;
   appendOnly?: boolean;
+  appendOnlyReason?: ReturnType<typeof appendOnlyReason>;
   observedCache?: boolean;
-  maxTurnGrowth?: number;
   preset: PenroPreset;
   frozen?: boolean;
   state?: PenroRuntimeState;
@@ -95,9 +126,20 @@ export interface PenroRuntimeController {
   recalledThisTurn: Set<string>;
   lastRead: Map<string, number>;
   observedModelFps: string[];
-  pendingReadSteps?: Array<[string, number]>;
+  observedUserFps?: string[];
+  observedHistory?: string[];
+  observedProjection?: { submitted: string; prepared: string };
+  deferredGrant?: SerializedFoldGrant;
+  failedReadSteps?: Map<string, number>;
+  archiveReadSteps?: Set<number>;
+  nativeCompacted?: boolean;
+  pendingReadSteps?: PendingRead[];
+  bridgeTools?: Map<string, BridgeTool>;
+  hookReceipts?: Set<string>;
+  bridgeUsageEcho?: BridgeUsageEcho;
   sealedOuterCallIds: string[];
   wireFingerprint?: string;
+  stepFingerprint?: string;
   checkpoint?: { id: string; pending: boolean };
   meteredRequest?: MeterRequest;
   usageAnchor?: UsageAnchor;
@@ -112,8 +154,8 @@ interface PersistedPenroBlob {
   cutUsage?: UsageState;
   foldRejections?: FoldRejections;
   appendOnly?: boolean;
+  appendOnlyReason?: ReturnType<typeof appendOnlyReason>;
   observedCache?: boolean;
-  maxTurnGrowth?: number;
   frozen?: boolean;
   v: 320 | 321 | 322;
   preset: string;
@@ -127,9 +169,19 @@ interface PersistedPenroBlob {
   recalledThisTurn?: string[];
   lastRead: Array<[string, number]>;
   observedModelFps?: string[];
-  pendingReadSteps?: Array<[string, number]>;
+  observedUserFps?: string[];
+  observedHistory?: string[];
+  observedProjection?: { submitted: string; prepared: string };
+  deferredGrant?: SerializedFoldGrant;
+  failedReadSteps?: Array<[string, number]>;
+  archiveReadSteps?: number[];
+  pendingReadSteps?: PendingRead[];
+  bridgeTools?: Array<[string, BridgeTool]>;
+  hookReceipts?: string[];
+  bridgeUsageEcho?: BridgeUsageEcho;
   sealedOuterCallIds?: string[];
   wireFingerprint?: string;
+  stepFingerprint?: string;
   checkpoint?: { id: string; pending: boolean };
   meteredRequest?: MeterRequest;
   usageAnchor?: UsageAnchor;
@@ -174,15 +226,9 @@ interface PersistedPenroBlob {
   };
 }
 
-/**
- * Exact usableWindow reserve calculation from upstream `penro-fold.js` lines 212–226.
- */
 export function computeUpstreamUsableWindow(contextWindow: number, maxTokens?: number): number {
-  const reserve =
-    typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0 && maxTokens < contextWindow / 2
-      ? maxTokens
-      : Math.min(16384, Math.floor(contextWindow * 0.15));
-  return Math.max(Math.floor(contextWindow * 0.5), contextWindow - reserve);
+  return new PenroSessionController({}, {}, {})
+    .configure({ session: {}, options: { maxTokens } }, { contextWindow }).policy.cfg.usableWindow;
 }
 
 function safePreset(...candidates: Array<string | undefined>): PenroPreset {
@@ -201,22 +247,63 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/**
- * Drops a persisted grant unless the model, window, and preset all still
- * match. A v1.2.4 grant was pinned to `latest`; it stays compatible only
- * when the live preset resolves to `latest` as well.
- */
+// Restore the previous policy before configure() applies the current route.
+// Only the persisted limits and estimator fields are known across processes.
+function restoreController(
+  controller: PenroSessionController, saved: PersistedPenroBlob, preset: PenroPreset, model: string,
+): void {
+  const profile = getModelRateProfile(typeof saved.model === "string" ? saved.model : model);
+  const policy = new PolicyController({
+    preset, rates: profile.rates, cliff: profile.pricingCliffTokens,
+    usableWindow: finiteNumber(saved.usableWindow) ?? 0,
+  });
+  controller.policy = policy;
+  controller.steps = finiteNumber(saved.steps) ?? 0;
+  controller.latest = finiteNumber(saved.latest) ?? 0;
+  controller.latestFromUsage = Boolean(saved.latestFromUsage);
+  controller.lastOutputTokens = saved.lastOutputTokens;
+  controller.pending = new Map(Array.isArray(saved.pending) ? saved.pending : []);
+  controller.lastRead = new Map(Array.isArray(saved.lastRead) ? saved.lastRead : []);
+  if (preset === "latest" && Array.isArray(saved.recalledThisTurn)) {
+    for (const source of saved.recalledThisTurn) {
+      if (controller.recalledThisTurn.size >= 256) break;
+      if (typeof source === "string" && source.length <= 300) controller.recalledThisTurn.add(source);
+    }
+  }
+  if (saved.est) {
+    const est = policy.est;
+    for (const key of [
+      "tau", "baseTau", "offloadAlpha", "offloadBeta", "ewmaCompactOut", "ewmaSummaryRatio",
+      "ewmaFoldRatio", "stageCalls", "doneCompactions", "archiveMisses", "mixedRatio",
+      "carrySteps", "intervalSteps", "offloadDiscounts",
+    ] as const) {
+      if (Number.isFinite(saved.est[key])) est[key] = saved.est[key];
+    }
+    if (Array.isArray(saved.est.deltas) && saved.est.deltas.length) {
+      est.deltas = saved.est.deltas.filter(Number.isFinite).slice(-POLICY_PRIORS.DELTA_WINDOW_LEN);
+    }
+    est.prevLatest = finiteNumber(saved.est.prevLatest);
+    est.missedThisTurn = Boolean(saved.est.missedThisTurn);
+  }
+  if (saved.ctrl) {
+    for (const key of ["rentDone", "rentActive", "rentSummary", "rentMixed"] as const) {
+      if (Number.isFinite(saved.ctrl[key])) policy[key] = saved.ctrl[key];
+    }
+    policy.lastUrgentHeadroom = saved.ctrl.lastUrgentHeadroom;
+    policy.lastCliffHeadroom = saved.ctrl.lastCliffHeadroom;
+    policy.justCompacted = Boolean(saved.ctrl.justCompacted);
+    policy.activeSplitUnlocked = Boolean(saved.ctrl.activeSplitUnlocked);
+    policy.foldAuthorized = Boolean(saved.ctrl.foldAuthorized);
+    policy.foldOnlyLatch = Boolean(saved.ctrl.foldOnlyLatch);
+    policy.emergencyTailStartId = saved.ctrl.emergencyTailStartId;
+  }
+}
+
 function compatibleHistoricalGrant(
-  persisted: PersistedPenroBlob,
-  preset: PenroPreset,
-  model: string,
-  window: number
+  grant: SerializedFoldGrant | null,
+  window: number,
 ): SerializedFoldGrant | null {
-  const grant = persisted.grant;
   if (!grant || grant.window !== window) return null;
-  if (persisted.model && persisted.model !== model) return null;
-  const issued = typeof persisted.preset === "string" ? safePreset(persisted.preset) : "latest";
-  if (issued !== preset) return null;
   if (!grant.decision || !Array.isArray(grant.spans)) return null;
   return grant;
 }
@@ -226,7 +313,8 @@ export function hydratePenroRuntime(
   explicitWireModel?: string,
   contextWindowOverride?: number,
   maxTokens?: number,
-  rawJson?: string
+  rawJson?: string,
+  source: "wire" | "receipt" = explicitWireModel ? "wire" : "receipt"
 ): PenroRuntimeController {
   let persisted: PersistedPenroBlob | null = null;
   if (rawJson && rawJson.trim()) {
@@ -239,94 +327,98 @@ export function hydratePenroRuntime(
   }
 
   const model = explicitWireModel || persisted?.model || settings.activeModel;
-  const profile = getModelRateProfile(model);
+  const modelChanged = Boolean(persisted?.model && persisted.model !== model);
   const preset = safePreset(settings.preset, persisted?.preset);
-  const tierBase = resolveConservatismTier(model, settings.foldConservatism, {
-    preset,
-    activeWorkHysteresis: settings.activeWorkHysteresis,
-  });
-  // `PolicyController` pins paper-v1 lambda/hysteresis; keep runtime.tier
-  // aligned with PenroSessionController.configure's tier reporting.
-  const tier = preset === "paper-v1"
-    ? { ...tierBase, fidelityContract: false }
-    : tierBase;
   const rawWin =
     contextWindowOverride ||
     settings.contextWindow ||
     persisted?.contextWindow ||
     persisted?.grant?.window ||
-    profile.defaultContextWindow ||
-    200_000;
+    getModelRateProfile(model).defaultContextWindow;
   const window = rawWin > 0 ? rawWin : 200_000;
-  const usableWindow = !explicitWireModel && maxTokens === undefined &&
-    persisted?.contextWindow === window && persisted.usableWindow
-    ? persisted.usableWindow
-    : computeUpstreamUsableWindow(window, maxTokens);
-  // Mirrors upstream PenroSessionController.configure: live preset wins, and
-  // a preset change rebuilds estimators/rent and drops feedback counters.
+  // A receipt may repeat the model name without repeating the request's
+  // output limit. A new generation with no limit uses DSH's default reserve.
+  if (source === "receipt" && !modelChanged && maxTokens === undefined &&
+      persisted?.contextWindow === window && persisted.usableWindow) {
+    maxTokens = window - persisted.usableWindow;
+  }
+  const state: PenroRuntimeState = { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset };
+  const controller = new PenroSessionController({ liveConfig: settings }, state, {});
+  // Pre-preset archives were issued under the latest preset.
   const persistedPreset = persisted ? safePreset(persisted.preset) : preset;
-  const presetChanged = Boolean(persisted && persistedPreset !== preset);
-  const modelChangedEarly = Boolean(persisted && explicitWireModel && persisted.model && explicitWireModel !== persisted.model);
-
-  const policy = new PolicyController({
-    ...tier,
-    preset,
-    activeWorkHysteresis: tier.activeWorkHysteresis,
-    usableWindow,
-    rates: profile.rates,
-    cliff: profile.pricingCliffTokens,
-    cacheWriteMultiplier: 1,
-  });
+  if (persisted) restoreController(controller, persisted, persistedPreset, model);
+  controller.configure({ session: {}, options: { maxTokens } }, { model, contextWindow: window });
+  const paused = isPaused(state);
+  if (paused) {
+    applyControls({ penro: controller }, undefined,
+      { enabled: state.enabled, frozen: state.frozen }, state.frozen ? "freeze" : "disable");
+  } else if (modelChanged) {
+    controller.onSurfaceChanged();
+  }
+  if (modelChanged) controller.lastOutputTokens = undefined;
+  const { policy, tier, rates, cacheWriteMultiplier } = controller;
+  const { usableWindow } = policy.cfg;
+  const presetChanged = persistedPreset !== preset;
 
   const runtime: PenroRuntimeController = {
     model,
     policy,
     tier,
-    rates: profile.rates,
-    contextWindow: window,
+    rates,
+    contextWindow: controller.contextWindow,
     usableWindow,
-    cacheWriteMultiplier: 1,
-    pending: new Map(),
-    recalledThisTurn: new Set(),
-    lastRead: new Map(),
+    cacheWriteMultiplier,
+    pending: controller.pending,
+    recalledThisTurn: controller.recalledThisTurn,
+    lastRead: controller.lastRead,
     observedModelFps: [],
     sealedOuterCallIds: [],
-    steps: 0,
-    latest: 0,
-    latestFromUsage: false,
-    lastOutputTokens: undefined,
+    steps: controller.steps,
+    latest: controller.latest,
+    latestFromUsage: controller.latestFromUsage,
+    lastOutputTokens: controller.lastOutputTokens,
     midTurnCharges: [],
     midTurnAfterTokens: null,
     firstStepPrefixCommit: null,
     grant: null,
     preset,
-    frozen: Boolean(settings.frozen),
-    state: { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset },
+    frozen: state.frozen,
+    state,
   };
 
   if (!persisted) {
     return runtime;
   }
 
-  runtime.steps = Number.isFinite(persisted.steps) ? persisted.steps : 0;
-  runtime.latest = Number.isFinite(persisted.latest) ? persisted.latest : 0;
-  runtime.latestFromUsage = Boolean(persisted.latestFromUsage);
-  runtime.lastOutputTokens = presetChanged ? undefined : persisted.lastOutputTokens;
-  runtime.pending = new Map(Array.isArray(persisted.pending) ? persisted.pending : []);
-  if (!presetChanged && preset === "latest" && Array.isArray(persisted.recalledThisTurn)) {
-    for (const source of persisted.recalledThisTurn) {
-      if (runtime.recalledThisTurn.size >= 256) break;
-      if (typeof source === "string" && source.length <= 300) runtime.recalledThisTurn.add(source);
-    }
-  }
-  runtime.lastRead = new Map(Array.isArray(persisted.lastRead) ? persisted.lastRead : []);
   runtime.observedModelFps = Array.isArray(persisted.observedModelFps) ? persisted.observedModelFps : [];
-  if (!presetChanged && !settings.frozen && settings.enabled !== false && Array.isArray(persisted.pendingReadSteps)) {
+  runtime.observedUserFps = Array.isArray(persisted.observedUserFps) ? persisted.observedUserFps : undefined;
+  runtime.observedHistory = Array.isArray(persisted.observedHistory) ? persisted.observedHistory : undefined;
+  const projection = persisted.observedProjection;
+  if (projection && typeof projection.submitted === "string" && typeof projection.prepared === "string") {
+    runtime.observedProjection = projection;
+  }
+  const restoreReads = !presetChanged && !paused;
+  if (restoreReads && Array.isArray(persisted.archiveReadSteps)) {
+    runtime.archiveReadSteps = new Set(persisted.archiveReadSteps.filter(Number.isSafeInteger).slice(-1024));
+  }
+  if (restoreReads && Array.isArray(persisted.failedReadSteps)) {
+    runtime.failedReadSteps = new Map(persisted.failedReadSteps.filter(row =>
+      Array.isArray(row) && typeof row[0] === "string" && Number.isSafeInteger(row[1])).slice(-1024));
+  }
+  if (restoreReads && Array.isArray(persisted.pendingReadSteps)) {
     runtime.pendingReadSteps = persisted.pendingReadSteps.filter(row =>
       Array.isArray(row) && typeof row[0] === "string" && Number.isSafeInteger(row[1])).slice(-1024);
   }
+  if (restoreReads && Array.isArray(persisted.bridgeTools)) {
+    runtime.bridgeTools = new Map(persisted.bridgeTools.filter(row =>
+      Array.isArray(row) && typeof row[0] === "string" && row[1] && typeof row[1] === "object").slice(-1024));
+  }
   runtime.sealedOuterCallIds = Array.isArray(persisted.sealedOuterCallIds) ? persisted.sealedOuterCallIds : [];
   runtime.wireFingerprint = persisted.wireFingerprint;
+  if (Array.isArray(persisted.hookReceipts)) {
+    runtime.hookReceipts = new Set(persisted.hookReceipts.slice(-1024));
+  }
+  runtime.stepFingerprint = persisted.stepFingerprint;
   runtime.midTurnCharges = Array.isArray(persisted.midTurnCharges) ? persisted.midTurnCharges.slice(-48) : [];
   runtime.midTurnAfterTokens =
     typeof persisted.midTurnAfterTokens === "number" && Number.isFinite(persisted.midTurnAfterTokens)
@@ -334,17 +426,10 @@ export function hydratePenroRuntime(
       : null;
   runtime.firstStepPrefixCommit = persisted.firstStepPrefixCommit ?? null;
   runtime.appendOnly = persisted.appendOnly;
-  runtime.maxTurnGrowth = persisted.maxTurnGrowth;
+  runtime.appendOnlyReason = persisted.appendOnlyReason;
   runtime.checkpoint = persisted.checkpoint;
-  runtime.noticeFingerprint = persisted.noticeFingerprint;
-  // Upstream configure() on preset switch clears pending/lastRead/readSteps,
-  // lastOutputTokens, fold rejections, and grant before using a fresh policy.
-  if (presetChanged) {
-    runtime.pending.clear();
-    runtime.lastRead.clear();
-    runtime.foldRejections = undefined;
-    runtime.noticeFingerprint = undefined;
-  } else {
+  if (!presetChanged) {
+    if (!paused) runtime.noticeFingerprint = persisted.noticeFingerprint;
     runtime.foldRejections = persisted.foldRejections;
   }
   if (persisted.state) {
@@ -358,58 +443,22 @@ export function hydratePenroRuntime(
     }
   }
 
-  const modelChanged = modelChangedEarly;
+  // DSH remembers observed cache traffic for the whole session. Only the
+  // usage anchor and pending batch are tied to one prepared model route.
+  runtime.observedCache = persisted.observedCache;
   if (!modelChanged) {
-    if (process.env.SPINE_OBSERVE_CUTS === "1") runtime.cutUsage = persisted.cutUsage;
-    runtime.observedCache = persisted.observedCache;
-    runtime.meteredRequest = persisted.meteredRequest;
-    runtime.usageAnchor = persisted.usageAnchor;
-  } else {
-    runtime.latest = 0;
-    runtime.latestFromUsage = false;
-    runtime.lastOutputTokens = undefined;
-  }
-  runtime.grant =
-    modelChanged || presetChanged ? null : compatibleHistoricalGrant(persisted, preset, model, window);
-
-  if (persisted.est) {
-    const e = policy.est;
-    if (!presetChanged) {
-      if (Number.isFinite(persisted.est.tau)) e.tau = persisted.est.tau;
-      if (Number.isFinite(persisted.est.baseTau)) e.baseTau = persisted.est.baseTau;
-      if (Array.isArray(persisted.est.deltas) && persisted.est.deltas.length > 0) {
-        e.deltas = persisted.est.deltas.filter((n) => Number.isFinite(n)).slice(-20);
-      }
-      if (Number.isFinite(persisted.est.offloadAlpha)) e.offloadAlpha = persisted.est.offloadAlpha;
-      if (Number.isFinite(persisted.est.offloadBeta)) e.offloadBeta = persisted.est.offloadBeta;
-      if (Number.isFinite(persisted.est.ewmaCompactOut)) e.ewmaCompactOut = persisted.est.ewmaCompactOut;
-      if (Number.isFinite(persisted.est.ewmaSummaryRatio)) e.ewmaSummaryRatio = persisted.est.ewmaSummaryRatio;
-      if (Number.isFinite(persisted.est.ewmaFoldRatio)) e.ewmaFoldRatio = persisted.est.ewmaFoldRatio;
-      e.prevLatest = modelChanged ? undefined : persisted.est.prevLatest;
-      if (Number.isFinite(persisted.est.stageCalls)) e.stageCalls = persisted.est.stageCalls;
-      if (Number.isFinite(persisted.est.doneCompactions)) e.doneCompactions = persisted.est.doneCompactions;
-      if (Number.isFinite(persisted.est.archiveMisses)) e.archiveMisses = persisted.est.archiveMisses;
-      e.missedThisTurn = Boolean(persisted.est.missedThisTurn);
-      if (Number.isFinite(persisted.est.mixedRatio)) e.mixedRatio = persisted.est.mixedRatio;
-      if (Number.isFinite(persisted.est.carrySteps)) e.carrySteps = persisted.est.carrySteps;
-      if (Number.isFinite(persisted.est.intervalSteps)) e.intervalSteps = persisted.est.intervalSteps;
-      if (Number.isFinite(persisted.est.offloadDiscounts)) e.offloadDiscounts = persisted.est.offloadDiscounts;
+    const echo = persisted.bridgeUsageEcho;
+    if (echo && echo.request === runtime.wireFingerprint && Array.isArray(echo.callIds)) {
+      runtime.bridgeUsageEcho = echo;
     }
+    if (process.env.SPINE_OBSERVE_CUTS === "1") runtime.cutUsage = persisted.cutUsage;
+    runtime.meteredRequest = persisted.meteredRequest;
+    if (!paused) runtime.usageAnchor = persisted.usageAnchor;
   }
-
-  if (persisted.ctrl) {
-    if (!presetChanged) {
-      if (Number.isFinite(persisted.ctrl.rentDone)) policy.rentDone = persisted.ctrl.rentDone;
-      if (Number.isFinite(persisted.ctrl.rentActive)) policy.rentActive = persisted.ctrl.rentActive;
-      if (Number.isFinite(persisted.ctrl.rentSummary)) policy.rentSummary = persisted.ctrl.rentSummary;
-      if (Number.isFinite(persisted.ctrl.rentMixed)) policy.rentMixed = persisted.ctrl.rentMixed;
-      policy.justCompacted = Boolean(persisted.ctrl.justCompacted);
-      policy.lastUrgentHeadroom = persisted.ctrl.lastUrgentHeadroom;
-      policy.lastCliffHeadroom = persisted.ctrl.lastCliffHeadroom;
-      policy.activeSplitUnlocked = Boolean(persisted.ctrl.activeSplitUnlocked);
-      policy.foldAuthorized = Boolean(persisted.ctrl.foldAuthorized);
-      policy.foldOnlyLatch = Boolean(persisted.ctrl.foldOnlyLatch);
-      policy.emergencyTailStartId = persisted.ctrl.emergencyTailStartId;
+  if (!modelChanged && !presetChanged && !paused && !foldPaused(runtime)) {
+    runtime.grant = compatibleHistoricalGrant(persisted.grant, window);
+    if (persisted.deferredGrant && !runtime.grant && runtime.noticeFingerprint) {
+      runtime.deferredGrant = compatibleHistoricalGrant(persisted.deferredGrant, window) ?? undefined;
     }
   }
 
@@ -429,17 +478,28 @@ export function serializePenroRuntime(runtime: PenroRuntimeController, activeMod
     latest: runtime.latest,
     latestFromUsage: runtime.latestFromUsage,
     lastOutputTokens: runtime.lastOutputTokens,
-    pending: [...runtime.pending.entries()].slice(-256),
+    // Only experimental evicts at 256, in upstream ingress registration.
+    pending: [...runtime.pending.entries()],
     recalledThisTurn: [...runtime.recalledThisTurn],
     lastRead: [...runtime.lastRead.entries()].slice(-1024),
     observedModelFps: runtime.observedModelFps,
+    observedUserFps: runtime.observedUserFps,
+    observedHistory: runtime.observedHistory,
+    observedProjection: runtime.observedProjection,
+    deferredGrant: runtime.noticeFingerprint && !runtime.grant ? runtime.deferredGrant : undefined,
+    failedReadSteps: runtime.failedReadSteps?.size ? [...runtime.failedReadSteps] : undefined,
+    archiveReadSteps: runtime.archiveReadSteps?.size ? [...runtime.archiveReadSteps] : undefined,
     pendingReadSteps: runtime.pendingReadSteps,
+    bridgeTools: runtime.bridgeTools?.size ? [...runtime.bridgeTools] : undefined,
+    hookReceipts: runtime.hookReceipts?.size ? [...runtime.hookReceipts] : undefined,
+    bridgeUsageEcho: runtime.bridgeUsageEcho,
     sealedOuterCallIds: runtime.sealedOuterCallIds,
     wireFingerprint: runtime.wireFingerprint,
+    stepFingerprint: runtime.stepFingerprint,
     cutUsage: runtime.cutUsage,
     foldRejections: runtime.foldRejections,
     appendOnly: runtime.appendOnly,
-    maxTurnGrowth: runtime.maxTurnGrowth,
+    appendOnlyReason: runtime.appendOnlyReason,
     observedCache: runtime.observedCache,
     checkpoint: runtime.checkpoint,
     meteredRequest: runtime.meteredRequest,
@@ -487,38 +547,47 @@ export function serializePenroRuntime(runtime: PenroRuntimeController, activeMod
   return JSON.stringify(blob);
 }
 
-/**
- * Exact port of `PenroSessionController.rebaseSurface` (`penro-fold.js` lines 279–285):
- * Invalidates active grant and rebases both `runtime.latest` (when provider-sourced)
- * and `policy.est.prevLatest` by `deltaTokens` after a local surface cut or stage fold.
- */
-export function rebasePenroSurface(runtime: PenroRuntimeController, deltaTokens: number): void {
+// DSH invalidates the grant on every surface change. The serialized grant
+// carries wire fingerprints and cannot be copied from a live controller.
+export function retainSurface(runtime: PenroRuntimeController, controller: PenroSessionController): void {
   runtime.grant = null;
-  if (runtime.latestFromUsage && runtime.latest > 0) {
-    runtime.latest = Math.max(1, runtime.latest + deltaTokens);
-    runtime.policy.onSurfaceDelta(deltaTokens);
-  }
+  runtime.latest = controller.latest;
+  runtime.latestFromUsage = controller.latestFromUsage;
+  runtime.lastOutputTokens = controller.lastOutputTokens;
 }
 
-/**
- * Exact port of `PenroSessionController.observe` usage update (`penro-fold.js` lines 317–330):
- * Resets step baseline on the heuristic-to-provider transition (`!latestFromUsage` -> `true`)
- * so the scale change cannot inject an artificial burst delta, and records `lastOutputTokens`
- * for proportional `ewmaCompactOut` attribution on `fold`.
- */
+export function rebasePenroSurface(runtime: PenroRuntimeController, deltaTokens: number): void {
+  const controller = observer(runtime);
+  controller.rebaseSurface(deltaTokens, { surface: { contentGeneration: 0 } });
+  retainSurface(runtime, controller);
+}
+
+// Usage arrives separately from the assistant payload. Share only the policy
+// so observing the bill cannot advance a real step or expire pending reads.
 export function observeProviderUsage(
   runtime: PenroRuntimeController,
-  promptTokens: number,
-  outputTokens: number
+  usageOrPrompt: number | {
+    inputTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    outputTokens?: number;
+    totalTokens?: number;
+  },
+  outputTokens?: number
 ): void {
-  runtime.lastOutputTokens =
-    Number.isFinite(outputTokens) && outputTokens > 0 ? Math.round(outputTokens) : undefined;
-  if (Number.isFinite(promptTokens) && promptTokens > 0) {
-    if (!runtime.latestFromUsage) {
-      runtime.policy.resetStepBaseline();
-    }
-    runtime.latest = Math.round(promptTokens);
-    runtime.latestFromUsage = true;
+  const usage = typeof usageOrPrompt === "number" ? { inputTokens: usageOrPrompt, outputTokens } : usageOrPrompt;
+  const controller = new PenroSessionController({}, runtime.state ?? {}, {});
+  controller.policy = runtime.policy;
+  controller.latestFromUsage = runtime.latestFromUsage;
+  controller.lastOutputTokens = runtime.lastOutputTokens;
+  controller.observe({
+    type: "assistant/message",
+    data: { message: { content: [] }, usage },
+  }, { surface: { contentGeneration: 0 } });
+  runtime.lastOutputTokens = controller.lastOutputTokens;
+  if (controller.latestSurfaceGen !== undefined) {
+    runtime.latest = controller.latest;
+    runtime.latestFromUsage = controller.latestFromUsage;
     runtime.usageAnchor = runtime.meteredRequest && {
       ...runtime.meteredRequest,
       prompt: runtime.latest,
@@ -527,17 +596,49 @@ export function observeProviderUsage(
   }
 }
 
+// DSH combines all archive operands into one miss per completed assistant
+// step. A corrected result or late nested dispatch can finish in a later
+// process, so retain that boundary even across separate observeReads calls.
+class ReceiptObserver extends PenroSessionController {
+  private readingStep?: number;
+
+  constructor(state: PenroRuntimeState, private readonly archiveSteps: Set<number>, engine: object, pairing: object) {
+    super(engine, state, pairing);
+  }
+
+  override observeReads(messages: unknown[], step: number, session: unknown): void {
+    this.readingStep = step;
+    try {
+      super.observeReads(messages, step, session);
+    } finally {
+      this.readingStep = undefined;
+    }
+  }
+
+  override recordArchiveMiss(source?: string): void {
+    if (this.readingStep !== undefined) {
+      if (this.archiveSteps.has(this.readingStep)) return;
+      this.archiveSteps.add(this.readingStep);
+    }
+    super.recordArchiveMiss(source);
+  }
+}
+
 // Wire events and provider billing arrive separately. Share the live maps
 // with the DSH controller so expiry and reread outcomes follow its policy.
 // `state` carries `frozen` (upstream state.frozen) and `preset` so
 // recordArchiveMiss/recordReread/expireOffloads follow the live preset.
-function observer(runtime: PenroRuntimeController) {
+export function observer(runtime: PenroRuntimeController, engine: object = {}, pairing: object = {}) {
   if (!runtime.state) runtime.state = { preset: runtime.preset ?? runtime.policy.settings.preset };
   runtime.state.preset = runtime.policy.settings.preset;
   runtime.state.frozen = runtime.frozen;
-  const controller = new PenroSessionController({}, runtime.state, {});
+  // DSH captures the host meter in its constructor, before the first read.
+  const controller = new ReceiptObserver(runtime.state, runtime.archiveReadSteps ??= new Set(), engine, pairing);
   Object.assign(controller, runtime.foldRejections);
   controller.steps = runtime.steps;
+  controller.latest = runtime.latest;
+  controller.latestFromUsage = runtime.latestFromUsage;
+  controller.lastOutputTokens = runtime.lastOutputTokens;
   controller.pending = runtime.pending;
   controller.recalledThisTurn = runtime.recalledThisTurn;
   controller.lastRead = runtime.lastRead;
@@ -545,10 +646,17 @@ function observer(runtime: PenroRuntimeController) {
   return controller;
 }
 
+export function foldPaused(runtime: PenroRuntimeController): boolean {
+  return observer(runtime).foldPaused();
+}
+
 export function retainFoldRejections(runtime: PenroRuntimeController, controller: PenroSessionController): void {
   const { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep } = controller;
   runtime.foldRejections = { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep };
-  if (controller.foldPaused()) runtime.grant = null;
+  if (controller.foldPaused()) {
+    runtime.grant = null;
+    runtime.deferredGrant = undefined;
+  }
 }
 
 export function recordArchiveRejection(runtime: PenroRuntimeController): void {
@@ -557,13 +665,22 @@ export function recordArchiveRejection(runtime: PenroRuntimeController): void {
   retainFoldRejections(runtime, controller);
 }
 
-export function observeNewUserTurn(runtime: PenroRuntimeController): void {
-  runtime.maxTurnGrowth = 0;
+export function recordBundledFoldRejection(runtime: PenroRuntimeController): void {
   const controller = observer(runtime);
+  controller.recordFoldRejection("Fold must be called alone", controller.foldPaused());
+  retainFoldRejections(runtime, controller);
+}
+
+export function observeNewUserTurn(runtime: PenroRuntimeController, controller: PenroSessionController = observer(runtime)): void {
+  runtime.failedReadSteps?.clear();
+  runtime.archiveReadSteps?.clear();
+  runtime.bridgeTools?.clear();
+  runtime.bridgeUsageEcho = undefined;
   controller.observe({ type: "turn/start" });
   retainFoldRejections(runtime, controller);
   runtime.grant = null;
-  runtime.lastOutputTokens = undefined;
+  if (isPaused(controller.state)) return;
+  runtime.lastOutputTokens = controller.lastOutputTokens;
   runtime.midTurnCharges = [];
   runtime.midTurnAfterTokens = null;
   runtime.noticeFingerprint = undefined;
@@ -571,94 +688,319 @@ export function observeNewUserTurn(runtime: PenroRuntimeController): void {
 }
 
 export function observeNativeCompaction(runtime: PenroRuntimeController): void {
+  runtime.nativeCompacted = true;
+  // observedHistory already represents the newly accepted, compacted input.
+  runtime.observedProjection = undefined;
+  runtime.failedReadSteps?.clear();
+  runtime.bridgeUsageEcho = undefined;
   const stats = runtime.state ??= {};
   stats.nativeCompactions = (stats.nativeCompactions ?? 0) + 1;
   const controller = observer(runtime);
   controller.onNativeCompacted();
   retainFoldRejections(runtime, controller);
-  runtime.maxTurnGrowth = 0;
-  runtime.grant = null;
-  runtime.latest = controller.latest;
-  runtime.latestFromUsage = controller.latestFromUsage;
-  runtime.lastOutputTokens = controller.lastOutputTokens;
+  retainSurface(runtime, controller);
   runtime.noticeFingerprint = undefined;
   runtime.meteredRequest = undefined;
   runtime.cutUsage = undefined;
   runtime.usageAnchor = undefined;
 }
 
-function normalizedCalls(modelParts: GeminiPart[], shadowDir: string) {
+// A native summary may replace a prefix while retaining the last few tool
+// rounds. Find the longest previously observed suffix now at the front.
+function retainedOffset(previous: string[], current: string[]): number {
+  const start = Math.max(0, previous.length - current.length);
+  for (let offset = start; offset < previous.length; offset++) {
+    if (previous[offset] !== current[0]) continue;
+    let i = offset + 1;
+    while (i < previous.length && previous[i] === current[i - offset]) i++;
+    if (i === previous.length) return offset;
+  }
+  return previous.length;
+}
+
+function readArguments(args: Record<string, unknown> | undefined) {
+  const input = canonicalToolArgs(args);
+  // DSH tokenizes unrecognized fields. Remove translated aliases to keep a
+  // literal path with spaces intact and a grep pattern out of file reuse.
+  if (input.Query !== undefined) input.query ??= input.Query;
+  for (const alias of ["Path", "AbsolutePath", "TargetFile", "FilePath", "absolutePath",
+    "targetFile", "CommandLine", "commandLine", "cmd", "Query"]) delete input[alias];
+  return input;
+}
+
+function normalizedCalls(modelParts: GeminiPart[]) {
   const content = modelParts.flatMap(part => {
     if (!part.functionCall) return [];
     const { name, args, id } = part.functionCall;
-    const { Path, AbsolutePath, TargetFile, CommandLine, Query, ...other } = args ?? {};
-    const direct = Path ?? AbsolutePath ?? TargetFile ?? other.path;
-    if (typeof direct === "string" && direct === shadowDir) return [];
     return [{
-      type: "tool-call", id,
-      name: name === "mcp_agy-live-compact_spine_context" ? "live_compact_context" :
-        name === "grep_search" ? "grep" : canonicalToolName(name),
-      arguments: { ...other, path: direct, command: CommandLine ?? other.command, query: Query ?? other.query },
+      type: "tool-call", id: id?.trim(),
+      name: isSpineContextTool(name) ? "live_compact_context" :
+        name === "grep_search" ? "grep" : name === "shell_exec" ? "shell" : canonicalToolName(name),
+      arguments: readArguments(args),
     }];
   });
   return { content };
 }
 
-/** Observe a model step once. With stable IDs, wait for every matching tool
- * receipt before counting successful file reads (including late receipts). */
-export function observeAssistantSteps(
-  runtime: PenroRuntimeController, contents: GeminiContent[], fingerprints: string[], shadowDir: string,
-) {
-  const controller = observer(runtime);
-  const { responseCallByPart } = pairToolResponses(contents);
-  const receipts = new Map<number, Map<string, boolean>>();
-  for (const [position, call] of responseCallByPart) {
-    const [row, part] = position.split(":").map(Number);
-    const body = contents[row!]!.parts[part!]!.functionResponse!.response;
-    const errors = receipts.get(call.index) ?? new Map<string, boolean>();
-    errors.set(call.id, Boolean(body?.error || body?.isError || (typeof body?.exitCode === "number" && body.exitCode !== 0)));
-    receipts.set(call.index, errors);
+// Hook transcripts omit nested dispatches. If a sibling is still pending,
+// retain only parsed operands for DSH to combine with the other reads later.
+function deferredReads(events: Dispatch[], shadowDir: string): Dispatch[] {
+  const unavailable = failedCalls(events);
+  const reads: Dispatch[] = [];
+  for (const { type, data } of events) {
+    const id = data.subCallId ?? data.callId;
+    if (type !== "tool/ptc-dispatch" || typeof id !== "string" || !id || unavailable.has(id)) continue;
+    unavailable.add(id);
+    if (typeof data.name !== "string" || data.name === "live_compact_context" || data.name === "penro_context") continue;
+    const args = data.arguments && typeof data.arguments === "object" && !Array.isArray(data.arguments)
+      ? readArguments(data.arguments as Record<string, unknown>) : data.arguments;
+    const paths = collectReadTargets(data.name, args, shadowDir);
+    if (paths.length) reads.push({
+      type, data: { rootCallId: data.rootCallId ?? data.callId, subCallId: id, name: "read", arguments: { paths } },
+    });
   }
-  const waiting = new Map(runtime.pendingReadSteps);
-  const pending: Array<[string, number]> = [];
-  const observed: string[] = [];
-  for (const [index, msg] of contents.entries()) {
-    if (msg.role !== "model" || msg.parts.some(p => p.functionResponse)) continue;
-    const fp = fingerprints[index]!;
-    const isNew = runtime.observedModelFps[observed.length] !== fp;
-    const key = observed.length + ":" + fp;
-    observed.push(fp);
-    const step = waiting.get(key);
-    if (!isNew && step === undefined) continue;
-    const message = normalizedCalls(msg.parts, shadowDir);
-    if (isNew) controller.observe({ type: "assistant/message", seq: index, data: { message } });
-    if (!message.content.length || runtime.preset === "paper-v1" || message.content.some(call => !call.id)) continue;
-    const matched = receipts.get(index);
-    if (!matched || !message.content.every(call => matched.has(call.id!))) {
-      pending.push([key, step ?? controller.steps]);
-      continue;
-    }
-    const results = [...matched].map(([toolCallId, isError]) => ({ toolCallId, isError }));
-    withShadowDirectory(shadowDir, () => controller.observeReads([message, ...results], step ?? controller.steps, undefined));
-  }
-  runtime.observedModelFps = observed;
-  runtime.pendingReadSteps = pending.slice(-1024);
-  runtime.steps = controller.steps;
+  return reads;
 }
 
-export function recordRecallFeedback(runtime: PenroRuntimeController, target: string, source?: string): void {
-  // Upstream execute("read") counts feedback only after a successful read.
-  // Callers invoke this helper only on success, mirroring upstream ordering.
-  const controller = observer(runtime);
-  if (runtime.policy.settings.preset === "latest") {
-    if (source?.startsWith("ingress:")) controller.recordReread(source);
-    else if (source) controller.recordArchiveMiss(source);
+// A completed receipt can be redelivered after a genuine user turn has
+// cleared the pending calls. Keep only its digest, never the dispatch payload.
+function acceptHookReceipt(
+  runtime: PenroRuntimeController, callId: string, stepIdx: number | undefined, dispatches: Dispatch[],
+) {
+  if (stepIdx === undefined || !Number.isSafeInteger(stepIdx) || stepIdx < 0) return true;
+  const key = sha256Hex(JSON.stringify([callId, stepIdx, canonicalJsonValue(dispatches)]));
+  const receipts = runtime.hookReceipts ??= new Set();
+  if (receipts.has(key)) return false;
+  if (receipts.size >= 1024) receipts.delete(receipts.values().next().value!);
+  receipts.add(key);
+  return true;
+}
+
+export function deferBridgeToolObservation(
+  runtime: PenroRuntimeController, callId: string, dispatches: Dispatch[], offloaded: boolean,
+  shadowDir = "", stepIdx?: number,
+): void {
+  if (!callId || runtime.frozen || runtime.state?.enabled === false) return;
+  if (!acceptHookReceipt(runtime, callId, stepIdx, dispatches)) return;
+  const tools = runtime.bridgeTools ??= new Map<string, BridgeTool>();
+  const previous = tools.get(callId);
+  const hookStep = stepIdx ?? null;
+  if (previous?.hookStep === hookStep ||
+      (typeof previous?.hookStep === "number" && (stepIdx === undefined || stepIdx < previous.hookStep))) return;
+  const tool = previous?.hookStep === undefined ? previous ?? {} : {};
+  tool.hookStep = hookStep;
+  // Experimental stores a discount counter, never an assistant step.
+  if (offloaded && runtime.preset !== "experimental") {
+    const target = "ingress:" + callId;
+    if (tool.step === undefined) tool.registeredAt = runtime.pending.get(target);
+    else if (runtime.pending.has(target)) runtime.pending.set(target, tool.step);
+  }
+  tools.set(callId, tool);
+  if (runtime.preset === "paper-v1" || !dispatches.length || tool.success === false) return;
+  const reads = deferredReads(dispatches.filter(({ data }) => (data.rootCallId ?? data.callId) === callId), shadowDir);
+  if (!reads.length) return;
+  if (tool.step === undefined || tool.success === undefined) {
+    tool.reads = reads;
     return;
   }
-  const base = target.split("#")[0]!;
-  const key = base.startsWith("ingress:") ? base : "ingress:" + base;
-  if (base.startsWith("ingress:") || runtime.pending.has(key)) controller.recordReread(key);
-  else controller.recordArchiveMiss();
+  if (!tool.runCode) return;
+  const step = tool.step;
+  const pending = runtime.pendingReadSteps?.find(row => row[1] === step);
+  if (pending) {
+    (pending[2] ??= []).push(...reads);
+    return;
+  }
+  // The complete outer result arrived first. Learn only the previously
+  // unavailable nested evidence, without replaying the assistant or siblings.
+  const message = { content: [{ type: "tool-call", id: callId, name: "run_code", arguments: {} }] };
+  withShadowDirectory(shadowDir, () => observer(runtime).observeReads([message], step, { snapshotEvents: () => reads }));
+}
+
+/** Replay only unseen events. A late parallel result completes its original
+ * step in arrival order. Turn boundaries retire unfinished groups immediately. */
+export function observeAssistantSteps(
+  runtime: PenroRuntimeController, contents: GeminiContent[], fingerprints: string[], shadowDir: string,
+  newUserIndex?: number, isRealUserPrompt?: (message: GeminiContent) => boolean,
+  ptcDispatches?: Dispatch[],
+  onAssistant?: (index: number, echo?: BridgeUsageEcho) => void,
+  hookStepIdx?: number,
+) {
+  const controller = observer(runtime);
+  const paused = isPaused(controller.state);
+  const pairing = paused ? undefined : pairToolResponses(contents);
+  const tools = runtime.bridgeTools ??= new Map<string, BridgeTool>();
+  if (paused) tools.clear();
+  const failed = runtime.failedReadSteps ??= new Map<string, number>();
+  if (paused) failed.clear();
+  const modelKeys = new Map<number, string>();
+  // A Bridge request can contain several previously unseen model steps.
+  // Do not expire a Hook trial while replaying steps before its issuance.
+  const deferred = new Map<string, number>();
+  for (const [id, tool] of tools) {
+    if (tool.registeredAt === undefined) continue;
+    const target = "ingress:" + id;
+    if (runtime.pending.get(target) !== tool.registeredAt) continue;
+    deferred.set(target, tool.registeredAt);
+    runtime.pending.delete(target);
+  }
+  function restoreTrials() {
+    for (const [target, step] of deferred) {
+      if (!runtime.pending.has(target)) runtime.pending.set(target, step);
+    }
+    deferred.clear();
+  }
+  let modelOffset = 0;
+  let priorUsers = runtime.observedUserFps;
+  if (runtime.nativeCompacted) {
+    runtime.nativeCompacted = undefined;
+    const models = fingerprints.filter((_, i) => contents[i]!.role === "model" &&
+      (!contents[i]!.parts.some(p => p.functionResponse) || isMixedToolResponse(contents[i]!)));
+    modelOffset = retainedOffset(runtime.observedModelFps, models);
+    if (isRealUserPrompt && priorUsers) {
+      const users = fingerprints.filter((_, i) => isRealUserPrompt(contents[i]!));
+      priorUsers = priorUsers.slice(retainedOffset(priorUsers, users));
+    }
+  }
+  const waiting = new Map(runtime.pendingReadSteps?.map(row => [row[0], row]));
+  const observed: string[] = [];
+  type ReadStep = NonNullable<ReturnType<typeof controller.readSteps.get>>;
+  const pending = new WeakMap<ReadStep, PendingRead>();
+  const users: string[] = [];
+  let newTurn = false;
+  withShadowDirectory(shadowDir, () => {
+    for (const [index, msg] of contents.entries()) {
+      // A host can put the last tool receipt and the next task in one
+      // message. Finish that tool step before turn/start retires it.
+      const hasReceipt = msg.parts.some(part => part.functionResponse);
+      if (hasReceipt) {
+        for (const [partIndex, part] of msg.parts.entries()) {
+          const call = pairing?.responseCallByPart.get(index + ":" + partIndex);
+          if (!call) continue;
+          const group = controller.readSteps.get(call.id);
+          const message = { toolCallId: call.id, isError: isGeminiToolError(part.functionResponse?.response) };
+          const failureKey = modelKeys.get(call.index) + ":" + call.id;
+          const tool = tools.get(call.id);
+          const hookReads = index === contents.length - 1 && call.name === "run_code" &&
+            !message.isError && ptcDispatches?.length ? ptcDispatches : undefined;
+          if (!group) {
+            // A corrected failure can arrive after the step was settled.
+            // Only the matching call is new evidence. A replay must neither
+            // bill the model again nor relearn its successful siblings.
+            const failedStep = failed.get(failureKey);
+            if (!message.isError && failedStep !== undefined) {
+              failed.delete(failureKey);
+              const parts = contents[call.index]!.parts.filter(p => p.functionCall?.id?.trim() === call.id);
+              const session = hookReads && { snapshotEvents: () => hookReads };
+              controller.observeReads([normalizedCalls(parts), message], failedStep, session);
+              if (tool?.step === failedStep) {
+                tool.success = true;
+                if (hookReads) tool.hookStep = hookStepIdx ?? null;
+              }
+              continue;
+            }
+            // The lease may have ended after Bridge saw the outer result but
+            // before its Hook delivered the nested reads.
+            if (hookReads && tool?.success && tool.hookStep === undefined) {
+              deferBridgeToolObservation(runtime, call.id, hookReads, false, shadowDir, hookStepIdx);
+            }
+            continue;
+          }
+          if (message.isError) failed.set(failureKey, group.step);
+          else failed.delete(failureKey);
+          const entry = pending.get(group)!;
+          if (tool?.step === group.step) {
+            tool.success = !message.isError;
+            if (tool.runCode && tool.success && tool.reads) (entry[2] ??= []).push(...tool.reads);
+            delete tool.reads;
+          }
+          // Hook dispatch evidence belongs only to its trailing result, even
+          // when an earlier run_code in this transcript reused the outer ID.
+          if (hookReads && acceptHookReceipt(runtime, call.id, hookStepIdx, hookReads)) {
+            if (tool) tool.hookStep = hookStepIdx ?? null;
+            const events = group.remaining.size > 1 ? deferredReads(hookReads, shadowDir) : hookReads;
+            const siblings = entry[2]?.filter(event => event.data.rootCallId !== call.id) ?? [];
+            entry[2] = [...siblings, ...events];
+          }
+          const session = entry[2] && { snapshotEvents: () => entry[2] };
+          controller.observe({ type: "tool/result", seq: index, data: { message } }, session);
+        }
+      }
+      if (index === newUserIndex || isRealUserPrompt?.(msg)) {
+        const fp = fingerprints[index]!;
+        const changed = priorUsers ? priorUsers[users.length] !== fp : !runtime.observedModelFps.length;
+        users.push(fp);
+        newTurn = newUserIndex !== undefined && index <= newUserIndex && changed;
+        // Inserting a host reminder can shift the raw anchor index without
+        // adding a genuine turn. Older snapshots only have that raw anchor.
+        if (newTurn || (index === newUserIndex && !priorUsers)) {
+          restoreTrials();
+          observeNewUserTurn(runtime, controller);
+        }
+        continue;
+      }
+      if (msg.role !== "model" || (hasReceipt && !isMixedToolResponse(msg))) continue;
+      const fp = fingerprints[index]!;
+      // A replacement transcript can reuse both the call ID and the exact
+      // same model payload under a different genuine prompt.
+      const previous = modelOffset + observed.length;
+      const isNew = newTurn || runtime.observedModelFps[previous] !== fp;
+      const key = observed.length + ":" + fp;
+      modelKeys.set(index, key);
+      observed.push(fp);
+      const prior = isNew ? undefined : waiting.get(previous + ":" + fp);
+      // Session usage is displayed during a pause. Only policy observations
+      // below this callback are suspended, as in DSH's session/event handler.
+      if (isNew) {
+        const echo = runtime.bridgeUsageEcho;
+        runtime.bridgeUsageEcho = undefined;
+        onAssistant?.(index, previous === runtime.observedModelFps.length ? echo : undefined);
+      }
+      if (paused || (!isNew && !prior)) continue;
+      const message = normalizedCalls(msg.parts);
+      if (!prior) {
+        for (const call of message.content) {
+          if (!call.id) continue;
+          const queued = tools.get(call.id);
+          const tool = queued?.step === undefined ? queued ?? {} : {};
+          tool.step = controller.steps + 1;
+          tool.runCode = call.name === "run_code";
+          const target = "ingress:" + call.id;
+          if (deferred.delete(target) && !runtime.pending.has(target)) runtime.pending.set(target, tool.step);
+          delete tool.registeredAt;
+          tools.set(call.id, tool);
+        }
+      }
+      // Rebuild a partially delivered group through DSH's own observe()
+      // without advancing the live step or expiring its pending trials.
+      const recipient = prior ? new PenroSessionController({}, runtime.state ?? {}, {}) : controller;
+      if (prior) {
+        recipient.policy = controller.policy;
+        recipient.readSteps = controller.readSteps;
+        recipient.steps = prior[1] - 1;
+      }
+      recipient.observe({ type: "assistant/message", seq: index, data: { message } });
+      const lastId = message.content.at(-1)?.id;
+      const group = lastId && controller.readSteps.get(lastId);
+      if (group && group.messages[0] === message) {
+        pending.set(group, prior?.[2] ? [key, group.step, prior[2]] : [key, group.step]);
+      }
+    }
+  });
+  runtime.observedModelFps = observed;
+  if (isRealUserPrompt) runtime.observedUserFps = users;
+  runtime.pendingReadSteps = [...new Set(controller.readSteps.values())].map(group => pending.get(group)!);
+  if (deferred.size) {
+    restoreTrials();
+    if (controller.steps !== runtime.steps) controller.expireOffloads();
+  }
+  const unfinished = new Set(runtime.pendingReadSteps.map(row => row[1]));
+  for (const [id, tool] of tools) {
+    const stale = tool.step === undefined
+      ? controller.steps !== runtime.steps
+      : tool.step !== controller.steps && !unfinished.has(tool.step);
+    if (stale) tools.delete(id);
+  }
+  runtime.steps = controller.steps;
 }
 
 export { POLICY_PRIORS, PolicyController };

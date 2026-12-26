@@ -2,13 +2,19 @@ import type {
   DualProtocolGeminiPayload,
   GeminiContent,
   GeminiPart,
+  SessionRuntimeState,
 } from "../types.js";
+import { RESULT_ORDINAL } from "../types.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
 import { sha256Hex } from "../cutter/encoding.js";
-import { buildBoundedPreSlim, buildSendLess, decideThunder } from "../upstream/thunder.js";
-import { estimateTokens } from "../cutter/token-estimator.js";
-import { buildCard } from "../upstream/plan.js";
-import { formatGeminiToolResponseText } from "../cutter/gemini-surface-session.js";
-import { isCheckpointMessage, isHostSystemEnvelopeOnly } from "../economics/penro-fold.js";
+import { decideThunder } from "../upstream/thunder.js";
+import { buildThunderInput, estimateOfficialSummaryInput, preSlimOfficialInput } from "dsh:planner";
+import { messageText } from "../upstream/plan.js";
+import { createGeminiDshSession, estimateDshSurfaceMessage, isGeminiToolError, isMixedToolResponse, pairToolResponses } from "../cutter/gemini-surface-session.js";
+import { canReplayStoredPreview, extractToolResultEnvelope, rawCallBinding, sameToolName } from "../economics/penro-ingress.js";
+import { validArchiveId } from "../upstream/penro-ids.js";
+import { PRUNE_MARKER, pruneMarkerPositions } from "../upstream/prune-marker.js";
+import { prunedTextContradictsOriginal } from "../upstream/raw.js";
 
 /** DSH Live Compact 雷霆路径 (Thunder path), an experimental model summarization mode. */
 export interface ThunderState {
@@ -76,13 +82,6 @@ const SUMMARY_HEADER = "Write a continuation summary";
 const SUMMARY_WRAP_END = "Wrap your response in <summary></summary> tags.";
 const SUMMARY_BEGIN = "Begin your summary with the following line, verbatim";
 const SUMMARY_END = "End your summary with the following block, verbatim";
-
-interface ProjectedContent {
-  role: "user" | "assistant" | "tool";
-  text: string;
-  sourceRole: GeminiContent["role"];
-  hostEnvelope: boolean;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -168,7 +167,7 @@ function isSupportedPart(part: GeminiPart): boolean {
 function isSupportedContent(content: GeminiContent): boolean {
   if (!content || (content.role !== "user" && content.role !== "model")) return false;
   if (!Array.isArray(content.parts) || content.parts.length === 0) return false;
-  return content.parts.every(isSupportedPart);
+  return content.parts.every(isSupportedPart) && !isMixedToolResponse(content);
 }
 
 // AGY 1.6.x ships two native-compaction instruction families:
@@ -235,35 +234,25 @@ function matchCandidateTail(contents: GeminiContent[], checkpoint: boolean): Can
   return { history: contents.slice(0, -1), tail: contents.slice(-1) };
 }
 
-function projectSupportedContent(content: GeminiContent): ProjectedContent {
-  const parts = content.parts ?? [];
-  const hasFunctionResponse = parts.some((part) => part.functionResponse !== undefined);
-  if (hasFunctionResponse) {
-    const text = parts
-      .filter((part) => part.functionResponse !== undefined)
-      .map((part) => formatGeminiToolResponseText((part.functionResponse?.response ?? {}) as Record<string, unknown>))
-      .filter((part) => part.length > 0)
-      .join("\n");
-    return { role: "tool", text, sourceRole: content.role, hostEnvelope: false };
-  }
-  const text = parts
-    .filter((part) => part.thought !== true && typeof part.text === "string" && part.text.length > 0)
-    .map((part) => part.text as string)
-    .join("\n");
-  const role = content.role === "model" ? "assistant" : "user";
-  const hostEnvelope = role === "user" &&
-    (isHostSystemEnvelopeOnly(content) || isCheckpointMessage(content).isCheckpoint);
-  return { role, text, sourceRole: content.role, hostEnvelope };
-}
-
-function projectContent(content: GeminiContent): ProjectedContent | undefined {
-  return isSupportedContent(content) ? projectSupportedContent(content) : undefined;
+// Use the same tool message boundaries, shell rendering and reasoning blocks
+// as the meter. Host reminders cannot become the last user task.
+function summaryMessages(history: GeminiContent[]) {
+  const { events, session } = createGeminiDshSession(history, "summary");
+  return events.map(event => {
+    const message = session.deriveEventMessage(event)!;
+    const role = event.type === "user/message" && event.data.source ? "system" : String(message.role);
+    return { role, content: message.content };
+  });
 }
 
 function parseCompactionDirective(content: GeminiContent): string | undefined {
   if (content.role !== "user") return undefined;
   const text = plainText(content);
   if (text === undefined) return undefined;
+  return extractUserRequestDirective(text);
+}
+
+function extractUserRequestDirective(text: string): string | undefined {
   const match = /^<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>([\s\S]*)$/.exec(text.trim());
   if (!match) return undefined;
   const directive = match[1]?.trim();
@@ -273,29 +262,16 @@ function parseCompactionDirective(content: GeminiContent): string | undefined {
   return directive;
 }
 
-function extractUserRequestDirective(text: string): string | undefined {
-  const match = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(text);
-  if (!match) return undefined;
-  const directive = match[1]?.trim() ?? "";
-  return directive || undefined;
-}
-
-function isPluginNoticeText(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith("<live_compact_notice>") && trimmed.endsWith("</live_compact_notice>");
-}
-
-function selectTaskLine(history: ProjectedContent[]): string {
+function selectTaskLine(history: { role: string; content: unknown }[]): string {
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const item = history[index];
-    if (!item || item.role !== "user" || item.sourceRole !== "user") continue;
-    if (item.hostEnvelope || isPluginNoticeText(item.text)) continue;
-    const directive = extractUserRequestDirective(item.text);
-    if (directive !== undefined) return directive.slice(0, 500);
-    if (/<\/?USER_REQUEST>/.test(item.text)) continue;
-    const text = item.text.trim();
+    if (!item || item.role !== "user") continue;
+    const text = messageText(item).trim();
+    const directive = extractUserRequestDirective(text);
+    if (directive !== undefined) return directive;
+    if (/^<\/?USER_REQUEST>/.test(text)) continue;
     if (!text || /^<(?:SYSTEM_MESSAGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE)>/.test(text)) continue;
-    return text.slice(0, 500);
+    return text;
   }
   return "";
 }
@@ -329,11 +305,7 @@ export function rememberThunderPrefix(
   contents: readonly GeminiContent[],
   previousTokens: number,
 ): ThunderState {
-  const texts: string[] = [];
-  for (const content of contents) {
-    const projected = projectContent(content);
-    if (projected) texts.push(projected.text);
-  }
+  const texts = summaryMessages(contents.filter(isSupportedContent)).map(messageText);
   return {
     previous: texts.join("\n"),
     prefixTokens: Number.isFinite(previousTokens) ? previousTokens : 0,
@@ -356,16 +328,103 @@ function verifiedPrefix(next: string, prefix?: ThunderPrefix): string {
   return sha256Hex(text) === prefix.digest ? text : "";
 }
 
-export function compactSummaryHistory(history: GeminiContent[], windowLimit: number): GeminiContent {
-  const spans = history.map(projectSupportedContent);
-  const sourceText = spans.map(span => span.text).join("\n\n");
-  const card = buildCard(sourceText, "", spans);
-  const text = buildBoundedPreSlim({
-    taskLine: selectTaskLine(spans) || "Continue the current task.",
-    facts: [...(card.hardFacts ?? []), ...(card.missingFacts ?? [])],
-    uncovered: card.uncovered, sourceText, windowLimit, estimateTokens,
-  });
-  return { role: "user", parts: [{ text }] };
+// Restore only the local backup. The summary still sees the exact history
+// selected by the host, including any already pruned tool responses.
+export function restoreSummaryHistory(
+  history: GeminiContent[], store: ISpineStore, session: SessionRuntimeState,
+): GeminiContent[] {
+  const counts = new Map<string, number>();
+  let hasExcerpt = false;
+  for (const message of history) {
+    for (const part of message.parts) {
+      const id = (part.functionCall?.id ?? part.functionResponse?.id)?.trim();
+      if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+      const body = part.functionResponse?.response;
+      if (body && !hasExcerpt) hasExcerpt = ["output", "content", "result"].some(field =>
+        typeof body[field] === "string" && (body[field].includes(PRUNE_MARKER) ||
+          body[field].includes("[Live Compact ingress preview:")));
+    }
+  }
+  if (!hasExcerpt) return history;
+  const { responseCallByPart } = pairToolResponses(history);
+  const restore = (part: GeminiPart, index: number, position: number): GeminiPart => {
+    const result = part.functionResponse;
+    if (!result?.response) return part;
+    const paired = responseCallByPart.get(index + ":" + position);
+    const id = paired?.originalId;
+    // An ID-less response contributes no explicit ID to the count. The
+    // pairing must still resolve to exactly one issued call with a real ID.
+    if (!id || counts.get(id) !== (result.id?.trim() ? 2 : 1) || !validArchiveId("ingress", id)) return part;
+    const envelope = extractToolResultEnvelope(result.response);
+    const { field, text } = envelope;
+    if (!field || !text) return part;
+    const markers = pruneMarkerPositions(text);
+    const offset = markers[0];
+    const excerpt = markers.length === 1 && offset !== undefined &&
+      !!text.slice(0, offset).trim() && !!text.slice(offset + PRUNE_MARKER.length).trim();
+    if (!excerpt && !text.includes(`[shadow:ingress:${id}]\n[Live Compact ingress preview:`)) return part;
+    const call = history[paired.index]!.parts.find(p => p.functionCall?.id?.trim() === id)?.functionCall;
+    if (!call || !sameToolName(call.name, result.name)) return part;
+
+    // A Hook can record multiple steps for the same ID. Keep distinct
+    // verified bodies, counting matching ingress and raw copies only once.
+    const matches = new Set<string>();
+    const ingress = store.getScopedBlob("ingress:" + id, session.conversationId, false);
+    const ordinal = part[RESULT_ORDINAL] ?? 0;
+    if (ingress) {
+      const preview = canReplayStoredPreview(ingress, store, {
+        sessionState: session, callId: id, toolName: call.name, toolArgs: call.args,
+        rawText: ingress.rawText, explicitIsError: envelope.isError, resultValue: envelope.value, resultMeta: result.meta,
+        resultOrdinal: ordinal, resultFrom: index, resultPositions: [index],
+      });
+      if (preview === text) {
+        return { ...part, functionResponse: { ...result, response: { ...result.response, [field]: ingress.rawText } } };
+      }
+      if (preview && excerpt && !prunedTextContradictsOriginal(text, ingress.rawText)) matches.add(ingress.rawText);
+    }
+    if (!excerpt) return part;
+    const binding = rawCallBinding(call.name, call.args);
+    const isError = isGeminiToolError(result.response);
+    try {
+      for (const blob of store.listRawToolResults(session.conversationId, id)) {
+        if (!sameToolName(blob.toolName, call.name) || blob.isError !== isError) continue;
+        const meta = JSON.parse(blob.metaJson);
+        if (meta.rawCallBinding !== binding) continue;
+        if (meta.resultOrdinal !== undefined && meta.resultOrdinal !== ordinal) continue;
+        if (!prunedTextContradictsOriginal(text, blob.rawText)) matches.add(blob.rawText);
+      }
+    } catch {
+      // A corrupt sibling makes the candidate set unverifiable.
+      return part;
+    }
+    if (matches.size !== 1) return part;
+    const [original] = matches;
+    return { ...part, functionResponse: { ...result, response: { ...result.response, [field]: original } } };
+  };
+  return history.map((message, index) => ({
+    ...message, parts: message.parts.map((part, position) => restore(part, index, position)),
+  }));
+}
+
+export function compactSummaryHistory(history: GeminiContent[], windowLimit: number, tools?: unknown[], inputTokens?: number) {
+  const messages = summaryMessages(history);
+  const host = {
+    ctx: { tokenMeter: { estimateMessage: estimateDshSurfaceMessage } },
+    estimateOfficialSummaryInput,
+    recordDecision(state: { slimTokens: number }, decision: { slimTokens: number }) {
+      state.slimTokens = decision.slimTokens;
+    },
+  };
+  const state = { slimTokens: 0 };
+  const estimated = host.estimateOfficialSummaryInput(messages);
+  for (const message of messages) {
+    if (message.role === "user") message.content = extractUserRequestDirective(messageText(message)) ?? message.content;
+  }
+  const slim = preSlimOfficialInput.call(host, { messages, tools, inputTokens }, state, estimated, windowLimit);
+  return {
+    role: "user" as const, parts: [{ text: slim.messages[0].content[0].text }],
+    slimTokens: state.slimTokens, inputTokens: slim.inputTokens,
+  };
 }
 
 export function prepareThunder(
@@ -382,8 +441,8 @@ export function prepareThunder(
     return { kind: "passthrough", mode: "passthrough", payload, reason: detection.reason };
   }
 
-  const projected = detection.history.map(projectSupportedContent);
-  const texts = projected.map((item) => item.text);
+  const messages = summaryMessages(detection.history);
+  const texts = messages.map(messageText);
   const joined = texts.join("\n\n");
   const modelKind = options.modelKind ?? (process.env.SPINE_THUNDER_MODEL === "27b" ? "27b" : "flash");
   const prefixTokens = options.prefixTokens ?? options.state?.prefixTokens ?? options.prefix?.prefixTokens ?? 0;
@@ -393,7 +452,7 @@ export function prepareThunder(
     next: joined,
     modelKind,
     prefixTokens,
-    attachMaxTokens: options.attachMaxTokens ?? 80000,
+    attachMaxTokens: options.attachMaxTokens,
   });
 
   const nextState: ThunderState = {
@@ -405,10 +464,8 @@ export function prepareThunder(
     return { kind: "attach", mode: "attach", payload, nextState, reason: "Thunder path (attach): shared prefix meets the threshold" };
   }
 
-  const trunk = buildCard(joined, "", projected);
-  const facts = [...(trunk.hardFacts || []), ...(trunk.missingFacts || [])];
-  const taskLine = selectTaskLine(projected);
-  const slim = buildSendLess({ taskLine, uncovered: trunk.uncovered, facts });
+  const taskLine = selectTaskLine(messages).slice(0, 500);
+  const slim = buildThunderInput(messages, joined, taskLine);
   const slimContent: GeminiContent = { role: "user", parts: [{ text: slim }] };
   const nextContents = [slimContent, ...detection.tail];
   const nextPayload: DualProtocolGeminiPayload =

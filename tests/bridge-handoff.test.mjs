@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
-import { build } from "esbuild";
+import { buildHost } from "../scripts/build.mjs";
 
 const mixedDigest = "ab3baf98ad65896a80d644d3f09386aeb785bc332293eff5967ee4d3066809e6";
 
@@ -31,7 +31,7 @@ async function fixture(t) {
 
 test("only the mixed startup worker may be considered without a PID record", async t => {
   const { dir, port, health } = await fixture(t);
-  const result = await build({
+  const result = await buildHost({
     entryPoints: ["src/surfaces/bridge-manager.ts"], platform: "node", format: "esm", bundle: true, write: false,
   });
   const manager = await import("data:text/javascript;base64," + Buffer.from(result.outputFiles[0].contents).toString("base64"));

@@ -1,4 +1,4 @@
-# Verification results · agy-live-compact v1.3.1
+# Verification results · agy-live-compact v1.3.2
 
 [Chinese edition](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
@@ -6,7 +6,17 @@
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
 
-## Test environment and build
+## v1.3.2 adapter checks
+
+All 527 local tests across 42 files passed, with no skips. The host tests cover upstream tool registration, concurrent reads, session-scoped storage, paged restoration, card pricing and budget updates after a successful commit. The adapter matched the pinned engine in 2,592 scheduling decisions, 192 selection cases, 6,641 configuration checks and 65,664 replay protection checks. The protection checks evaluate 32,832 inputs before and after context replacement.
+
+The token meter passed all 32 checks. Another 108 calls across 12 local scenarios covered replay, changed history and native compaction.
+
+Build `fecdd931542dc385f6cbbbe8554e3b77515b0920ef98cca1c55e24fdcc65e54c` uses 29 JavaScript files checked byte for byte against [DSH Live Compact v1.3.2](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/de9520734916f03d8d2290aec3f5c01775ed43a4). Two local HTTP receivers accepted 30 synthetic requests. The Gemini API request shrank from 404,335 to 138,361 bytes after local cuts. The Code Assist request shrank from 404,360 to 138,380 bytes. Stage folding reduced separate requests from 135,393 to 93,192 bytes and from 135,413 to 93,211 bytes respectively.
+
+The native summary tests verified a successful streamed reply, a truncated reply, archive ownership, retries and recall through `fold:index`. The settings checks covered 30 locales and the two Bridge states. AGY provides 25 settings from the upstream panel. Agent takeover presets, forced summary models and native compaction retries belong to the DSH host. [Summary tests](../tests/summary-bridge.test.mjs) · [Settings tests](../tests/v13-settings.test.mjs)
+
+## v1.3.1 test environment and build
 
 The original Windows run used Node.js 24.22.1 and DSH Live Compact at `e48a8f404c15f4d06e39dce4675bfd4d94c0c956`. The App represented desktop clients in this run. [dsh-live-compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956)
 
@@ -194,7 +204,7 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-The build checks the Git blob IDs of 23 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
+The build checks the Git blob IDs of 29 upstream JavaScript modules against the source manifest and verifies the SHA-256 digest of `@deepseek-ai/dsh-token-meter` in `src/upstream/token-meter/estimate.js`. It checks the versions in `package.json`, `plugin.json` and the source manifest. The planner extracts upstream selection functions. The adapter handles session mapping, storage and tool names. [Build script](../scripts/build.mjs) · [Source manifest](../src/upstream/source.json) · [Planner](../scripts/planner.mjs)
 
 ### Upstream reference tests
 
@@ -408,7 +418,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.1 checkout with dependencies and test/helpers/hybrid.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.2 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

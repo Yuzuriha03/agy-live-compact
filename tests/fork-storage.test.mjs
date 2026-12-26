@@ -7,7 +7,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import { buildHost } from "../scripts/build.mjs";
 import { openSpineStore } from "../dist/agy-live-compact.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,7 +19,7 @@ function sha256(value) {
 // Exercise FileSpineStore through the public openSpineStore fallback without
 // depending on whether the current Node runtime ships node:sqlite.
 const jsonModule = await (async () => {
-  const bundled = await build({
+  const bundled = await buildHost({
     absWorkingDir: rootDir,
     stdin: {
       contents: 'export { openSpineStore } from "./src/storage/shadow-db.ts";',
@@ -110,6 +110,36 @@ test("json: a crashed writer's lock can be reclaimed without losing previously c
 });
 
 for (const backend of backends) {
+  test(`${backend.name}: raw grants retain one exact ancestor step and stay out of public pointers`, async t => {
+    await withTempDir(t, async dir => {
+      const store = await backend.open(dir, 1_000_000);
+      try {
+        const refId = "raw:call|item";
+        assert.ok(store.saveBlob({
+          conversationId: "grand", refId, kind: "cut", toolName: "read_file",
+          rawText: "inherited body", meta: { rawToolResult: true, stepIdx: 2 },
+        }).ok);
+        const blob = store.getScopedBlob(refId, "grand", false);
+        const grant = grantFor(blob, "grand", 2);
+        const link = { parentId: "grand", boundary: 4, grants: [grant] };
+        assert.deepEqual(store.recentArchivePointers("grand"), []);
+        assert.equal(store.saveForkLineage("wrong", { ...link, grants: [{ ...grant, step: 1 }] }), false);
+        assert.equal(store.saveForkLineage("parent", link), true);
+        assert.equal(store.saveForkLineage("child", { ...link, parentId: "parent" }), true);
+        assert.equal(store.getInheritedBlob("child", refId)?.rawText, blob.rawText);
+        assert.equal(store.getInheritedBlob("child", "call|item"), undefined);
+        const ingress = saveBlob(store, "grand", "ingress:call|item", "other body");
+        assert.equal(store.saveForkLineage("ambiguous", {
+          ...link, grants: [grant, grantFor(ingress, "grand", 3)],
+        }), false);
+        assert.ok(store.deleteBlob(refId, "grand"));
+        assert.equal(store.getInheritedBlob("child", refId), undefined);
+      } finally {
+        store.close();
+      }
+    });
+  });
+
   test(`${backend.name}: stale session snapshots and previous owners cannot alter a live Bridge lease`, async t => {
     await withTempDir(t, async dir => {
       const oldProcess = spawnSync(process.execPath, ["--version"], { windowsHide: true });

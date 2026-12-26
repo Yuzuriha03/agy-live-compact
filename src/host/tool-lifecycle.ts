@@ -40,7 +40,7 @@ export function setFoldProvider(runtime: PenroRuntimeController, value: unknown)
   state.provider = provider;
 }
 
-function foldRoute(runtime: PenroRuntimeController): string {
+export function foldRoute(runtime: PenroRuntimeController): string {
   return JSON.stringify([runtime.state?.provider ?? "antigravity", runtime.model]);
 }
 
@@ -136,7 +136,9 @@ export function readSealedOuterIds(runtime: PenroRuntimeController): string[] {
 
 export function sealOuterCallId(runtime: PenroRuntimeController, outerId?: string): void {
   if (!outerId) return;
-  runtime.sealedOuterCallIds = [...new Set([...readSealedOuterIds(runtime), outerId])].slice(-256);
+  // Like DSH's sealedOuterIds, a successful nested call stays sealed for
+  // the session even when many later programs have completed.
+  runtime.sealedOuterCallIds = [...new Set([...readSealedOuterIds(runtime), outerId])];
 }
 
 export function isToolCallSealed(runtime: PenroRuntimeController, exec?: ToolExecutionContext): boolean {

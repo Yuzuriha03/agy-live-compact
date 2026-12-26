@@ -1,62 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
-import { plannerSource } from "../scripts/planner.mjs";
+import { buildHost } from "../scripts/build.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const upstream = path.join(root, "src/upstream");
 
 async function importPlanner() {
-  const manifest = JSON.parse(readFileSync(path.join(upstream, "source.json"), "utf8"));
-  const sources = new Map();
-  for (const file of Object.keys(manifest.files)) {
-    sources.set(file, readFileSync(path.join(upstream, file), "utf8"));
-  }
-  const replaceOnce = (source, before, after) => {
-    assert.equal(source.split(before).length, 2);
-    return source.replace(before, () => after);
-  };
-  const host = {
-    name: "synthetic-host",
-    setup(builder) {
-      builder.onResolve({ filter: /^dsh:planner$/ }, () => ({ path: "index.js", namespace: "dsh" }));
-      builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => ({
-        contents: plannerSource(sources.get("index.js")), resolveDir: upstream,
-      }));
-      builder.onResolve({ filter: /^\.\/(penro-vault|shadow)\.js$/ }, ({ importer }) => {
-        if (importer === path.join(upstream, "penro-fold.js")) {
-          return { path: path.join(root, "src/host/fold-vault.ts") };
-        }
-        if (importer === path.join(upstream, "penro-ingress.js")) {
-          return { path: path.join(root, "src/host/ingress-vault.ts") };
-        }
-      });
-      builder.onLoad({ filter: /[\\/]upstream[\\/]penro-ingress\.js$/ }, () => {
-        let source = sources.get("penro-ingress.js");
-        source = replaceOnce(source, "const large = text.length",
-          "engine.thresholdTokens = threshold;\n  const large = text.length");
-        source = replaceOnce(source, "call live_compact_context {",
-          "call mcp_agy-live-compact_spine_context {");
-        return { contents: source, resolveDir: upstream };
-      });
-      builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => ({
-        contents: replaceOnce(sources.get("penro-vault.js"),
-          "lookup(session, key, resultSeq)", "session"),
-        resolveDir: upstream,
-      }));
-      builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {
-        let source = sources.get("penro-economics.js");
-        source = replaceOnce(source, "pending.root !== shadowDirectory()",
-          "pending.root !== session.shadowDir");
-        source = replaceOnce(source, "const root = shadowDirectory();",
-          "const root = session.shadowDir;");
-        return { contents: source, resolveDir: upstream };
-      });
-    },
-  };
-  const result = await build({
+  const result = await buildHost({
     absWorkingDir: root,
     entryPoints: ["src/cutter/gemini-planner.ts"],
     bundle: true,
@@ -64,7 +14,6 @@ async function importPlanner() {
     platform: "node",
     format: "esm",
     write: false,
-    plugins: [host],
   });
   return import("data:text/javascript;base64," +
     Buffer.from(result.outputFiles[0].contents).toString("base64"));

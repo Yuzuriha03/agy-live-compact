@@ -6,33 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "node:test";
-import { build } from "esbuild";
-import { plannerSource } from "../scripts/planner.mjs";
+import { buildHost } from "../scripts/build.mjs";
 
 const projectRoot = path.resolve(import.meta.dirname, "..");
-const upstreamDir = path.join(projectRoot, "src/upstream");
-const plannerCode = plannerSource(fs.readFileSync(path.join(upstreamDir, "index.js"), "utf8"));
-const testHostPlugin = {
-  name: "test-host",
-  setup(builder) {
-    builder.onResolve({ filter: /^dsh:planner$/ }, () => ({ path: "index.js", namespace: "dsh" }));
-    builder.onLoad({ filter: /.*/, namespace: "dsh" }, () => ({ contents: plannerCode, resolveDir: upstreamDir }));
-    builder.onResolve({ filter: /^\.\/(penro-vault|shadow)\.js$/ }, ({ importer }) => {
-      if (importer === path.join(upstreamDir, "penro-fold.js")) return { path: path.join(projectRoot, "src/host/fold-vault.ts") };
-      if (importer === path.join(upstreamDir, "penro-ingress.js")) return { path: path.join(projectRoot, "src/host/ingress-vault.ts") };
-    });
-    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, () => {
-      const source = fs.readFileSync(path.join(upstreamDir, "penro-vault.js"), "utf8");
-      return { contents: source.replace("lookup(session, key, resultSeq)", "session"), resolveDir: upstreamDir };
-    });
-    builder.onLoad({ filter: /[\\/]upstream[\\/]penro-economics\.js$/ }, () => {
-      let source = fs.readFileSync(path.join(upstreamDir, "penro-economics.js"), "utf8");
-      source = source.replace("pending.root !== shadowDirectory()", "pending.root !== session.shadowDir").replace("const root = shadowDirectory();", "const root = session.shadowDir;");
-      return { contents: source, resolveDir: upstreamDir };
-    });
-  },
-};
-const serverBundle = await build({
+const serverBundle = await buildHost({
   stdin: {
     contents: [
       "export { executeUpstreamContextTool } from './src/surfaces/mcp-server.ts';",
@@ -46,22 +23,20 @@ const serverBundle = await build({
   platform: "node",
   format: "esm",
   write: false,
-  plugins: [testHostPlugin],
 });
 const serverApi = await import(
   "data:text/javascript;base64," + Buffer.from(serverBundle.outputFiles[0].contents).toString("base64")
 );
 
-const mcpEntryBundle = await build({
+const mcpEntryBundle = await buildHost({
   entryPoints: [path.join(projectRoot, "src/surfaces/mcp-server.ts")],
   bundle: true,
   platform: "node",
   format: "esm",
   write: false,
-  plugins: [testHostPlugin],
 });
 
-const bundle = await build({
+const bundle = await buildHost({
   entryPoints: [path.resolve(import.meta.dirname, "../src/host/mcp-binding.ts")],
   bundle: true,
   platform: "node",
@@ -189,6 +164,20 @@ test("ambiguous fingerprint matches refuse instead of guessing latest session", 
   assert.equal(resolveMcpBinding(dir, args, {}), "conv_first");
   assert.equal(resolveMcpBinding(dir, args, {}), undefined);
   assert.equal(resolveMcpBinding(dir, {}, {}), undefined);
+});
+
+test("malformed or conflicting transport scopes cannot consume a pending session binding", t => {
+  const dir = tempDir(t);
+  const args = { action: "read", target: "official:stored" };
+  recordMcpBinding(dir, preTool("first", "receipt", "mcp_agy-live-compact_spine_context", args));
+  for (const meta of [
+    { conversationId: "" }, { callId: null }, { "agy-live-compact": { conversationId: 42 } },
+    { conversationId: "first", "agy-live-compact": { conversationId: "second" } },
+    { callId: "receipt", "agy-live-compact": { callId: "replacement" } },
+  ]) {
+    assert.throws(() => resolveMcpBinding(dir, args, meta), /Invalid|Conflicting/);
+  }
+  assert.equal(resolveMcpBinding(dir, args, { callId: "receipt" }), "first");
 });
 
 test("simultaneous parent and child calls with the same host call ID stay distinct", t => {

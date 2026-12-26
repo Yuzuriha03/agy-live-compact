@@ -2,12 +2,20 @@ import fs from "node:fs";
 import { loadSettings } from "../config/settings.js";
 import { decodeToolBuffer } from "../cutter/encoding.js";
 import { readTranscriptDelta } from "../cutter/token-estimator.js";
-import { commitIngress, evaluateIngressOffload, isRecallTool } from "../economics/penro-ingress.js";
-import { evaluateHookFoldNotice, resolvePostToolResult } from "../host/hook-fold.js";
+import {
+  commitIngress, completedPtcSearch, dispatchesFor, evaluateHookIngressOffload, ingressHint, isRecallTool,
+  outerResultBinding, ptcExclusionDigest,
+} from "../economics/penro-ingress.js";
+import { deferBridgeToolObservation, hydratePenroRuntime, serializePenroRuntime } from "../economics/penro-estimators.js";
+import { sha256Hex } from "../cutter/encoding.js";
+import { isGeminiToolError } from "../cutter/gemini-surface-session.js";
+import { evaluateHookFoldNotice, expireHookGrantOnUserInput, prepareHookReplay, resolvePostToolResult } from "../host/hook-fold.js";
+import { captureToolResults } from "../host/raw-results.js";
 import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { observeForkLineage } from "../host/fork-lineage.js";
-import { applySessionControl, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
+import { applySessionControl, clearSessionGrant, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
+import { recordL3Diagnostics } from "../host/penro-session.js";
 import { paused } from "../upstream/penro-controls.js";
 import { logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
 import { openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
@@ -38,46 +46,110 @@ function inferToolName(input: PostToolUseInput): string {
   return "tool_output";
 }
 
-function onToolResult(
+async function onToolResult(
   input: PostToolUseInput,
   sess: SessionRuntimeState,
   settings: LiveCompactSettings,
   store: ISpineStore
-): PostToolUseOutput {
-  const toolName = input.toolCall?.name?.trim() || inferToolName(input);
-  if (isRecallTool(toolName, input.toolCall?.args)) return {};
+): Promise<PostToolUseOutput> {
   const resolved = resolvePostToolResult(input);
-  if (!resolved || !resolved.text) return {};
+  if (!resolved) return {};
+  const toolName = input.toolCall?.name?.trim() || resolved.toolCall?.name || inferToolName(input);
+  const toolArgs = resolved.toolCall?.args ?? input.toolCall?.args;
   const rawText = resolved.text;
+  const replay = prepareHookReplay({
+    transcriptPath: input.transcriptPath, input, resolved, settings, sess, model: input.modelName, store,
+  });
+  if (paused(settings)) return {};
 
-  const callId = input.toolCall?.id?.trim() || `call_${input.stepIdx ?? sess.stepCountEst}`;
+  const bridgeActive = sess.gatewayActiveUntil > Date.now();
+  const stableId = input.toolCall?.id?.trim() || (resolved.toolCall?.hasExplicitId ? resolved.toolCall.id : undefined);
+  const callId = stableId || `call_${input.stepIdx ?? sess.stepCountEst}`;
+  const stepIdx = Number.isSafeInteger(input.stepIdx) && input.stepIdx! >= 0 ? input.stepIdx : undefined;
+  const recall = isRecallTool(toolName, toolArgs);
   const request = {
     callId,
     toolName,
-    toolArgs: input.toolCall?.args,
+    toolArgs,
     ptcDispatches: Array.isArray(input.ptcDispatches) ? input.ptcDispatches : undefined,
     rawText,
     explicitIsError: resolved.isError,
+    resultMeta: input.resultMeta,
     ...(resolved.resultValue ? { resultValue: resolved.resultValue } : {}),
     settings,
-    model: input.modelName,
+    model: bridgeActive ? undefined : input.modelName,
     sessionState: sess,
   };
-  const decision = evaluateIngressOffload(request);
-  let output = rawText;
-  if (decision.shouldArchive && decision.previewCard) {
-    const saved = commitIngress(store, request, decision, { stepIdx: input.stepIdx ?? sess.stepCountEst });
-    if (!saved) {
-      sess.totalTokensEst += decision.rawTokens;
-      return {};
-    }
-    output = decision.previewCard;
+  const decision = await evaluateHookIngressOffload(request);
+  const dispatches = dispatchesFor(request);
+  if (stableId && ingressHint(input.resultMeta) === "read" && toolName !== "run_code" &&
+      decision.readLike && !decision.shouldArchive) {
+    const binding = outerResultBinding(request);
+    store.updateCheckpoint(sess.conversationId, state => {
+      const reads = state.hookReadIngress ??= [];
+      if (!reads.includes(binding)) reads.push(binding);
+      if (reads.length > 256) reads.shift();
+    });
   }
-  sess.totalTokensEst += output === rawText ? decision.rawTokens : decision.previewTokens;
+  if (stableId && settings.ingressOffload && !decision.shouldArchive && dispatches.length) {
+    const digest = ptcExclusionDigest(stableId, toolArgs, rawText);
+    const search = completedPtcSearch(request, decision, dispatches, stepIdx);
+    store.updateCheckpoint(sess.conversationId, state => {
+      if (search) {
+        const searches = state.hookPtcSearches ??= [];
+        const prior = searches.find(entry => entry.binding === search.binding);
+        if (!prior) {
+          searches.push(search);
+          if (searches.length > 256) searches.shift();
+          return;
+        }
+        if (prior.stepIdx === stepIdx) return;
+        // Multiple Hook steps with identical outer bytes are ambiguous.
+      }
+      const exclusions = state.hookPtcExclusions ??= [];
+      if (!exclusions.includes(digest)) exclusions.push(digest);
+      if (exclusions.length > 256) exclusions.shift();
+    });
+  }
+  let output = rawText;
+  let newOffload = false;
+  if (!recall && decision.shouldArchive && decision.previewCard) {
+    const count = sess.archiveCount;
+    if (commitIngress(store, request, decision, { stepIdx })) {
+      output = decision.previewCard;
+      newOffload = sess.archiveCount > count;
+    }
+  }
+  if (output === rawText && settings.localCut && stableId) {
+    captureToolResults(store, sess.conversationId, [{
+      id: stableId, name: toolName, args: toolArgs, text: rawText, isError: resolved.isError, stepIdx,
+    }]);
+  }
+  if (bridgeActive && stableId && (newOffload || request.ptcDispatches?.length)) {
+    const runtime = hydratePenroRuntime(settings, undefined, undefined, undefined, sess.penroStateJson);
+    const failed = resolved.isError || isGeminiToolError(resolved.resultValue);
+    deferBridgeToolObservation(runtime, stableId, failed ? [] : dispatches, newOffload, settings.shadowDir, stepIdx);
+    sess.penroStateJson = serializePenroRuntime(runtime);
+  }
+  // A path can be announced before the first transcript write. Remember
+  // priced replays too, in case a retry arrives after the file disappears.
+  const missing = !input.transcriptPath || !sess.transcriptByteCursor || !fs.existsSync(input.transcriptPath);
+  if (!bridgeActive && (replay || missing)) {
+    const key = sha256Hex(JSON.stringify([stepIdx, callId, toolName, rawText]));
+    const fresh = store.updateCheckpoint(sess.conversationId, state => {
+      const seen = state.hookReceipts ??= [];
+      if (seen.includes(key)) return false;
+      seen.push(key);
+      if (seen.length > 256) seen.shift();
+      return true;
+    });
+    if (fresh && !replay) sess.totalTokensEst += output === rawText ? decision.rawTokens : decision.previewTokens;
+  }
+  if (recall) return {};
 
   const fold = evaluateHookFoldNotice({
-    transcriptPath: input.transcriptPath,
-    input,
+    store,
+    replay,
     outputResult: output,
     settings,
     sess,
@@ -87,6 +159,14 @@ function onToolResult(
   if (fold.surfaceGroupsJson !== undefined) sess.surfaceGroupsJson = fold.surfaceGroupsJson;
   if (fold.attachedNotice) {
     sess.lastFoldNoticeStep = sess.stepCountEst;
+    if (stableId) {
+      const digest = sha256Hex(JSON.stringify([stableId, fold.text]));
+      store.updateCheckpoint(sess.conversationId, state => {
+        const notices = state.hookNotices ??= [];
+        if (!notices.some(([key]) => key === digest)) notices.push([digest, output.length]);
+        if (notices.length > 256) notices.shift();
+      });
+    }
     output = fold.text;
   }
   return output === rawText ? {} : { overwriteResult: output };
@@ -123,16 +203,25 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     // Bridge already accounts for every visible message and provider usage.
     // Keep the cursor current for a later return to Hook-only operation.
     const bridgeActive = sess.gatewayActiveUntil > Date.now();
-    if (!bridgeActive) {
+    const active = effectiveSessionSettings(settings, conversationId);
+    // A real host invocation reopens a stored conversation even when
+    // compression is paused. A panel poll cannot claim this attachment.
+    if (!bridgeActive && (event === "session-start" || event === "pre-invocation") &&
+        recordL3Diagnostics(store, conversationId, { requests: 0 }, "hook", true)) {
+      clearSessionGrant(sess, active);
+    }
+    if (!bridgeActive && !paused(active)) {
       sess.totalTokensEst += delta.addedTokens;
       sess.stepCountEst += delta.addedSteps;
     }
 
     let output: PostToolUseOutput = {};
-    const active = effectiveSessionSettings(settings, conversationId);
-    if (event === "post-tool-use" && !paused(active)) {
-      if (!bridgeActive) sess.stepCountEst = Math.max(sess.stepCountEst, (input.stepIdx ?? 0) + 1);
-      output = onToolResult(input, sess, active, store);
+    if (event === "post-tool-use") {
+      if (!bridgeActive && !paused(active)) sess.stepCountEst = Math.max(sess.stepCountEst, (input.stepIdx ?? 0) + 1);
+      output = await onToolResult(input, sess, active, store);
+    }
+    if (event === "pre-invocation" && !bridgeActive && !paused(active) && input.transcriptPath) {
+      expireHookGrantOnUserInput(sess, active, input.transcriptPath);
     }
     store.upsertSessionState(sess);
     // Only the host's current user input can issue a session command. Do not

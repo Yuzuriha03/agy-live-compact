@@ -1,5 +1,22 @@
 declare module "*/upstream/penro-fold.js" {
   export const MAX_FOLD_CHANGES: number;
+  export interface FoldGroup {
+    start: number;
+    end: number;
+    id: string;
+    kind: "user" | "summary" | "work";
+    complete: boolean;
+    genuineUser?: boolean;
+    tokens: number;
+    seqs: number[];
+    messages: unknown[];
+    tool: boolean;
+  }
+  export function groupsOf(engine: unknown, session: unknown, pairing: unknown): FoldGroup[];
+  export function cue(text: string): string;
+  export function content(message: { content: Array<{ type: string; text?: string; name?: string; arguments?: string }> }): string;
+  export function rangeTitle(group: FoldGroup): string;
+  export function activeUserSeq(groups: Pick<FoldGroup, "kind" | "start" | "genuineUser">[]): number | undefined;
   export interface PenroFoldState {
     key?: string;
     preset?: string;
@@ -25,6 +42,13 @@ declare module "*/upstream/penro-fold.js" {
   }
   export class PenroSessionController {
     constructor(engine: unknown, state: Record<string, unknown>, pairing: unknown);
+    l3SinceAttach: {
+      requests: number;
+      evaluations: number;
+      notices: number;
+      submissions: number;
+      commits: number;
+    };
     pending: Map<string, number>;
     recalledThisTurn: Set<string>;
     routeKey: string;

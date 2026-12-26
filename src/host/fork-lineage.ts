@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "../cutter/encoding.js";
-import type { ForkGrant, ISpineStore } from "../storage/shadow-db.js";
+import { isForkRawOriginal, type ForkGrant, type ISpineStore } from "../storage/shadow-db.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
 
 type JsonRecord = Record<string, unknown>;
@@ -475,8 +475,10 @@ function parseMeta(raw: string): JsonRecord | undefined {
   }
 }
 
-function readVerifiedBlob(store: ISpineStore, ownerId: string, refId: string): VerifiedBlob | undefined {
-  if (!isArchiveRefId(refId)) return undefined;
+function readVerifiedBlob(store: ISpineStore, step: StepRow & { ownerId: string }, refId: string): VerifiedBlob | undefined {
+  const { ownerId } = step;
+  const raw = refId.startsWith("raw:");
+  if (!isArchiveRefId(raw ? "ingress:" + refId.slice(4) : refId)) return undefined;
   try {
     const blob = store.getScopedBlob(refId, ownerId, false);
     if (!blob || blob.refId !== refId) return undefined;
@@ -493,10 +495,31 @@ function readVerifiedBlob(store: ISpineStore, ownerId: string, refId: string): V
     if (!meta) return undefined;
     if (meta.target !== undefined && meta.target !== refId) return undefined;
     if (meta.sha256 !== undefined && meta.sha256 !== blob.sha256) return undefined;
+    if (raw && (!isForkRawOriginal(blob, step.idx) || originalToolText(step) !== blob.rawText)) return undefined;
     return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: sha256Hex(blob.metaJson), kind: blob.kind, meta };
   } catch {
     return undefined;
   }
+}
+
+// Only tool-result payloads (oneof 140) can prove raw ownership. Match all
+// text blocks in wire order, as penro-vault does for the durable event.
+function originalToolText(step: StepRow): string | undefined {
+  const payload = parseProtoFields(step.payload);
+  const result = singleField(payload, 140, 2);
+  if (!result || singleField(payload, 1, 0)?.varint !== TOOL_RESULT_STEP_TYPE) return;
+  const blocks = parseProtoFields(result.bytes).filter(field => field.num === 2);
+  if (!blocks.length) return;
+  const texts: string[] = [];
+  for (const block of blocks) {
+    if (block.wire !== 2) return;
+    const text = singleField(parseProtoFields(block.bytes), 1, 2);
+    if (!text) return;
+    const decoded = text.bytes.toString("utf8");
+    if (!Buffer.from(decoded).equals(text.bytes)) return;
+    texts.push(decoded);
+  }
+  return texts.join("\n");
 }
 
 function stepToolCallId(step: StepRow): string | undefined {
@@ -638,7 +661,7 @@ function buildGrants(
     const callId = stepToolCallId(step);
     const texts = stepResultTexts(step);
     const refs = pointerRefsInTexts(texts);
-    if (callId) refs.push("ingress:" + callId);
+    if (callId) refs.push("ingress:" + callId, "raw:" + callId);
     for (const refId of refs) {
       // One archive cannot identify two inherited occurrences of the same ID.
       if (seen.has(refId)) {
@@ -652,14 +675,15 @@ function buildGrants(
       const inherited = parentGrants.get(refId);
       if (step.ownerId !== parentId &&
           (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx)) continue;
-      const checked = readVerifiedBlob(store, step.ownerId, refId);
+      if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
+      const checked = readVerifiedBlob(store, step, refId);
       if (!checked || checked.ownerId !== step.ownerId) continue;
       if (step.ownerId !== parentId &&
           (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
 
       if (refId.startsWith("ingress:")) {
         if (!matchesIngressText(checked, step, texts)) continue;
-      } else {
+      } else if (!refId.startsWith("raw:")) {
         let cards = cardsByOwner.get(step.ownerId);
         if (!cards) {
           cards = collectCutCards(store, step.ownerId);

@@ -1,4 +1,4 @@
-# agy-live-compact v1.3.1 验收记录
+# agy-live-compact v1.3.2 验收记录
 
 [英文版](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -6,7 +6,17 @@
 
 各表按当时的构建和运行条件记录结果。请求缩短比较成功发出的正文所占字节数，预计节省按本地账本统计，供应商缓存命中和实际费用另需用量数据。下文的构建摘要用于定位原始样本。
 
-## 验收环境与构建
+## v1.3.2 适配层验收
+
+本地 42 个测试文件共 527 项，全部通过，零跳过。宿主接口测试覆盖上游工具注册、并发回读、会话存储隔离、历史分页恢复、卡片计价和提交成功后的预算更新。与固定版本的上游引擎直接对照，2,592 次调度判定、192 组选段、6,641 次配置检查和 65,664 次回放保护判定均无差异。保护判定使用 32,832 组输入，分别检查上下文替换前后的结果。
+
+词元计量的 32 项检查全部通过。另在 12 个本地场景中调用 108 次，覆盖历史回放、历史变更和原生压缩。
+
+构建 `fecdd931542dc385f6cbbbe8554e3b77515b0920ef98cca1c55e24fdcc65e54c` 采用的 29 份 JavaScript 文件均与 [DSH Live Compact v1.3.2](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/de9520734916f03d8d2290aec3f5c01775ed43a4) 逐字节一致。两个本地 HTTP 接收端共收到 30 条合成请求。小切后，Gemini API 请求从 404,335 字节降至 138,361 字节，Code Assist 请求从 404,360 字节降至 138,380 字节。另一组阶段折叠请求分别从 135,393 字节降至 93,192 字节、从 135,413 字节降至 93,211 字节。
+
+原生摘要测试覆盖流式成功回执、截断回执、归档归属、重复请求及通过 `fold:index` 定位原文。设置检查覆盖 30 种语言和 Bridge 的两种开关状态。AGY 面板接入上游 25 项设置。按智能体预设选择接管范围、强制摘要模型和原生压缩重试次数由 DSH 宿主控制。[摘要测试](../tests/summary-bridge.test.mjs) · [设置测试](../tests/v13-settings.test.mjs)
+
+## v1.3.1 验收环境与构建
 
 内核固定到提交 `e48a8f404c15f4d06e39dce4675bfd4d94c0c956`。原始验收在 Windows 上使用 Node.js 24.22.1。桌面端以桌面应用为验收对象。[dsh-live-compact v1.3.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/e48a8f404c15f4d06e39dce4675bfd4d94c0c956)
 
@@ -194,7 +204,7 @@ agy plugin validate --strict .
 node ./dist/agy-live-compact.mjs --version
 ```
 
-按[来源清单](../src/upstream/source.json)核对 23 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
+按[来源清单](../src/upstream/source.json)核对 29 个上游 JavaScript 模块的 Git 对象编号，并校验 `src/upstream/token-meter/estimate.js` 的 SHA-256 摘要。[构建脚本](../scripts/build.mjs)还会检查 `package.json`、`plugin.json` 和来源清单中的版本号。[规划脚本](../scripts/planner.mjs)提取上游选段逻辑，适配器负责会话映射、存储和工具名称。
 
 ### 上游原生参考测试
 
@@ -408,7 +418,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.1 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.2 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

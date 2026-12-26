@@ -6,10 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { build } from "esbuild";
+import { buildHost } from "../scripts/build.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
-const compiled = await build({
+const compiled = await buildHost({
   absWorkingDir: root,
   stdin: {
     contents: [
@@ -615,6 +615,39 @@ test("rejects forged transcript paths, cross-session paths, missing DB, and stan
   const standDown = await fixture(t);
   app.observeForkLineage(standDown.input, standDown.store, { standDown: true }, "pre-invocation");
   assert.equal(standDown.store.getForkLineage(standDown.B), undefined);
+});
+
+test("fork raw grants require the exact shared tool result, unique ID and matching Hook step", async t => {
+  const original = "exact raw\n第二行";
+  const preview = "excerpt\n[shadow:ingress:raw_call]\n[Live Compact ingress preview: ...]";
+  for (const [label, text, body, stepIdx, granted] of [
+    ["Hook", original, original, 3, true],
+    ["Bridge", original, original, undefined, true],
+    ["wrong step", original, original, 2, false],
+    ["different bytes", original, original + "\n", 3, false],
+    ["pointer", "[shadow:raw:raw_call]", original, 3, false],
+    ["preview", preview, preview, 3, false],
+    ["duplicate", original, original, 3, false],
+  ]) {
+    const f = await fixture(t);
+    const callId = label === "duplicate" ? f.first.callId : "raw_call";
+    const refId = "raw:" + callId;
+    assert.ok(f.store.saveBlob({
+      conversationId: f.A, refId, kind: "cut", toolName: "read_file",
+      rawText: body, meta: { rawToolResult: true, stepIdx },
+    }).ok);
+    const row = makeStep(3, { trajId: f.aTraj, cascadeId: f.A, type: 132, callId, text });
+    for (const file of [path.join(f.conversations, f.A + ".db"), f.childDbFile]) {
+      mutateDb(file, db => db.prepare("UPDATE steps SET step_type=132, metadata=?, step_payload=? WHERE idx=3")
+        .run(row.metadata, row.step_payload));
+    }
+    app.observeForkLineage(f.input, f.store, f.settings, "pre-invocation");
+    const grants = f.store.getForkLineage(f.B).grants;
+    assert.equal(grants.some(g => g.refId === refId && g.step === 3), granted, label);
+    assert.equal(f.store.getInheritedBlob(f.B, refId)?.rawText, granted ? body : undefined, label);
+    if (label === "duplicate") assert.deepEqual(grants, []);
+    else assert.ok(grants.some(g => g.refId === f.first.refId));
+  }
 });
 
 test("Bridge-sourced ingress uses toolCallId, exact preview hash, and shared bytes without DB stepIdx equality", async t => {

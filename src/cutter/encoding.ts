@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+export { contentHash as sha256Hex } from "../upstream/raw.js";
 
 /**
  * Safely decodes arbitrary Buffer outputs (e.g., Windows cmd.exe / MSVC / PowerShell GB18030 mixed bytes)
@@ -24,8 +24,4 @@ export function decodeToolBuffer(input: Buffer | Uint8Array | string): string {
 export function sanitizeText(text: string): string {
   // Strip NUL bytes and normalize lone CR/CRLF safely for stable line-indexed recall
   return text.replace(/\u0000/g, "").replace(/\r\n/g, "\n");
-}
-
-export function sha256Hex(text: string): string {
-  return crypto.createHash("sha256").update(text, "utf8").digest("hex");
 }

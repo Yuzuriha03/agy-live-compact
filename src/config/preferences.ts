@@ -2,16 +2,20 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { withProfileLock } from "../bridge/lifecycle.js";
+import { GROUPS, parseSetting, readRoutes } from "../upstream/client.js";
 import { turnEndGainSetting } from "../upstream/settings.js";
-import { ADVANCED_GROUPS, flattenAdvancedGroups, layerDefaults } from "./settings.js";
+import { ADVANCED_GROUPS, clearSetting, flattenAdvancedGroups, layerDefaults } from "./settings.js";
 
 type Value = string | boolean | number;
-const booleanSettings = new Set(["showStatusPill", "localCut", "ingressOffload", "stageFold"]);
-const allowed = new Set<string>([...booleanSettings, ...Object.values(ADVANCED_GROUPS).flat()]);
-// AGY owns model selection and general-purpose retries. Only its explicit
-// context-overflow retry is handled by the adapter.
-allowed.delete("forceCurrentModel");
-allowed.delete("compactionRetries");
+// Keep AGY's cut controls together. The host owns agent selection, model
+// selection and general retries. Only the overflow retry is configurable.
+const hostFields = new Set(["takeoverPresets", "forceCurrentModel", "compactionRetries"]);
+export const preferenceGroups = GROUPS.map(({ id, keys }) => ({
+  id: id === "basic" ? "controls" : id,
+  keys: id === "limits" ? ADVANCED_GROUPS.limits
+    : keys.filter(key => key !== "localCut" && !hostFields.has(key)),
+}));
+const allowed = new Set<string>(preferenceGroups.flatMap(group => group.keys));
 
 // null restores automatic selection. Ignore malformed legacy values on read,
 // but distinguish them from an explicit reset when accepting a write.
@@ -24,15 +28,12 @@ function uiLocale(value: unknown): string | null | undefined {
 }
 
 function valid(name: string, value: unknown): value is Value {
-  if (!allowed.has(name)) return false;
-  if (booleanSettings.has(name)) return typeof value === "boolean";
-  if (name === "penroPreset") return value === "latest" || value === "paper-v1" || value === "experimental" || value === "vnext";
-  if (name === "foldConservatism" && (value === "auto" || value === "light" || value === "standard")) return true;
-  if (typeof value !== "number" || !Number.isFinite(value)) return false;
-  if (name === "activeWorkHysteresis" || name === "foldConservatism") return value > 0;
-  if (name === "thresholdRatio") return value > 0 && value < 1;
-  if (name === "maxOverflowRetries") return value === 0 || value === 1;
-  return Number.isSafeInteger(value) && value >= (name === "chunkMax" || name === "bigGate" ? 1 : 0);
+  if (typeof value !== "number" && typeof value !== "boolean" && typeof value !== "string") return false;
+  if (name === "maxOverflowRetries" && value !== 0 && value !== 1) return false;
+  if (name === "penroPreset" && value === "vnext") return true;
+  // MCP sends typed values. Reject stringified numbers and booleans.
+  const parsed = parseSetting(name, String(value));
+  return parsed?.kind === "set" && parsed.value === value;
 }
 
 function record(input: unknown): input is Record<string, unknown> {
@@ -48,12 +49,15 @@ function readPreferences(file: string) {
   const flat = flattenAdvancedGroups(raw);
   // Accept legacy numeric strings, keeping inherited environment values out of the draft.
   flat.turnEndMinGain = turnEndGainSetting(flat, {});
-  const values: Record<string, Value> = {};
+  const values: Record<string, Value | NonNullable<ReturnType<typeof readRoutes>> | null> = {};
   const locale = uiLocale(raw.uiLocale);
   if (locale) values.uiLocale = locale;
   for (const name of allowed) {
     const value = flat[name];
-    if (valid(name, value)) values[name] = value === "vnext" ? "latest" : value;
+    if (name === "statelessResponsesRoutes" && value !== undefined) {
+      // A malformed legacy list is resettable. Keep unknown fields out of the panel.
+      values[name] = readRoutes(JSON.stringify(value)) ?? null;
+    } else if (valid(name, value)) values[name] = value === "vnext" ? "latest" : value;
   }
   const revision = createHash("sha256").update(text).digest("hex");
   return { raw, draft: { values, revision, defaults: layerDefaults(raw.mode) } };
@@ -75,21 +79,17 @@ export async function sessionPreferences(dir: string, revision?: unknown, change
         else raw.uiLocale = locale;
         continue;
       }
-      if (!allowed.has(name) || (value !== null && !valid(name, value))) throw Error("Invalid settings");
-      const keys = name === "penroPreset" ? [name, "preset"] : [name];
-      // Clear only this key across old grouped and flat representations so a
-      // reset actually falls through to the inherited environment or default.
-      for (const container of [raw, raw.advanced]) {
-        if (!record(container)) continue;
-        for (const key of keys) {
-          delete container[key];
-          for (const group of Object.keys(ADVANCED_GROUPS)) {
-            const nested = container[group];
-            if (record(nested)) delete nested[key];
-          }
-        }
+      if (!allowed.has(name)) throw Error("Invalid settings");
+      clearSetting(raw, name);
+      if (value === null) continue;
+      if (name === "statelessResponsesRoutes") {
+        const parsed = parseSetting(name, JSON.stringify(value));
+        if (parsed?.kind !== "set") throw Error("Invalid routes");
+        raw[name] = parsed.value;
+      } else {
+        if (!valid(name, value)) throw Error("Invalid settings");
+        raw[name] = value;
       }
-      if (value !== null) raw[name] = value;
     }
     const temp = file + "." + randomUUID() + ".tmp";
     try {

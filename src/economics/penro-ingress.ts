@@ -1,12 +1,17 @@
-import crypto from "node:crypto";
+import { bindGuardedPressure } from "dsh:planner";
+import { sha256Hex } from "../cutter/encoding.js";
+import { canonicalToolArgs as surfaceToolArgs, formatGeminiToolResponseText, shellStatus } from "../cutter/gemini-surface-session.js";
 import { estimateTokens } from "../cutter/token-estimator.js";
-import type { IngressEngine } from "../host/ingress-vault.js";
+import { withShadowDirectory, type IngressEngine } from "../host/ingress-vault.js";
+import { postExecuteIngress, prepareIngress } from "../host/dsh-tools.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
-import type { LiveCompactSettings, SessionRuntimeState } from "../types.js";
+import type { CheckpointState, LiveCompactSettings, SerializedSurfaceGroup, SessionRuntimeState } from "../types.js";
 import { offload } from "../upstream/penro-ingress.js";
 import { ptcDispatches, readTargets } from "../upstream/penro-read-targets.js";
+import { parseToolArguments } from "../upstream/plan.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "./penro-estimators.js";
-import { withShadowDirectory } from "../host/ingress-vault.js";
+import { isToolCallSealed } from "../host/tool-lifecycle.js";
+import { isSpineContextTool } from "../host/mcp-binding.js";
 
 export const AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
 
@@ -44,17 +49,18 @@ function policyToolName(name: string): string {
     case "grep_search": return "grep";
     case "find_by_name": return "glob";
     case "list_directory": return "ls";
+    case "update_todo": return "todo_write";
     default: return normalized;
   }
 }
 
-function sameToolName(a: string, b: string): boolean {
+export function sameToolName(a: string, b: string): boolean {
   return normalizeToolName(a).toLowerCase() === normalizeToolName(b).toLowerCase();
 }
 
 export function isRecallTool(name: string, args: Record<string, unknown> = {}): boolean {
   const ownName = /^(?:live_compact_context|penro_context|mcp_(?:agy[-_])?live[-_]compact[-_](?:spine[-_])?(?:context|read|find|fold|replace))$/i;
-  if (ownName.test(name)) return true;
+  if (isSpineContextTool(name) || ownName.test(name)) return true;
   if (name !== "call_mcp_tool" && name !== "CallMcpTool") return false;
   const target = args.toolName ?? args.tool_name ?? args.ToolName ?? args.name;
   const server = args.serverName ?? args.server_name ?? args.ServerName ?? args.server;
@@ -64,100 +70,148 @@ export function isRecallTool(name: string, args: Record<string, unknown> = {}): 
 
 export interface ResultEnvelope {
   text?: string;
+  field?: "output" | "content" | "result";
   isError: boolean;
   value?: Record<string, unknown>;
 }
 
-// Gemini clients encode tool responses either as {output: "..."} or as a
-// JSON object carrying exitCode/stdout/stderr. Preserve DSH's explicit isError
-// and foreground exitCode semantics for structured shell responses.
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+}
+
+export function toolTextField(response: Record<string, unknown>) {
+  for (const field of ["output", "content", "result"] as const) {
+    if (typeof response[field] === "string") return field;
+  }
+}
+
+function containsAttachment(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(containsAttachment);
+  const obj = asRecord(value);
+  if (!obj) return false;
+  if ("parts" in obj || "inlineData" in obj || "fileData" in obj) return true;
+  if (obj.type === "image" || obj.type === "audio" || obj.type === "attachment") return true;
+  return Object.values(obj).some(containsAttachment);
+}
+
 export function extractToolResultEnvelope(
   response: Record<string, unknown>,
   explicitIsError?: boolean,
   contextIsError?: boolean
 ): ResultEnvelope {
-  if (typeof response.output === "string") {
-    return {
-      text: response.output,
-      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
-    };
-  }
-  if (typeof response.content === "string" && typeof response.exitCode !== "number") {
-    return {
-      text: response.content,
-      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
-    };
-  }
-  if (typeof response.result === "string") {
-    return {
-      text: response.result,
-      isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError),
-    };
-  }
-  if (response.isError === true || response.error || contextIsError) {
-    return {
-      text: JSON.stringify(response),
-      isError: explicitIsError ?? true,
-      value: response,
-    };
-  }
-  if (typeof response.exitCode === "number" && (response.stdout !== undefined || response.stderr !== undefined)) {
-    const stdout = typeof response.stdout === "string"
-      ? response.stdout
-      : typeof (response.stdout as { text?: unknown } | undefined)?.text === "string"
-        ? String((response.stdout as { text: string }).text)
-        : "";
-    const stderr = typeof response.stderr === "string"
-      ? response.stderr
-      : typeof (response.stderr as { text?: unknown } | undefined)?.text === "string"
-        ? String((response.stderr as { text: string }).text)
-        : "";
-    return {
-      text: JSON.stringify(response),
-      isError: explicitIsError ?? false,
-      value: {
-        ...response, kind: response.kind ?? "foreground", exitCode: response.exitCode,
-        ...(stdout || stderr ? { stdout, stderr } : {}),
-      },
-    };
-  }
-  return { isError: explicitIsError ?? Boolean(response.isError || response.error || contextIsError) };
+  const isError = explicitIsError ?? Boolean(
+    response.isError || response.is_error || response.error || response.interrupted === true || contextIsError
+  );
+  const value = shellStatus(response);
+  // Here replacement would cover the whole envelope. Preserve attachments
+  // and use the same text as raw capture for plain streams and JSON results.
+  const field = toolTextField(response);
+  if (!field && (!asRecord(response) || containsAttachment(response))) return { isError, value };
+  return { field, text: formatGeminiToolResponseText(response), isError, value };
 }
 
 function digestValue(value: unknown): string {
-  return crypto.createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
+  return sha256Hex(JSON.stringify(value));
 }
 
-export function canonicalToolArgs(args: Record<string, unknown> = {}): Record<string, unknown> {
+export function canonicalToolArgs(args: Record<string, unknown> = {}) {
   const entries = Object.entries(args).filter(([, value]) => value !== undefined).map(([key, value]) => {
     const lower = key.toLowerCase();
-    if (["path", "absolutepath", "targetfile", "file_path", "filepath"].includes(lower)) return ["path", String(value).replaceAll("\\", "/")];
-    if (["directory", "directorypath", "searchdirectory", "cwd"].includes(lower)) return ["directory", String(value).replaceAll("\\", "/")];
-    if (["command", "commandline", "cmd"].includes(lower)) return ["command", value];
-    return [lower, value];
+    let canonical = lower;
+    if (["path", "absolutepath", "targetfile", "file_path", "filepath"].includes(lower)) canonical = "path";
+    if (["directory", "directorypath", "searchdirectory", "cwd"].includes(lower)) canonical = "directory";
+    if (["command", "commandline", "cmd"].includes(lower)) canonical = "command";
+    if ((canonical === "path" || canonical === "directory") && typeof value === "string") {
+      value = value.replaceAll("\\", "/");
+    }
+    return { canonical, key, value };
   });
-  // If a tool supplies two aliases, keep both entries so distinct values are visible.
-  return Object.fromEntries(entries.sort(([a], [b]) => String(a).localeCompare(String(b))));
+  // Preserve the legacy object for unambiguous calls. For collisions, bind
+  // every spelling and value in a distinct JSON shape, independent of order.
+  if (new Set(entries.map(entry => entry.canonical)).size !== entries.length) {
+    return entries.sort((a, b) => a.key.localeCompare(b.key));
+  }
+  entries.sort((a, b) => a.canonical.localeCompare(b.canonical));
+  return Object.fromEntries(entries.map(({ canonical, value }) => [canonical, value]));
+}
+
+export function rawCallBinding(toolName: string, toolArgs?: Record<string, unknown>): string {
+  return digestValue({ toolName: normalizeToolName(toolName), args: canonicalToolArgs(toolArgs) });
+}
+
+// A Hook step and a Bridge contents index have different origins. Only a
+// single matching response on the active Bridge can identify a handoff.
+export function uniqueBridgeResult(
+  store: ISpineStore, conversationId: string, id: string, text: string,
+): boolean {
+  const session = store.getSessionState(conversationId);
+  if (session.gatewayActiveUntil <= Date.now() || !session.surfaceGroupsJson) return false;
+  try {
+    const groups: SerializedSurfaceGroup[] = JSON.parse(session.surfaceGroupsJson);
+    let found = false;
+    for (const group of groups) {
+      for (const message of group.messages) {
+        if (message.role !== "tool" || message.toolCallId !== id) continue;
+        if (found || message.resultOrdinal !== 0 || message.text !== text) return false;
+        found = true;
+      }
+    }
+    return found;
+  } catch {
+    return false;
+  }
+}
+
+// Only the Hook sees the nested dispatches. Bind its decision to the exact
+// outer result so Bridge retries can honor it without storing dispatch data.
+export function ptcExclusionDigest(callId: string, args: Record<string, unknown> | undefined, text: string): string {
+  return digestValue([callId, rawCallBinding("run_code", args), sha256Hex(text)]);
 }
 
 // Upstream result.value / result.isError is part of the ingress decision
 // (shellExitMarker, structured preview and error floor). The Bridge can only
 // replay a stored preview when those same decision inputs match.
-type PreviewContext = Pick<IngressInput, "toolName" | "explicitIsError" | "resultValue" | "toolArgs">;
+type PreviewContext = Pick<IngressInput,
+  "toolName" | "explicitIsError" | "resultValue" | "resultMeta" | "toolArgs" | "ptcDispatches" | "session" |
+  "rootCallId" | "parentCallId" | "parent" | "signal"
+> & { callId?: string };
 
-function previewBinding(input: PreviewContext): string {
+// Bind only the host's pricing signal. Neither raw tool values nor arguments
+// are presentation metadata. DSH itself resolves precedence in readIngress.
+export function ingressHint(meta: unknown) {
+  return asRecord(asRecord(meta)?.liveCompact)?.ingress;
+}
+
+function previewBinding(input: PreviewContext, dispatches = dispatchesFor(input)): string {
+  const value = input.resultValue;
   return digestValue({
     v: 1,
     toolName: normalizeToolName(input.toolName),
     isError: input.explicitIsError,
-    exitCode: input.resultValue?.kind === "foreground" ? input.resultValue.exitCode ?? null : null,
-    valueKind: input.resultValue?.kind ?? null,
+    exitCode: value?.kind === "foreground" ? value.exitCode ?? null : null,
+    valueKind: value?.kind ?? null,
     args: canonicalToolArgs(input.toolArgs),
+    // Omit inactive flags so ordinary v1 bindings remain byte compatible.
+    // Upstream treats even stopped:false as a present stop reason.
+    timedOut: value?.timedOut || undefined,
+    stopped: value?.stopped ?? undefined,
+    aborted: value?.aborted || undefined,
+    signal: value?.signal || undefined,
+    denied: asRecord(value?.sandbox)?.denied || undefined,
+    rootCallId: input.rootCallId !== input.callId ? input.rootCallId : undefined,
+    parent: input.parentCallId || (input.parent ? true : undefined),
+    dispatches: dispatches.length ? dispatches : undefined,
+    ingress: input.toolName.trim() === "run_code" ? undefined : ingressHint(input.resultMeta),
   });
 }
 
-function sha256Hex(text: string): string {
-  return crypto.createHash("sha256").update(text, "utf8").digest("hex");
+// The Bridge receives the original outer call but no nested dispatches.
+// Bind the complete observable result separately from the Hook-only proof.
+export function outerResultBinding(input: PreviewContext & { rawText: string }): string {
+  return digestValue([
+    input.callId, sha256Hex(input.rawText),
+    previewBinding({ ...input, resultMeta: undefined, ptcDispatches: undefined, session: undefined }),
+  ]);
 }
 
 function nonNegativeInt(value: unknown): number | undefined {
@@ -165,19 +219,28 @@ function nonNegativeInt(value: unknown): number | undefined {
 }
 
 interface ResultPositionContext {
+  stepIdx?: number;
   resultFrom?: number;
+  resultOrdinal?: number;
   resultPositions?: readonly number[];
 }
 
 // Like upstream lookup(), a stored preview belongs to the first result for this
 // call ID at or after resultFrom. A later repeated ID keeps its own inline text.
 function matchesResultPosition(
-  meta: { resultFrom?: unknown; stepIdx?: unknown },
+  meta: { source?: unknown; resultFrom?: unknown; stepIdx?: unknown; resultOrdinal?: unknown },
   input: ResultPositionContext
 ): boolean {
+  if (meta.resultOrdinal !== undefined && input.resultOrdinal !== undefined) {
+    return nonNegativeInt(meta.resultOrdinal) === input.resultOrdinal;
+  }
   if (nonNegativeInt(input.resultFrom) === undefined) return true;
   const current = input.resultFrom!;
   const positions = input.resultPositions;
+  // Hook transcript steps and Bridge content indexes have different origins.
+  // Only a unique result can be identified across them without an ordinal.
+  if (positions && meta.source !== "bridge") return positions.length === 1 && positions[0] === current;
+  if (input.stepIdx !== undefined && meta.source === "bridge") return false;
   const storedFrom = nonNegativeInt(meta.resultFrom) ?? nonNegativeInt(meta.stepIdx);
   if (storedFrom === undefined) return !positions || positions.length <= 1;
   if (positions && positions.length > 0) {
@@ -194,6 +257,8 @@ export interface IngressDecision {
   previewTokens: number;
   savedTokens: number;
   thresholdTokens: number;
+  ptcSearch?: boolean;
+  readLike?: boolean;
   reason: string;
   previewCard?: string;
   updatedPenroJson?: string;
@@ -204,11 +269,22 @@ export interface IngressDecision {
 
 export interface IngressInput {
   callId: string;
+  hookStepIdx?: number;
+  resultPositions?: readonly number[];
+  rootCallId?: string;
+  parentCallId?: string;
+  parent?: unknown;
+  signal?: AbortSignal;
   toolName: string;
   toolArgs?: Record<string, unknown>;
   rawText: string;
   explicitIsError: boolean;
   resultValue?: Record<string, unknown>;
+  // Execution identities and definitions are in-process host capabilities.
+  // A serialized call ID is never an execution token.
+  token?: symbol | object;
+  definition?: { presentCall?: (args: Record<string, unknown>) => unknown };
+  resultMeta?: Record<string, unknown>;
   settings: LiveCompactSettings;
   sessionState: SessionRuntimeState;
   runtime?: PenroRuntimeController;
@@ -223,41 +299,106 @@ export interface IngressInput {
 export interface IngressPtcDispatch {
   type?: string;
   name?: string;
-  arguments?: Record<string, unknown>;
-  args?: Record<string, unknown>;
+  arguments?: Record<string, unknown> | string;
+  args?: Record<string, unknown> | string;
   isError?: boolean;
+  error?: unknown;
+  meta?: Record<string, unknown>;
   rootCallId?: string;
   subCallId?: string;
   callId?: string;
   data?: Record<string, unknown>;
 }
 
-const ptcReads = new Set(["read", "read_file", "view", "fs_read"]);
-
-function toDispatchEvents(callId: string, records: readonly IngressPtcDispatch[] | undefined) {
-  if (!records?.length) return [];
-  return records.map(record => {
-    const data: Record<string, unknown> = { ...(record.data ?? {}) };
-    const rawName = data.name ?? record.name ?? "";
-    data.name = typeof rawName === "string" ? policyToolName(rawName) : rawName;
-    data.arguments = data.arguments ?? record.arguments ?? record.args ?? {};
-    if (data.subCallId === undefined && record.subCallId !== undefined) data.subCallId = record.subCallId;
-    if (data.isError === undefined && record.isError !== undefined) data.isError = record.isError;
-    // Match upstream ptcDispatches' `data.rootCallId ?? data.callId` rule:
-    // prefer an explicit rootCallId, else preserve an explicit legacy callId.
-    if (data.rootCallId === undefined) {
-      if (record.rootCallId !== undefined) data.rootCallId = record.rootCallId;
-      else if (record.callId !== undefined) data.callId = record.callId;
-      else data.rootCallId = callId;
-    }
-    return {
-      type: record.type === "tool/ptc-dispatch-start" ? "tool/ptc-dispatch-start" : "tool/ptc-dispatch",
-      data,
-    };
-  });
+function policyArgs(args: Record<string, unknown>) {
+  const result = surfaceToolArgs(args);
+  // DSH ignores grep patterns when collecting input paths. Keeping the AGY
+  // spelling too would make that same pattern look like a second operand.
+  if (result.Query !== undefined) {
+    result.query ??= result.Query;
+    delete result.Query;
+  }
+  result.directory ??= args.DirectoryPath ?? args.directoryPath ?? args.SearchDirectory ?? args.searchDirectory ??
+    args.Cwd ?? args.cwd;
+  return result;
 }
 
-export function evaluateIngressOffload(input: IngressInput): IngressDecision {
+export function dispatchesFor(input: Pick<PreviewContext, "callId" | "toolName" | "session" | "ptcDispatches">) {
+  const { callId, session } = input;
+  if (!callId || policyToolName(input.toolName) !== "run_code") return [];
+  // Expand compact Hook receipts before letting DSH scope the event stream.
+  // Keep issuance events so reused IDs cannot inherit a previous call's reads.
+  const source = session?.eventAt || session?.snapshotEvents ? session : {
+    snapshotEvents: () => (input.ptcDispatches ?? []).map(record => {
+      // Complete events must supply their own rootCallId or legacy callId.
+      if (!record || (record.type && record.data)) return record;
+      const type = record.type ?? "tool/ptc-dispatch";
+      const data = record.data;
+      return {
+        type,
+        data: {
+          ...record,
+          ...data,
+          rootCallId: data?.rootCallId ?? record.rootCallId ?? data?.callId ?? record.callId ?? callId,
+          arguments: data?.arguments ?? data?.args ?? record.arguments ?? record.args,
+        },
+      };
+    }),
+  };
+  return ptcDispatches(source, callId).map(({ type, data }) => ({
+    type,
+    data: {
+      rootCallId: callId,
+      callId: data.callId,
+      subCallId: data.subCallId,
+      name: typeof data.name === "string" ? policyToolName(data.name) : "",
+      arguments: policyArgs(parseToolArguments(data.arguments ?? data.args)),
+      isError: data.isError,
+      error: Boolean(data.error),
+      meta: type === "tool/ptc-dispatch" && ingressHint(data.meta) !== undefined
+        ? { liveCompact: { ingress: ingressHint(data.meta) } } : undefined,
+    },
+  }));
+}
+
+// Upstream pressureCandidate has already verified the search events. Strip
+// their arguments and substitute local labels before the Bridge handoff.
+type PtcSearch = NonNullable<CheckpointState["hookPtcSearches"]>[number];
+
+export function completedPtcSearch(
+  input: IngressInput, decision: IngressDecision, events: ReturnType<typeof dispatchesFor>, stepIdx?: number,
+): PtcSearch | undefined {
+  if (!decision.ptcSearch || decision.readLike) return;
+  const dispatches: PtcSearch["dispatches"] = [];
+  const labels = new Map<string, string>();
+  for (const { type, data } of events) {
+    const { name, subCallId } = data;
+    if (typeof subCallId !== "string") return;
+    const label = labels.get(subCallId) ?? String(labels.size);
+    labels.set(subCallId, label);
+    dispatches.push({ type, name, subCallId: label, isError: data.isError === false ? false : undefined });
+  }
+  return { binding: outerResultBinding(input), stepIdx, dispatches };
+}
+
+// DSH meters a trial frame and the final one, both appended at the same
+// offset. Map only that footer, even when the original quotes a preview.
+function previewRenderer(target: string) {
+  const header = "\n[shadow:" + target + "]\n[Live Compact ingress preview:";
+  let offset: number | undefined;
+  return (text: string) => {
+    offset ??= text.lastIndexOf(header);
+    if (offset < 0 || !text.startsWith(header, offset)) return text;
+    return text.slice(0, offset) + text.slice(offset).replace(" — call live_compact_context {", " — call " + AGY_CONTEXT_TOOL_NAME + " {");
+  };
+}
+
+interface PreparedIngress {
+  args: Parameters<typeof offload>;
+  finish(response: ReturnType<typeof offload>): IngressDecision;
+}
+
+function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress {
   const { settings, sessionState, rawText, callId, toolName, explicitIsError, toolArgs = {} } = input;
   const rawTokens = Math.max(1, estimateTokens(rawText));
   const result: IngressDecision = {
@@ -270,7 +411,9 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
     thresholdTokens: 0,
     reason: "ingress-disabled",
   };
-  if (settings.standDown || settings.enabled === false || !settings.ingressOffload || !rawText) return result;
+  if (settings.standDown || settings.enabled === false) return result;
+  // Even a child with no output can veto pure-read pricing for its parent.
+  if ((!settings.ingressOffload || !rawText) && !input.parent && !input.token) return result;
   if (settings.frozen) {
     result.reason = "frozen";
     return result;
@@ -278,87 +421,110 @@ export function evaluateIngressOffload(input: IngressInput): IngressDecision {
 
   const name = policyToolName(toolName);
   const runtime = input.runtime ?? hydratePenroRuntime(
-    settings, input.model, settings.contextWindow, undefined, sessionState.penroStateJson
+    settings, input.model, settings.contextWindow, undefined, sessionState.penroStateJson, "receipt"
   );
-  const command = toolArgs.command ?? toolArgs.CommandLine ?? toolArgs.cmd;
-  const args = {
-    ...toolArgs,
-    path: toolArgs.path ?? toolArgs.Path ?? toolArgs.AbsolutePath ?? toolArgs.TargetFile,
-    directory: toolArgs.directory ?? toolArgs.DirectoryPath ?? toolArgs.SearchDirectory ?? toolArgs.Cwd,
-    ...(command !== undefined ? { command } : {}),
-  };
+  const args = policyArgs(toolArgs);
+  const outerDispatches = dispatchesFor(input);
   // The shell operand parser correctly ignores commands like "dir". AGY
   // also supplies Cwd separately, which can itself be the archive root.
-  if (typeof args.directory === "string" &&
-      readTargets("read", { path: args.directory }, settings.shadowDir).length) {
-    result.reason = "excluded-tool-or-vault";
-    return result;
-  }
-  const dispatchEvents = toDispatchEvents(callId, input.ptcDispatches);
-  const session = input.session
-    ? { id: sessionState.conversationId, ...input.session }
-    : dispatchEvents.length
-      ? { id: sessionState.conversationId, snapshotEvents: () => dispatchEvents }
-      : { id: sessionState.conversationId };
-  const outerDispatches = name === "run_code" ? ptcDispatches(session, callId) : [];
-  const readLike = ["read", "read_file", "view", "fs_read", "str_replace_editor"].includes(name) ||
-    (outerDispatches.length > 0 && outerDispatches.every(event => ptcReads.has(String(event.data.name))));
-  const pressure = runtime.appendOnly && input.guardedPressure;
-  const engine: IngressEngine & {
-    avoidsGuardedPressure(agent: unknown, request: unknown, original: number, preview: number): boolean;
-  } = {
-    thresholdTokens: 0,
-    avoidsGuardedPressure(_agent, request, original, preview) {
-      if (!pressure || pressure !== request || !(pressure.limit > 0)) return false;
-      const used = pressure.used();
-      return Number.isSafeInteger(used) && used >= 0 &&
-        used + original >= pressure.limit && used + preview < pressure.limit;
+  const inVault = (directory: unknown) => typeof directory === "string" &&
+    readTargets("read", { path: directory }, settings.shadowDir).length > 0;
+  const session = {
+    id: sessionState.conversationId,
+    seq: input.session?.seq,
+    snapshotEvents: () => outerDispatches,
+  };
+  const pressure = settings.auto !== false && runtime.appendOnly && input.guardedPressure;
+  const engine = {
+    observeIngress(threshold, read, ptcSearch, large) {
+      result.thresholdTokens = threshold;
+      if (read) result.readLike = true;
+      if (ptcSearch) result.ptcSearch = true;
+      result.reason = large ? "large-hard-cap" : read ? "read-hard-cap" : "penro-ev-positive";
     },
+    config: { auto: settings.auto !== false },
+    appendOnlyGuard: () => runtime.appendOnly,
+    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure && pressure.used() }) } },
+    avoidsGuardedPressure: bindGuardedPressure((_agent, _config, request) =>
+      pressure && request === pressure ? pressure.limit : 0),
     stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
-      if (typeof extra?.previewSha256 === "string") result.previewSha256 = extra.previewSha256;
       const fromStage = nonNegativeInt(extra?.resultFrom);
       if (fromStage !== undefined) result.resultFrom = fromStage;
     },
+  } satisfies IngressEngine & Record<string, unknown>;
+  const exec = prepareIngress({
+    name, callId, arguments: args, agent: { session },
+    rootCallId: input.rootCallId, parent: input.parent || input.parentCallId, signal: input.signal,
+    token: input.token,
+    // Presentation sees the original operation, before path alias expansion.
+    definition: input.definition && { presentCall: () => input.definition?.presentCall?.(toolArgs) },
+  });
+  const toolResult = {
+    content: [{ type: "text" as const, text: rawText }],
+    isError: explicitIsError,
+    value: input.resultValue,
+    meta: input.resultMeta,
   };
-  const response = withShadowDirectory(settings.shadowDir, () => offload(
-    engine,
-    { name, callId, arguments: args, agent: { session: session as { id: string } } },
-    { content: [{ type: "text", text: rawText }], isError: explicitIsError, ...(input.resultValue ? { value: input.resultValue } : {}) },
-    {
-      ...runtime,
-      state: {
-        ...runtime.state, frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
-        guardedRequest: pressure,
-      },
-      latest: runtime.latest || sessionState.totalTokensEst,
-      estimate: estimateTokens,
-      sealed: () => isRecallTool(toolName, toolArgs),
-      log(_kind, details) {
-        result.savedTokens = details.ingressSavedTokens;
-        if (details.reason) result.reason = details.reason;
-      },
+  const render = previewRenderer(result.refId);
+  let measuredText = false;
+  let measuredPreview = false;
+  const controller: Parameters<typeof offload>[3] = {
+    ...runtime,
+    state: {
+      ...runtime.state, frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
+      guardedRequest: pressure,
     },
-    settings
-  ));
-  result.thresholdTokens = engine.thresholdTokens;
-  if (!response || !result.lengths) {
-    if (!engine.thresholdTokens) result.reason = "excluded-tool-or-vault";
-    else if (Buffer.byteLength(rawText) * 2 < engine.thresholdTokens) result.reason = "below-byte-fastpath";
-    else if (rawTokens <= engine.thresholdTokens) result.reason = "below-penro-threshold";
-    else result.reason = "measured-ev-negative";
-    return result;
-  }
+    // Report the last stage DSH reached, including its pressure-adjusted
+    // fast paths, without recomputing a threshold or metering a result twice.
+    estimate(text) {
+      if (text === rawText) {
+        measuredText = true;
+        return rawTokens;
+      }
+      measuredPreview = true;
+      return estimateTokens(render(text));
+    },
+    sealed: () => inVault(args.directory) || outerDispatches.some(event => inVault(event.data.arguments.directory)) ||
+      isRecallTool(toolName, toolArgs) || isToolCallSealed(runtime, {
+        transport: "host-tool", callId, rootCallId: input.rootCallId, parentCallId: input.parentCallId,
+      }),
+    log(_kind, details) {
+      result.savedTokens = details.ingressSavedTokens;
+      if (details.reason) result.reason = details.reason;
+    },
+  };
+  return {
+    args: [engine, exec, toolResult, controller, settings],
+    finish(response) {
+      if (!response || !result.lengths) {
+        if (!result.thresholdTokens) result.reason = "excluded-tool-or-vault";
+        else if (!measuredText) result.reason = "below-byte-fastpath";
+        else if (!measuredPreview) result.reason = "below-penro-threshold";
+        else result.reason = "measured-ev-negative";
+        return result;
+      }
+      result.shouldArchive = true;
+      result.previewCard = render(response.content[0]!.text);
+      result.previewSha256 = sha256Hex(result.previewCard);
+      result.previewTokens = rawTokens - result.savedTokens;
+      result.updatedPenroJson = serializePenroRuntime(runtime);
+      return result;
+    },
+  };
+}
 
-  result.shouldArchive = true;
-  result.previewCard = response.content[0]!.text;
-  result.previewTokens = estimateTokens(result.previewCard);
-  result.updatedPenroJson = serializePenroRuntime(runtime);
-  if (result.reason !== "append-only-pressure") {
-    result.reason = rawText.length > 200_000 ? "large-hard-cap" : readLike ? "read-hard-cap" : "penro-ev-positive";
-  }
-  return result;
+export function evaluateIngressOffload(input: IngressInput): IngressDecision {
+  const pending = prepareOffload(input);
+  if (!("args" in pending)) return pending;
+  return pending.finish(withShadowDirectory(input.settings.shadowDir, () => offload(...pending.args)));
+}
+
+export async function evaluateHookIngressOffload(input: IngressInput): Promise<IngressDecision> {
+  const pending = prepareOffload(input);
+  if (!("args" in pending)) return pending;
+  return pending.finish(await withShadowDirectory(input.settings.shadowDir, () => postExecuteIngress(...pending.args)));
 }
 
 export function commitIngress(
@@ -377,10 +543,51 @@ export function commitIngress(
   if (existing) {
     return canReplayStoredPreview(existing, store, {
       ...input,
+      stepIdx: nonNegativeInt(metadata.stepIdx),
+      resultOrdinal: nonNegativeInt(metadata.resultOrdinal),
       ...(resultFrom !== undefined ? { resultFrom } : {}),
     }) === decision.previewCard;
   }
+  // A completed event may return after a setting change or a retry. It has
+  // already been admitted inline, so don't charge a second copy as ingress.
+  const conversationId = input.sessionState.conversationId;
+  let hookStepIdx: number | undefined;
+  let originals;
+  try {
+    originals = store.listRawToolResults(conversationId, input.callId);
+  } catch {
+    return false;
+  }
+  for (const raw of originals) {
+    if (raw.rawText !== input.rawText) continue;
+    const prior = JSON.parse(raw.metaJson || "{}");
+    const fromBridge = prior.source === "bridge";
+    if (fromBridge === (metadata.source === "bridge")) {
+      const sameEvent = fromBridge
+        ? prior.resultOrdinal === metadata.resultOrdinal
+        : prior.stepIdx !== undefined && prior.stepIdx === metadata.stepIdx;
+      if (sameEvent) return false;
+      continue;
+    }
+    if (raw.isError !== input.explicitIsError ||
+        prior.rawCallBinding !== rawCallBinding(input.toolName, input.toolArgs)) continue;
+    if (!fromBridge && input.resultPositions?.length === 1) {
+      // Only now does Bridge know whether the same Hook receipt can avoid
+      // pressure. Preserve its original selector for subsequent bare reads.
+      const step = nonNegativeInt(prior.stepIdx);
+      if (decision.reason !== "append-only-pressure" || step === undefined || hookStepIdx !== undefined) return false;
+      if (input.toolName.trim() === "run_code" && (step !== input.hookStepIdx || !input.ptcDispatches?.length)) return false;
+      hookStepIdx = step;
+    }
+    if (fromBridge && prior.resultOrdinal === 0 &&
+        uniqueBridgeResult(store, conversationId, input.callId, input.rawText)) return false;
+  }
   const previewSha256 = sha256Hex(decision.previewCard);
+  const dispatches = dispatchesFor(input);
+  const binding = previewBinding(input, dispatches);
+  const handoff = dispatches.length ? digestValue([binding, outerResultBinding(input)]) : undefined;
+  const hookResult = metadata.source !== "bridge" && ingressHint(input.resultMeta) !== undefined
+    ? digestValue([binding, outerResultBinding(input)]) : undefined;
   const saved = store.saveBlob({
     refId: decision.refId,
     conversationId: input.sessionState.conversationId,
@@ -393,7 +600,10 @@ export function commitIngress(
       ...(resultFrom !== undefined ? { resultFrom } : {}),
       preview: decision.previewCard,
       previewSha256,
-      previewBinding: previewBinding(input),
+      previewBinding: binding,
+      ...(handoff ? { ptcOuterBinding: handoff } : {}),
+      ...(hookResult ? { hookResultBinding: hookResult } : {}),
+      ...(hookStepIdx !== undefined ? { hookStepIdx, rawCallBinding: rawCallBinding(input.toolName, input.toolArgs) } : {}),
       lengths: decision.lengths,
       reason: decision.reason,
       rawTokens: decision.rawTokens,
@@ -410,25 +620,34 @@ export function commitIngress(
 export function canReplayStoredPreview(
   blob: { conversationId: string; toolName: string; metaJson: string; rawText: string } | undefined,
   store: ISpineStore,
-  input: Pick<IngressInput, "toolName" | "explicitIsError" | "resultValue" | "toolArgs" | "sessionState" | "rawText">
-    & ResultPositionContext
+  input: PreviewContext & Pick<IngressInput, "sessionState" | "rawText"> & ResultPositionContext
 ): string | undefined {
-  if (!blob) return undefined;
+  if (!blob || input.signal?.aborted) return undefined;
   if (blob.rawText !== input.rawText) return undefined;
   const canonical = store.resolveCanonicalSessionId(input.sessionState.conversationId);
   if (store.resolveCanonicalSessionId(blob.conversationId) !== canonical) return undefined;
   if (!sameToolName(blob.toolName, input.toolName)) return undefined;
   try {
     const meta = JSON.parse(blob.metaJson) as {
+      source?: unknown;
       preview?: unknown;
       previewBinding?: unknown;
+      ptcOuterBinding?: unknown;
+      hookResultBinding?: unknown;
       previewSha256?: unknown;
       resultFrom?: unknown;
+      resultOrdinal?: unknown;
       stepIdx?: unknown;
     };
     if (typeof meta.preview !== "string" || typeof meta.previewBinding !== "string") return undefined;
     if (meta.previewSha256 !== undefined && meta.previewSha256 !== sha256Hex(meta.preview)) return undefined;
-    if (meta.previewBinding !== previewBinding(input)) return undefined;
+    if (meta.previewBinding !== previewBinding(input)) {
+      if (!input.callId || input.ptcDispatches || input.session || input.resultPositions?.length !== 1) return undefined;
+      const ptc = input.toolName.trim() === "run_code";
+      if (!ptc && (meta.source === "bridge" || ingressHint(input.resultMeta) !== undefined)) return undefined;
+      const expected = ptc ? meta.ptcOuterBinding : meta.hookResultBinding;
+      if (expected !== digestValue([meta.previewBinding, outerResultBinding(input)])) return undefined;
+    }
     if (!matchesResultPosition(meta, input)) return undefined;
     return meta.preview;
   } catch {

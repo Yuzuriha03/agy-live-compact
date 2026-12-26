@@ -1,25 +1,32 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type {
   GeminiContent,
   LiveCompactSettings,
   PostToolUseInput,
   SessionRuntimeState,
 } from "../types.js";
-import { estimateContentTokens, fingerprintContent } from "../cutter/gemini-planner.js";
+import {
+  acceptObservationHistory, changedUserIndex, estimateContentTokens, fingerprintContent, isRealUserPrompt, observationFingerprint,
+} from "../cutter/gemini-planner.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
+import { observePrompt, paused } from "../upstream/penro-controls.js";
+import { applyBridgeIngress } from "./bridge-ingress.js";
+import { surfaceTokens } from "./request-meter.js";
+import { canonicalToolArgs, dispatchesFor } from "../economics/penro-ingress.js";
 import {
   hydratePenroRuntime,
   observeProviderUsage,
-  observeNewUserTurn,
+  observeAssistantSteps,
   serializePenroRuntime,
 } from "../economics/penro-estimators.js";
-import {
-  buildSurfaceGroups,
-} from "../economics/penro-fold.js";
-import { generateStageFoldNotice } from "./penro-session.js";
+import { buildSurfaceGroups } from "../economics/penro-fold.js";
+import { parseToolArguments } from "../upstream/plan.js";
+import { generateStageFoldNotice, recordL3Diagnostics } from "./penro-session.js";
 import { setFoldProvider } from "./tool-lifecycle.js";
-import { requestGuard } from "./route.js";
-import { isRecallTool } from "../economics/penro-ingress.js";
+import { requestGuard, updateRequestGuard } from "./route.js";
+import { MID_TURN_STEP_GAP } from "dsh:planner";
 
 // Transcript step types are CORTEX_STEP_TYPE enum names. Only explicit tool
 // execution steps can be the current PostToolUse result. Unknown/future step
@@ -30,8 +37,6 @@ const NON_RESULT_TYPES = new Set([
   "SYSTEM_MESSAGE",
   "EPHEMERAL_MESSAGE",
   "CHECKPOINT",
-  "ERROR_MESSAGE",
-  "EPHEMERAL_MESSAGE",
   "CONVERSATION_HISTORY",
   "TOOL_CALL",
   "TOOL_CALL_PROPOSAL",
@@ -47,8 +52,6 @@ const NON_RESULT_TYPES = new Set([
   "MANAGER_FEEDBACK",
 ]);
 
-// Known non-tool step names observed in CORTEX_STEP_TYPE; anything not in
-// KNOWN_TOOL_RESULT_TYPES is also refused when it is clearly non-tool metadata.
 const KNOWN_NON_TOOL_PREFIXES = [
   "SYSTEM_", "EPHEMERAL_", "PLANNER_", "USER_", "CHECKPOINT", "CONVERSATION_HISTORY",
   "TOOL_CALL_", "TASK_BOUNDARY", "KI_", "DIRECTORY_", "SUGGESTED_", "FINISH", "ASK_QUESTION",
@@ -69,6 +72,9 @@ interface TranscriptStep {
   status?: string;
   content?: unknown;
   thinking?: unknown;
+  thoughtSignature?: string;
+  thinkingSignature?: string;
+  source?: unknown;
   error?: unknown;
   tool_call_id?: string;
   toolCallId?: string;
@@ -81,6 +87,8 @@ interface TranscriptStep {
   cache_read_tokens?: number;
   cache_write_tokens?: number;
   output_tokens?: number;
+  total_tokens?: number;
+  interrupted?: boolean;
   truncated_fields?: unknown;
 }
 
@@ -114,13 +122,11 @@ function readJsonLines(filePath: string): TranscriptStep[] {
 
 function fullIndexFor(transcriptPath: string): Map<number, TranscriptStep | null> {
   const map = new Map<number, TranscriptStep | null>();
-  for (const name of ["transcript_full.jsonl"]) {
-    const fullPath = path.join(path.dirname(transcriptPath), name);
-    if (path.resolve(fullPath) === path.resolve(transcriptPath)) continue;
-    for (const s of readJsonLines(fullPath)) {
-      const key = stepIndexOf(s, -1);
-      if (key >= 0) map.set(key, map.has(key) ? null : s);
-    }
+  const fullPath = path.join(path.dirname(transcriptPath), "transcript_full.jsonl");
+  if (path.resolve(fullPath) === path.resolve(transcriptPath)) return map;
+  for (const step of readJsonLines(fullPath)) {
+    const key = stepIndexOf(step, -1);
+    if (key >= 0) map.set(key, map.has(key) ? null : step);
   }
   return map;
 }
@@ -142,36 +148,22 @@ function isTruncated(step: TranscriptStep): boolean {
   return Array.isArray(step.truncated_fields) && step.truncated_fields.length > 0;
 }
 
-function contentOf(step: TranscriptStep, full?: Map<number, TranscriptStep | null>): string | undefined {
-  if (isTruncated(step)) {
-    const idx = step.step_index;
-    const f = typeof idx === "number" ? full?.get(idx) : undefined;
-    const fullIndex = typeof f?.step_index === "number" ? f.step_index : -1;
-    const origIndex = typeof step.step_index === "number" ? step.step_index : -1;
-    if (!f || fullIndex < 0 || fullIndex !== origIndex || f.type !== step.type || isTruncated(f) || !isCompletedStep(f)) return undefined;
-    const fc = stepCallId(f), sc = stepCallId(step);
-    if (fc && sc && fc !== sc) return undefined;
-    if (!isToolError(f) && typeof f.content !== "string" && f.content !== undefined) return undefined;
-    return typeof f.content === "string" ? f.content : undefined;
+function restoredStep(step: TranscriptStep, full?: Map<number, TranscriptStep | null>): TranscriptStep | undefined {
+  if (!isTruncated(step)) return step;
+  const complete = full?.get(stepIndexOf(step, -1));
+  if (!complete || complete.type !== step.type || isTruncated(complete) || !isCompletedStep(complete)) return;
+  const id = stepCallId(step);
+  if (id && stepCallId(complete) && id !== stepCallId(complete)) return;
+  // Never carry a truncated value forward when the complete row lacks that field.
+  for (const field of step.truncated_fields as unknown[]) {
+    if (typeof field !== "string" || !Object.hasOwn(complete, field)) return;
   }
-  if (isToolError(step)) {
-    const message = typeof step.error === "string" ? step.error : step.content;
-    return typeof message === "string" ? message : undefined;
-  }
-  return typeof step.content === "string" ? step.content : undefined;
+  return { ...step, ...complete, truncated_fields: undefined };
 }
 
-function parseArgs(raw: unknown): Record<string, unknown> {
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, unknown>;
-  if (typeof raw === "string") {
-    try {
-      const v = JSON.parse(raw) as unknown;
-      if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
-    } catch {
-      // Non-JSON argument payload.
-    }
-  }
-  return {};
+function contentOf(step: TranscriptStep): string | undefined {
+  if (isToolError(step) && typeof step.error === "string" && step.error) return step.error;
+  return typeof step.content === "string" ? step.content : undefined;
 }
 
 function parseCalls(step: TranscriptStep): ToolCallInfo[] {
@@ -181,12 +173,13 @@ function parseCalls(step: TranscriptStep): ToolCallInfo[] {
     if (!raw || typeof raw !== "object") return;
     const o = raw as Record<string, unknown>;
     const fc = o.functionCall && typeof o.functionCall === "object" ? (o.functionCall as Record<string, unknown>) : o;
-    const explicit = typeof fc.id === "string" && fc.id.trim() ? fc.id.trim() : undefined;
+    const explicit = stepCallId(fc) ?? stepCallId(o);
+    const args = parseToolArguments(fc.args ?? fc.arguments);
     const stepIdx = typeof step.step_index === "number" ? step.step_index : i;
     list.push({
       id: explicit ?? `transcript_${stepIdx}_${i}`,
       name: typeof fc.name === "string" ? fc.name : "tool_output",
-      args: parseArgs(fc.args ?? fc.arguments),
+      args: Array.isArray(args) ? {} : args,
       hasExplicitId: Boolean(explicit),
     });
   });
@@ -202,34 +195,13 @@ function isResultStep(step: TranscriptStep): boolean {
 
 function isCompletedStep(step: TranscriptStep): boolean {
   const status = String(step.status ?? "").toUpperCase();
-  return !["RUNNING", "PENDING", "IN_PROGRESS", "QUEUED"].includes(status);
+  return ["DONE", "COMPLETED", "SUCCESS", "ERROR", "FAILED", "FAILURE"].includes(status);
 }
 
 function isToolError(step: TranscriptStep): boolean {
   const status = String(step.status ?? "").toUpperCase();
-  return String(step.type ?? "").toUpperCase() === "ERROR_MESSAGE" ||
+  return step.is_error === true || step.isError === true || String(step.type ?? "").toUpperCase() === "ERROR_MESSAGE" ||
     status === "ERROR" || status === "FAILED" || status === "FAILURE";
-}
-
-function canonicalKey(obj: unknown): string {
-  if (Array.isArray(obj)) return "[" + obj.map(canonicalKey).join(",") + "]";
-  if (obj && typeof obj === "object") {
-    const entries = Object.entries(obj as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + canonicalKey(v)).join(",") + "}";
-  }
-  return JSON.stringify(obj);
-}
-
-function sameArgs(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
-  const expand = (o: Record<string, unknown>) => {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(o)) {
-      out[k] = v;
-      if (!(k.toLowerCase() in out)) out[k.toLowerCase()] = v;
-    }
-    return out;
-  };
-  return canonicalKey(expand(a)) === canonicalKey(expand(b));
 }
 
 function normalizeToolName(name: string): string {
@@ -244,237 +216,351 @@ function normalizeToolName(name: string): string {
     edit_notebook: "write_to_file",
     propose_code: "edit_file",
   };
-  return aliases[lower] ?? lower;
+  return Object.hasOwn(aliases, lower) ? aliases[lower]! : lower;
 }
 
 export interface ResolvedToolResult {
   text: string;
   isError: boolean;
   resultValue?: Record<string, unknown>;
+  toolCall?: ToolCallInfo;
+  transcript?: TranscriptStep[];
 }
 
-function envelopeFromStep(step: TranscriptStep, input: PostToolUseInput): ResolvedToolResult | undefined {
-  const full = isTruncated(step) ? fullIndexFor(input.transcriptPath!) : undefined;
-  const content = contentOf(step, full);
-  if (content === undefined) return undefined;
-  const isError = Boolean(input.isError || input.error || isToolError(step) || step.is_error || step.isError);
-  if (typeof step.exit_code === "number" && !isError) {
-    return {
-      text: content,
-      isError: false,
-      resultValue: { kind: "foreground", exitCode: step.exit_code },
-    };
+// Explicit receipt IDs may complete out of order. Without one, only the
+// next unconsumed call can own the result, even for parallel calls.
+function takeCall(pending: ToolCallInfo[], step: TranscriptStep): ToolCallInfo | undefined {
+  const id = stepCallId(step);
+  const index = id ? pending.findIndex(c => c.id === id) : 0;
+  const call = pending[index];
+  if (!call || pending.some(other => other !== call && other.id === call.id)) return;
+  const type = String(step.type).toUpperCase();
+  if (!id && type !== "GENERIC" && type !== "ERROR_MESSAGE" &&
+      normalizeToolName(type) !== normalizeToolName(call.name)) return;
+  pending.splice(index, 1);
+  return call;
+}
+
+function matchesInput(call: ToolCallInfo, input: PostToolUseInput): boolean {
+  const id = input.toolCall?.id?.trim();
+  const name = input.toolCall?.name || input.toolName;
+  const args = input.toolCall?.args;
+  if (id && call.hasExplicitId && id !== call.id) return false;
+  if (name && normalizeToolName(call.name) !== normalizeToolName(name)) return false;
+  return !args || !Object.keys(args).length || isDeepStrictEqual(canonicalToolArgs(call.args), canonicalToolArgs(args));
+}
+
+function receiptIndex(steps: TranscriptStep[], input: PostToolUseInput): number | undefined {
+  const id = input.toolCall?.id?.trim();
+  if (input.stepIdx === undefined && !id) return;
+  const start = input.stepIdx === undefined ? steps.findLastIndex(s => s.type === "PLANNER_RESPONSE") + 1 : 0;
+  let found: number | undefined;
+  for (let i = start; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (input.stepIdx !== undefined) {
+      if (stepIndexOf(step, -1) < 0 || step.step_index !== input.stepIdx) continue;
+    } else if (!isResultStep(step) || stepCallId(step) !== id) continue;
+    if (found !== undefined) return;
+    found = i;
   }
-  // Surface the host's error text in error tool outputs the same way DSH
-  // receives error text blocks. When input.error is a short wrapper summary
-  // and transcript already carries the full stderr, prefer the verbatim body.
-  return { text: content, isError };
+  return found;
 }
 
-/**
- * Reads ONLY the exact tool result belonging to this PostToolUse invocation.
- * - Uses input.result verbatim when the caller/host supplied it (no CRLF/NUL/tag mutation).
- * - Otherwise requires an unambiguous step_index === input.stepIdx completed result row
- *   (or explicit tool_call_id match). Never falls back to a neighboring tool step.
- */
+/** Prefer the host body verbatim. A transcript substitute needs an exact
+ * step or call ID and must agree with the owning planner response. */
 export function resolvePostToolResult(input: PostToolUseInput): ResolvedToolResult | undefined {
-  if (typeof input.result === "string") {
-    return {
-      text: input.result,
-      isError: Boolean(input.isError || input.error),
-    };
-  }
-  if (!input.transcriptPath) return undefined;
+  const hostError = Boolean(input.isError || input.error);
+  if (typeof input.result === "string") return { text: input.result, isError: hostError };
+  if (!input.transcriptPath) return;
   const steps = readJsonLines(input.transcriptPath);
-  if (!steps.length) return undefined;
+  const pos = receiptIndex(steps, input);
+  if (pos === undefined) return;
+  const row = steps[pos]!;
+  if (!isResultStep(row) || !isCompletedStep(row)) return;
+  const full = steps.some(isTruncated) ? fullIndexFor(input.transcriptPath) : undefined;
+  const step = restoredStep(row, full);
+  if (!step) return;
+  const id = input.toolCall?.id?.trim();
+  const rowId = stepCallId(step);
+  if (id && rowId && id !== rowId) return;
+  const text = contentOf(step);
+  if (text === undefined) return;
 
-  const wantedStep = typeof input.stepIdx === "number" && Number.isSafeInteger(input.stepIdx)
-    ? input.stepIdx
-    : undefined;
-  const wantedId = input.toolCall?.id?.trim() || undefined;
-  const wantedName = input.toolCall?.name;
-
-  const candidates: Array<{ step: TranscriptStep; pos: number }> = [];
-  for (let pos = 0; pos < steps.length; pos++) {
-    const step = steps[pos]!;
-    const rowIdx = stepIndexOf(step, pos);
-    if (wantedStep !== undefined && rowIdx !== wantedStep) continue;
-    if (!isResultStep(step) && String(step.type ?? "").toUpperCase() !== "ERROR_MESSAGE") continue;
-    candidates.push({ step, pos });
-  }
-  // Only fall back to explicit tool_call_id when stepIdx was omitted by host.
-  if (wantedStep === undefined && wantedId) {
-    candidates.length = 0;
-    for (let pos = 0; pos < steps.length; pos++) {
-      const step = steps[pos]!;
-      if (!isResultStep(step) && String(step.type ?? "").toUpperCase() !== "ERROR_MESSAGE") continue;
-      if (stepCallId(step) !== wantedId) continue;
-      candidates.push({ step, pos });
-    }
-  }
-
-  if (candidates.length !== 1) return undefined;
-  const { step, pos } = candidates[0]!;
-  if (!isCompletedStep(step)) return undefined;
-  const rowCallId = stepCallId(step);
-  if (wantedId && rowCallId && rowCallId !== wantedId) return undefined;
-
-  const resolved = envelopeFromStep(step, input);
-  if (!resolved) return undefined;
-
-  // Find the nearest preceding PLANNER_RESPONSE carrying tool calls. Match by
-  // explicit toolCallId first, then by order among its parallel tool calls.
+  let matched = Boolean(id && id === rowId);
+  let toolCall: ToolCallInfo | undefined;
   for (let i = pos - 1; i >= 0; i--) {
     const prev = steps[i]!;
-    const ptype = String(prev.type ?? "").toUpperCase();
-    if (ptype === "USER_INPUT") return undefined;
-    if (ptype !== "PLANNER_RESPONSE") continue;
-    const calls = parseCalls(prev);
-    if (!calls.length) continue;
-    const plannerIdx = stepIndexOf(prev, i);
-    // Any prior tool results between planner response and this row advance the ordinal.
-    let ordinal = calls.findIndex(c => wantedId && c.hasExplicitId && c.id === wantedId);
-    if (ordinal < 0) {
-      const priorResults = steps.slice(i + 1, pos).filter(s =>
-        isResultStep(s) && s.status !== "RUNNING" && s.status !== "PENDING"
-      );
-      ordinal = priorResults.length;
+    const type = String(prev.type).toUpperCase();
+    if (type === "USER_INPUT" || type === "CHECKPOINT") return;
+    if (type !== "PLANNER_RESPONSE") continue;
+    const planner = restoredStep(prev, full);
+    if (!planner || !isCompletedStep(prev)) return;
+    const pending = parseCalls(planner);
+    for (let j = i + 1; j < pos; j++) {
+      const prior = steps[j]!;
+      if (!isResultStep(prior) || !isCompletedStep(prior)) continue;
+      const receipt = restoredStep(prior, full);
+      if (!receipt || !takeCall(pending, receipt)) return;
     }
-    const call = calls[ordinal];
-    if (!call) return undefined;
-    if (wantedId && call.hasExplicitId && call.id !== wantedId) return undefined;
-    if (rowCallId && call.hasExplicitId && rowCallId !== call.id) return undefined;
-    if (wantedName && normalizeToolName(call.name) !== normalizeToolName(wantedName)) return undefined;
-    if (input.toolCall?.args && Object.keys(input.toolCall.args).length > 0) {
-      if (!sameArgs(call.args, input.toolCall.args)) return undefined;
-    }
-    void plannerIdx;
-    return resolved;
+    toolCall = takeCall(pending, step);
+    matched = Boolean(toolCall && matchesInput(toolCall, input));
+    break;
   }
+  if (!matched) return;
+  const isError = hostError || isToolError(step);
+  return {
+    text, isError, toolCall,
+    resultValue: !isError && typeof step.exit_code === "number"
+      ? { kind: "foreground", exitCode: step.exit_code } : undefined,
+    transcript: steps.slice(0, pos + 1).map(s => restoredStep(s, full) ?? s),
+  };
+}
 
-  return rowCallId && wantedId && rowCallId === wantedId ? resolved : undefined;
+function plannerParts(step: TranscriptStep, calls: ToolCallInfo[]): GeminiContent["parts"] {
+  const parts: GeminiContent["parts"] = [];
+  const thoughts = Array.isArray(step.thinking) ? step.thinking : [step.thinking];
+  for (const thought of thoughts) {
+    if (typeof thought === "string" && (thought || step.thoughtSignature || step.thinkingSignature)) {
+      parts.push({ thought: true, text: thought, thoughtSignature: step.thoughtSignature, thinkingSignature: step.thinkingSignature });
+    } else if (thought && typeof thought === "object") {
+      // Signature-only reasoning still needs a text block for the DSH meter.
+      const text = "text" in thought && typeof thought.text === "string" ? thought.text : "";
+      parts.push({ ...thought, thought: true, text });
+    }
+  }
+  if (typeof step.content === "string" && step.content) parts.push({ text: step.content });
+  for (const { id, name, args } of calls) parts.push({ functionCall: { id, name, args } });
+  return parts;
 }
 
 export function transcriptToGeminiContents(
   transcriptPath: string,
-  options?: { upToStepIdx?: number; steps?: TranscriptStep[] }
+  options?: {
+    upToStepIdx?: number;
+    steps?: TranscriptStep[];
+    current?: PostToolUseInput;
+    planners?: Map<number, TranscriptStep>;
+  }
 ): GeminiContent[] {
   const steps = options?.steps ?? readJsonLines(transcriptPath);
   const full = steps.some(isTruncated) ? fullIndexFor(transcriptPath) : undefined;
   const out: GeminiContent[] = [];
   let pending: ToolCallInfo[] = [];
 
-  for (let i = 0; i < steps.length; i++) {
-    const step = steps[i]!;
-    const idx = stepIndexOf(step, i);
-    if (options?.upToStepIdx !== undefined && idx > options.upToStepIdx) break;
-    const type = String(step.type ?? "").toUpperCase();
-
-    if (type === "USER_INPUT") {
-      pending = [];
-      const content = contentOf(step, full);
-      if (content === undefined) return [];
-      out.push({ role: "user", parts: [{ text: content }] });
-      continue;
-    }
-
+  for (const [i, row] of steps.entries()) {
+    if (options?.upToStepIdx !== undefined && stepIndexOf(row, i) > options.upToStepIdx) break;
+    const type = String(row.type ?? "").toUpperCase();
+    if (!isResultStep(row) && !["USER_INPUT", "PLANNER_RESPONSE", "SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE", "CHECKPOINT"].includes(type)) continue;
+    if (isResultStep(row) && !isCompletedStep(row)) continue;
+    const step = restoredStep(row, full);
+    if (!step) return [];
+    const content = contentOf(step);
     if (type === "PLANNER_RESPONSE") {
-      pending = [];
-      const content = contentOf(step, full);
-      if (content === undefined && (isTruncated(step) || !step.tool_calls)) return [];
-      const parts: GeminiContent["parts"] = [];
-      if (typeof step.thinking === "string" && step.thinking) {
-        parts.push({ thought: true, text: step.thinking });
-      }
-      if (content) parts.push({ text: content });
+      if (!isCompletedStep(step)) return [];
       pending = parseCalls(step);
-      for (const c of pending) {
-        parts.push({ functionCall: { id: c.id, name: c.name, args: c.args } });
-      }
-      if (parts.length) out.push({ role: "model", parts });
+      const parts = plannerParts(step, pending);
+      if (!parts.length) return [];
+      options?.planners?.set(out.length, step);
+      out.push({ role: "model", parts, ...(step.source ? { source: step.source } : {}) });
       continue;
     }
-
-    if (type === "SYSTEM_MESSAGE" || type === "EPHEMERAL_MESSAGE") {
-      const content = contentOf(step, full);
-      if (content === undefined) return [];
-      out.push({ role: "user", parts: [{ text: `<SYSTEM_MESSAGE>\n${content}\n</SYSTEM_MESSAGE>` }] });
+    if (type === "ERROR_MESSAGE" && !pending.length) {
+      if (i === steps.length - 1 && options?.current) return [];
       continue;
     }
-
-    if (type === "CHECKPOINT") {
+    if (content === undefined) return [];
+    if (type === "USER_INPUT" || type === "CHECKPOINT") {
       pending = [];
-      const content = contentOf(step, full);
-      if (content === undefined) return [];
-      out.push({ role: "user", parts: [{ text: "Spine extract.\n" + content }] });
-      continue;
-    }
-
-    if (type === "ERROR_MESSAGE") {
-      if (pending.length) {
-        const target = pending[0]!;
-        const msg = step.error ?? contentOf(step, full) ?? "tool error";
-        const text = String(msg);
-        out.push({
-          role: "user",
-          parts: [{ functionResponse: { id: target.id, name: target.name, response: { error: text, isError: true } } }],
-        });
-        pending = pending.slice(1);
-      }
-      continue;
-    }
-
-    if (isResultStep(step) && isCompletedStep(step)) {
-      const content = contentOf(step, full);
-      if (content === undefined) return [];
-      const explicitId = step.tool_call_id;
-      let call = explicitId ? pending.find((c) => c.id === explicitId) : undefined;
-      if (!explicitId && pending.length) call = pending[0];
-      if (!call) return [];
-      const callId = call?.id ?? explicitId ?? `transcript_${idx}_0`;
-      const callName = call?.name ?? String(step.type ?? "tool_output").toLowerCase();
-      const isErr = isToolError(step);
-      out.push({
-        role: "user",
-        parts: [
-          {
-            functionResponse: {
-              id: callId,
-              name: callName,
-              response: isErr ? { error: content, output: content, isError: true } : { output: content },
-            },
-          },
-        ],
-      });
-      if (call) pending = pending.filter((c) => c.id !== call!.id);
+      const text = type === "CHECKPOINT" ? "Spine extract.\n" + content : content;
+      out.push({ role: "user", parts: [{ text }] });
+    } else if (type === "SYSTEM_MESSAGE" || type === "EPHEMERAL_MESSAGE") {
+      out.push({ role: "user", parts: [{ text: `<SYSTEM_MESSAGE>\n${content}\n</SYSTEM_MESSAGE>` }] });
+    } else {
+      const call = takeCall(pending, step);
+      if (!call || (i === steps.length - 1 && options?.current && !matchesInput(call, options.current))) return [];
+      const response = {
+        output: content,
+        ...(isToolError(step) ? { isError: true } : {}),
+        ...(typeof step.exit_code === "number" ? { exitCode: step.exit_code } : {}),
+      };
+      out.push({ role: "user", parts: [{ functionResponse: { id: call.id, name: call.name, response } }] });
     }
   }
   return out;
 }
 
-function isSyntheticUserText(text: string): boolean {
-  const t = text.trim();
-  return !t || t.startsWith("<SYSTEM_MESSAGE>") || t.startsWith("<EPHEMERAL_MESSAGE>") ||
-    t.startsWith("Spine extract.") || /^<live_compact_notice>[\s\S]*<\/live_compact_notice>$/.test(t);
+interface HookReplayParams {
+  store?: ISpineStore;
+  transcriptPath?: string;
+  input: PostToolUseInput;
+  resolved: ResolvedToolResult;
+  settings: LiveCompactSettings;
+  sess: SessionRuntimeState;
+  model?: string;
 }
 
-function latestUserAnchor(contents: GeminiContent[]): string {
-  for (let i = contents.length - 1; i >= 0; i--) {
-    const m = contents[i]!;
-    if (m.role !== "user" || m.parts.some((p) => p.functionResponse)) continue;
-    const text = m.parts.filter((p) => p.text).map((p) => String(p.text)).join("\n");
-    if (!isSyntheticUserText(text)) return fingerprintContent(m);
+function replaySteps(transcriptPath: string, input: PostToolUseInput, resolved: ResolvedToolResult) {
+  if (resolved.transcript) return resolved.transcript;
+  const steps = readJsonLines(transcriptPath);
+  if (!steps.length) return [];
+  const pos = receiptIndex(steps, input);
+  const id = input.toolCall?.id?.trim();
+  if (pos !== undefined) {
+    const row = steps[pos]!;
+    if (!isResultStep(row) || (id && stepCallId(row) && stepCallId(row) !== id)) return [];
+    steps.length = pos + 1;
+    steps[pos] = {
+      ...row, content: resolved.text, error: undefined, truncated_fields: undefined,
+      isError: isToolError(row) || resolved.isError, status: "DONE",
+    };
+  } else {
+    // AGY may deliver PostToolUse before appending its transcript row.
+    // Attach to an outstanding call without inventing an assistant step.
+    const planner = steps.findLastIndex(step => step.type === "PLANNER_RESPONSE");
+    if (!id || planner < 0 || steps.slice(planner + 1).some(step => isResultStep(step) && stepCallId(step) === id)) return [];
+    if (input.stepIdx !== undefined && steps.some(step => stepIndexOf(step, -1) >= input.stepIdx!)) return [];
+    steps.push({
+      type: "GENERIC", status: "DONE", step_index: input.stepIdx,
+      tool_call_id: id, content: resolved.text, isError: resolved.isError,
+    });
   }
-  return "";
+  return steps;
+}
+
+// The first tool in a new turn can be MCP fold, before any PostToolUse.
+// Confirm an appended user row against the grant's observed history. Leave
+// turn accounting to the normal replay, which also has the assistant steps.
+export function expireHookGrantOnUserInput(
+  sess: SessionRuntimeState, settings: LiveCompactSettings, transcriptPath: string,
+): void {
+  if (!sess.penroStateJson) return;
+  const runtime = hydratePenroRuntime(settings, undefined, undefined, undefined, sess.penroStateJson);
+  const previous = runtime.observedUserFps;
+  if (!runtime.grant || !previous) return;
+  const steps = readJsonLines(transcriptPath).filter(step =>
+    step.type === "USER_INPUT" && (!step.status || isCompletedStep(step)) && !isToolError(step));
+  if (steps.length <= previous.length) return;
+  const users = transcriptToGeminiContents(transcriptPath, { steps }).filter(isRealUserPrompt);
+  if (users.length <= previous.length ||
+      previous.some((fp, index) => fp !== observationFingerprint(users[index]!))) return;
+  runtime.grant = null;
+  // Keep the notice fingerprint so a late retry cannot reissue this grant.
+  sess.penroStateJson = serializePenroRuntime(runtime);
+}
+
+/** Observe the transcript before ingress so turn/start expires only older
+ * offloads and the current tool decision sees the actual route and usage. */
+export function prepareHookReplay(params: HookReplayParams): GeminiContent[] | undefined {
+  const { transcriptPath, input, resolved, settings, sess, model } = params;
+  if (sess.gatewayActiveUntil > Date.now()) return;
+  if (!transcriptPath && !sess.penroStateJson) return;
+  const runtime = hydratePenroRuntime(settings, model, settings.contextWindow, undefined, sess.penroStateJson, "receipt");
+  try {
+    const steps = transcriptPath ? replaySteps(transcriptPath, input, resolved) : [];
+    const planners = new Map<number, TranscriptStep>();
+    const contents = transcriptPath ? transcriptToGeminiContents(transcriptPath, { steps, current: input, planners }) : [];
+    const receipt = contents.at(-1)?.parts[0]?.functionResponse;
+    if (!receipt?.response) {
+      if (runtime.grant) {
+        runtime.grant = null;
+        runtime.noticeFingerprint = undefined;
+        sess.penroStateJson = serializePenroRuntime(runtime, model);
+      }
+      return;
+    }
+    if (resolved.isError) receipt.response.isError = true;
+
+    const inactive = paused(settings);
+    const fingerprints = contents.map(observationFingerprint);
+    // A delayed duplicate can target an older transcript row. Keep the
+    // newer cursor, usage and grant when the entire earlier turn prefix agrees.
+    if (!runtime.observedHistory && planners.size < runtime.observedModelFps.length && runtime.observedUserFps) {
+      const users = runtime.observedUserFps;
+      let userIndex = 0;
+      let modelIndex = 0;
+      const earlier = contents.every((message, index) => {
+        if (isRealUserPrompt(message)) return users[userIndex++] === fingerprints[index];
+        if (message.role === "model") return runtime.observedModelFps[modelIndex++] === fingerprints[index];
+        return true;
+      });
+      if (earlier) return [];
+    }
+    if (!acceptObservationHistory(runtime, contents, fingerprints)) return [];
+    if (!inactive) setFoldProvider(runtime, input._meta?.provider);
+    const user = changedUserIndex(runtime, contents, fingerprints, sess.lastTurnAnchorFp);
+    const dispatches = inactive ? undefined : dispatchesFor({
+      callId: receipt.id,
+      toolName: receipt.name,
+      ptcDispatches: Array.isArray(input.ptcDispatches) ? input.ptcDispatches : undefined,
+    });
+    // A planner can emit several receipts. Charge its prompt only when the
+    // shared observer first admits that assistant event.
+    const hookStep = input.stepIdx ?? steps.at(-1)?.step_index;
+    observeAssistantSteps(runtime, contents, fingerprints, settings.shadowDir, user, isRealUserPrompt, dispatches, (index, echo) => {
+      const planner = planners.get(index);
+      if (!planner || planner.interrupted) return;
+      const usage = {
+        inputTokens: planner.input_tokens,
+        cacheReadTokens: planner.cache_read_tokens,
+        cacheWriteTokens: planner.cache_write_tokens,
+        outputTokens: planner.output_tokens,
+        totalTokens: planner.total_tokens,
+      };
+      const prompt = (usage.inputTokens ?? 0) + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0);
+      if ([usage.cacheReadTokens, usage.cacheWriteTokens].some(n => typeof n === "number" && Number.isSafeInteger(n) && n > 0)) {
+        runtime.observedCache = true;
+      }
+      const calls = contents[index]!.parts.filter(part => part.functionCall);
+      const matchesReply = echo && (echo.callIds.length
+        ? echo.callIds.every(id => calls.some(part => part.functionCall?.id === id))
+        : prompt === echo.prompt);
+      if (!matchesReply || !echo.counted) {
+        observePrompt(runtime.state ??= {}, { type: "assistant/message", seq: index, data: { usage } });
+      }
+      if (inactive || matchesReply) return;
+      // The next Hook-only planner did not use the previous HTTP prefix.
+      runtime.meteredRequest = undefined;
+      runtime.usageAnchor = undefined;
+      observeProviderUsage(runtime, usage);
+    }, hookStep);
+    if (user !== undefined) sess.lastTurnAnchorFp = user + ":" + fingerprints[user];
+    if (inactive) {
+      if (params.store) applyBridgeIngress(contents, sess, settings, params.store);
+      sess.totalTokensEst = surfaceTokens(contents);
+      const state = runtime.state ??= {};
+      state.peakTokens = Math.max(state.peakTokens ?? 0, sess.totalTokensEst);
+      sess.surfaceGroupsJson = JSON.stringify(buildSurfaceGroups(contents, fingerprintContent, estimateContentTokens));
+      sess.penroStateJson = serializePenroRuntime(runtime, model);
+      return contents;
+    }
+    updateRequestGuard(runtime, settings, sess.conversationId,
+      requestGuard(contents, settings, runtime.model, input._meta, sess.conversationId));
+    if (user !== undefined) {
+      sess.rollingWindowStartStep = sess.stepCountEst;
+      sess.lastMidTurnAttemptStep = sess.stepCountEst - MID_TURN_STEP_GAP;
+      sess.rollingCutCount = 0;
+      sess.rollingRewriteTokens = 0;
+    }
+    // A transcript may still contain the original body after the host
+    // displayed a preview. Only replay committed previews from earlier steps.
+    if (params.store) applyBridgeIngress(contents.slice(0, -1), sess, settings, params.store);
+    sess.totalTokensEst = surfaceTokens(contents);
+    sess.penroStateJson = serializePenroRuntime(runtime, model);
+    return contents;
+  } catch {
+    return;
+  }
 }
 
 export interface HookFoldNoticeParams {
-  transcriptPath?: string;
-  input?: PostToolUseInput;
+  store?: ISpineStore;
+  replay?: GeminiContent[];
   outputResult: string;
   settings: LiveCompactSettings;
   sess: SessionRuntimeState;
   model?: string;
+  transcriptPath?: string;
+  input?: PostToolUseInput;
 }
 
 export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
@@ -483,76 +569,38 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
   surfaceGroupsJson?: string;
   attachedNotice: boolean;
 } {
-  const { transcriptPath, input, settings, sess, model } = params;
-  const cleanOutput = params.outputResult;
-  if (!settings.stageFold || settings.standDown || settings.frozen || settings.enabled === false) {
+  const { replay: contents, settings, sess, model, outputResult: cleanOutput } = params;
+  const response = contents?.at(-1)?.parts[0]?.functionResponse?.response;
+  if (!contents || !response || settings.standDown || settings.frozen || settings.enabled === false) {
     return { text: cleanOutput, attachedNotice: false };
   }
-  if (sess.gatewayActiveUntil > Date.now()) {
-    return { text: cleanOutput, attachedNotice: false };
-  }
-  const toolName = input?.toolCall?.name ?? input?.toolName ?? "";
-  if (isRecallTool(toolName, input?.toolCall?.args)) {
-    return { text: cleanOutput, attachedNotice: false };
-  }
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) {
-    return { text: cleanOutput, attachedNotice: false };
-  }
-
   try {
-    const rawSteps = readJsonLines(transcriptPath);
-    const contents = transcriptToGeminiContents(transcriptPath, { upToStepIdx: input?.stepIdx, steps: rawSteps });
-    if (!contents.length) return { text: cleanOutput, attachedNotice: false };
-
-    const callId = input?.toolCall?.id;
-    const response = contents.at(-1)?.parts.find(p => p.functionResponse?.id === callId)?.functionResponse;
-    if (response?.response && callId) {
-      response.response.output = cleanOutput;
-    } else if (callId && input?.result !== undefined) {
-      if (contents.some(msg => msg.parts.some(p => p.functionResponse?.id === callId))) {
-        return { text: cleanOutput, attachedNotice: false };
-      }
-      if (!contents.at(-1)?.parts.some(p => p.functionCall?.id === callId)) {
-        contents.push({ role: "model", parts: [{ functionCall: { id: callId, name: toolName, args: input.toolCall?.args } }] });
-      }
-      contents.push({ role: "user", parts: [{ functionResponse: { id: callId, name: toolName, response: { output: cleanOutput } } }] });
-    }
-
-    const runtime = hydratePenroRuntime(
-      settings,
-      model,
-      settings.contextWindow || undefined,
-      undefined,
-      sess.penroStateJson
-    );
-    setFoldProvider(runtime, input?._meta?.provider);
-
-    for (let i = rawSteps.length - 1; i >= 0; i--) {
-      const s = rawSteps[i]!;
-      if (s.type !== "PLANNER_RESPONSE") continue;
-      const prompt = Number(s.input_tokens ?? 0) + Number(s.cache_read_tokens ?? 0) + Number(s.cache_write_tokens ?? 0);
-      observeProviderUsage(runtime, prompt, Number(s.output_tokens ?? 0));
-      break;
-    }
-
-    const anchor = latestUserAnchor(contents);
-    if (anchor && anchor !== sess.lastTurnAnchorFp) {
-      sess.lastTurnAnchorFp = anchor;
-      observeNewUserTurn(runtime);
-    }
-
-    const stepCount = rawSteps.filter((s) => s.type === "PLANNER_RESPONSE").length;
-    if (stepCount > runtime.steps) runtime.steps = stepCount;
-
-    runtime.appendOnly = Boolean(requestGuard(contents, settings, runtime.model));
-    const measuredTokens = contents.reduce((sum, m) => sum + estimateContentTokens(m), 0);
+    response.output = cleanOutput;
+    const runtime = hydratePenroRuntime(settings, model, settings.contextWindow, undefined, sess.penroStateJson, "receipt");
+    const measuredTokens = surfaceTokens(contents);
+    sess.totalTokensEst = measuredTokens;
+    const state = runtime.state ??= {};
+    state.peakTokens = Math.max(state.peakTokens ?? 0, measuredTokens);
     const groups = buildSurfaceGroups(contents, fingerprintContent, estimateContentTokens);
-    const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens);
+    // A Hook-only receipt can trigger an evaluation and deliver a notice,
+    // but it is not itself an observed model request.
+    if (params.store && recordL3Diagnostics(params.store, sess.conversationId, { requests: 0 }, "hook")) {
+      runtime.grant = null;
+      runtime.deferredGrant = undefined;
+      runtime.noticeFingerprint = undefined;
+    }
+    const diagnostics = { evaluations: 0 };
+    const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics);
 
     sess.lastFoldTokensEst = measuredTokens;
 
     const penroStateJson = serializePenroRuntime(runtime, model);
     const surfaceGroupsJson = JSON.stringify(groups);
+    if (params.store) {
+      recordL3Diagnostics(params.store, sess.conversationId, {
+        evaluations: diagnostics.evaluations, notices: Number(Boolean(notice)),
+      }, "hook");
+    }
     if (!notice) {
       return { text: cleanOutput, penroStateJson, surfaceGroupsJson, attachedNotice: false };
     }

@@ -20,8 +20,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as esbuild from "esbuild";
+import { buildHost } from "./build.mjs";
+import { computeBashIngressThreshold, POLICY_PRIORS } from "../src/upstream/penro-policy.js";
 import {
   applyGeminiLocalCuts,
   evaluateIngressOffload,
@@ -34,8 +36,6 @@ import {
 } from "../dist/agy-live-compact.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const require = createRequire(path.join(root, "package.json"));
-const esbuild = require("esbuild");
 
 const args = process.argv.slice(2);
 const refFlagIdx = args.indexOf("--reference-meter");
@@ -45,14 +45,16 @@ function writeOut(line = "") {
   fs.writeSync(1, line + "\n");
 }
 
-async function bundleTsInMemory(entry, plugin) {
-  const built = await esbuild.build({
+async function bundleTsInMemory(entry, referencePlugin) {
+  // Keep the upstream reference independent of AGY's host bindings.
+  const build = referencePlugin ? esbuild.build : buildHost;
+  const built = await build({
     entryPoints: [path.join(root, entry)],
     bundle: true,
     platform: "node",
     format: "esm",
     write: false,
-    plugins: plugin ? [plugin] : [],
+    plugins: referencePlugin ? [referencePlugin] : [],
   });
   return import("data:text/javascript;base64," + Buffer.from(built.outputFiles[0].text).toString("base64"));
 }
@@ -378,8 +380,12 @@ for (const item of verifiedIngressGolden) {
     id: `F-ingress-${item.fill === "汉" ? "cjk" : "ascii"}-${item.chars}`,
     title: `入站归档决策与上游 offload 的计量结果一致 (latest=50000, chars=${item.chars})`,
     construction: `evaluateIngressOffload(toolName='run_command', callId=普通工具调用, rawText='${item.fill}'.repeat(${item.chars}), explicitIsError=false, ingressMinTokens=0, latest=50000)`,
-    expected: item.expected.shouldArchive,
-    actual: actual.shouldArchive,
+    expected: item.expected,
+    actual: {
+      shouldArchive: actual.shouldArchive,
+      rawTokens: actual.rawTokens,
+      thresholdTokens: actual.thresholdTokens,
+    },
     detail: `两者 threshold 均为 ${actual.thresholdTokens}；期望侧 rawTokens=${item.expected.rawTokens}，agy 实测 rawTokens=${actual.rawTokens}, previewTokens=${actual.previewTokens}, reason=${actual.reason}。期望来自原版 penro-ingress.js offload + 官方 estimateMessage。`,
   });
 }
@@ -453,13 +459,6 @@ if (officialLive) {
         contents:
           "export function archive(engine, _agent, target, text, meta) { engine.stage(target, text, meta.lengths); }",
       }));
-      builder.onLoad({ filter: /penro-ingress\.js$/ }, (args) => ({
-        contents: fs
-          .readFileSync(args.path, "utf8")
-          .replace("const large = text.length", "engine.thresholdTokens = threshold;\n  const large = text.length")
-          .replaceAll("call live_compact_context {", "call mcp_agy-live-compact_spine_context {"),
-        loader: "js",
-      }));
     },
   };
   const refIngressModule = await bundleTsInMemory("src/upstream/penro-ingress.js", referenceVaultPlugin);
@@ -495,11 +494,19 @@ if (officialLive) {
     const controller = {
       ...runtimeBase,
       latest: 50_000,
-      estimate: (text) =>
-        officialLive.estimateMessage({ role: "user", content: [{ type: "text", text }] }),
+      estimate(text) {
+        // The reference implementation runs unmodified. Price the tool
+        // alias only on the generated preview, just as AGY does on the wire.
+        const priced = text.replace(" — call live_compact_context {", " — call mcp_agy-live-compact_spine_context {");
+        return officialLive.estimateMessage({ role: "user", content: [{ type: "text", text: priced }] });
+      },
       sealed: () => false,
       log() {},
     };
+    const thresholdTokens = computeBashIngressThreshold(
+      controller.rates, controller.cacheWriteMultiplier, controller.latest, controller.policy.getCarrySteps(),
+      POLICY_PRIORS.DEFAULT_PREVIEW_TOKENS, controller.policy.getOffloadPrior(), POLICY_PRIORS.DEFAULT_READ_HARD_CAP,
+    );
     const res = refIngressModule.offload(
       engine,
       { name: "run_command", callId: "ref_" + item.chars, arguments: {}, agent: { session: { id: "ref-sess" } } },
@@ -515,7 +522,7 @@ if (officialLive) {
       actual: {
         shouldArchive: Boolean(res),
         rawTokens: controller.estimate(rawText),
-        thresholdTokens: engine.thresholdTokens,
+        thresholdTokens,
       },
       category: "live-golden",
     });

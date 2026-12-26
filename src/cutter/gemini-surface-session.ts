@@ -1,5 +1,5 @@
 import { indexToolCalls } from "../upstream/plan.js";
-import type { GeminiContent } from "../types.js";
+import type { GeminiContent, GeminiPart } from "../types.js";
 import { estimateMessage } from "../upstream/token-meter/estimate.js";
 import { isCheckpointMessage, isHostSystemEnvelopeOnly } from "../economics/penro-fold.js";
 
@@ -26,11 +26,14 @@ export interface GeminiDshSession {
 export interface ToolPairItem {
   index: number;
   id: string;
+  originalId?: string;
   name: string;
 }
 
 export interface ToolPairingIndex {
+  callIdByPart: Map<string, string>;
   responseCallByPart: Map<string, ToolPairItem>;
+  unpairedIdByPart: Map<string, string>;
 }
 
 /**
@@ -39,63 +42,78 @@ export interface ToolPairingIndex {
  * its own preceding call.
  */
 export function pairToolResponses(contents: GeminiContent[]): ToolPairingIndex {
+  const callIdByPart = new Map<string, string>();
   const responseCallByPart = new Map<string, ToolPairItem>();
+  const unpairedIdByPart = new Map<string, string>();
   const open = new Map<string, ToolPairItem[]>();
+  // Synthetic IDs must not claim an actual call or result, including one
+  // further down the transcript. Coordinates distinguish synthetic IDs.
+  const reserved = new Set<string>();
+  for (const msg of contents) {
+    for (const part of msg.parts ?? []) {
+      if (part.functionCall?.id) reserved.add(part.functionCall.id.trim());
+      if (part.functionResponse?.id) reserved.add(part.functionResponse.id.trim());
+    }
+  }
+  function syntheticId(id: string): string {
+    while (reserved.has(id)) id += "_";
+    return id;
+  }
 
   for (let index = 0; index < contents.length; index++) {
     const msg = contents[index]!;
     const parts = msg.parts ?? [];
-    // Code Assist may put functionResponse on a model-role message. Only
-    // the part kind distinguishes it from a new assistant step. Retain
-    // outstanding IDs across a user interruption for late replies.
-    if (msg.role === "model" && !hasFunctionResponse(msg)) {
+    // Resolve exact IDs before falling back to a unique name in the same
+    // parallel batch. The projection still emits events in wire order.
+    for (const exact of [true, false]) {
       for (const [partIndex, part] of parts.entries()) {
-        const call = part.functionCall;
-        if (!call) continue;
-        const id = call.id?.trim() || "transcript_" + index + "_" + partIndex;
-        const item: ToolPairItem = {
-          index, id, name: canonicalToolName(call.name),
-        };
-        const queue = open.get(id) ?? [];
-        queue.push(item);
-        open.set(id, queue);
-      }
-      continue;
-    }
-
-    for (const [partIndex, part] of parts.entries()) {
-      const response = part.functionResponse;
-      if (!response) continue;
-      const id = response.id?.trim();
-      let item: ToolPairItem | undefined;
-      if (id && open.get(id)?.length === 1 && open.get(id)?.[0]?.name === canonicalToolName(response.name)) {
-        const queue = open.get(id)!;
-        item = queue.shift()!;
-        if (!queue.length) open.delete(id);
-      } else if (!id) {
-        const candidates = [...open.values()].flat().filter((entry) =>
-          entry.name === canonicalToolName(response.name)
-        );
-        if (candidates.length === 1) {
-          item = candidates[0]!;
-          const queue = open.get(item.id)!;
-          queue.shift();
-          if (!queue.length) open.delete(item.id);
+        const response = part.functionResponse;
+        if (!response) continue;
+        const id = response.id?.trim();
+        if (Boolean(id) !== exact) continue;
+        const name = canonicalToolName(response.name);
+        const candidates = id ? open.get(id) : [...open.values()].flat().filter(entry => entry.name === name);
+        const item = candidates?.length === 1 ? candidates[0] : undefined;
+        const key = index + ":" + partIndex;
+        if (item && item.name === name && open.get(item.id)?.length === 1) {
+          open.delete(item.id);
+          responseCallByPart.set(key, item);
+        } else {
+          unpairedIdByPart.set(key, syntheticId("unpaired_" + index + "_" + partIndex));
         }
       }
-      if (item) responseCallByPart.set(index + ":" + partIndex, item);
+    }
+    // Model-role receipts close the preceding step before any new calls
+    // in the same message. Outstanding calls survive user interruptions.
+    if (msg.role !== "model") continue;
+    for (const [partIndex, part] of parts.entries()) {
+      const call = part.functionCall;
+      if (!call) continue;
+      const originalId = call.id?.trim();
+      const id = originalId || syntheticId("transcript_" + index + "_" + partIndex);
+      callIdByPart.set(index + ":" + partIndex, id);
+      const item: ToolPairItem = {
+        index, id, name: canonicalToolName(call.name),
+        ...(originalId ? { originalId } : {}),
+      };
+      const queue = open.get(id) ?? [];
+      queue.push(item);
+      open.set(id, queue);
     }
   }
-  return { responseCallByPart };
+  return { callIdByPart, responseCallByPart, unpairedIdByPart };
 }
 
-function isPluginNotice(msg: GeminiContent): boolean {
-  if (isHostSystemEnvelopeOnly(msg) || isCheckpointMessage(msg).isCheckpoint) return false;
-  const raw = visibleGeminiText(msg).trim();
+export function isPluginNotice(msg: GeminiContent): boolean {
+  if (msg.role !== "user" || msg.parts.length !== 1) return false;
+  const part = msg.parts[0]!;
+  if (part.thought || part.functionResponse || part.functionCall || typeof part.text !== "string") return false;
+  const raw = part.text.trim();
   return raw.startsWith("<live_compact_notice>") && raw.endsWith("</live_compact_notice>");
 }
 
 export function canonicalToolName(name: string): string {
+  if (/^(?:todo_write|task_boundary|update_todo)$/i.test(name)) return "todo_write";
   switch (name) {
     case "read_file":
     case "view_file":
@@ -112,9 +130,6 @@ export function canonicalToolName(name: string): string {
     case "write_to_file":
     case "write_file":
       return "write";
-    case "task_boundary":
-    case "update_todo":
-      return "todo_write";
     default:
       return name;
   }
@@ -123,55 +138,90 @@ export function canonicalToolName(name: string): string {
 export function canonicalToolArgs(args: Record<string, unknown> | undefined): Record<string, unknown> {
   if (!args) return {};
   const out = { ...args };
-  const path = args.file_path ?? args.path ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.filePath;
-  const command = args.command ?? args.CommandLine ?? args.cmd;
+  const path = args.file_path ?? args.path ?? args.filePath ?? args.Path ?? args.AbsolutePath ??
+    args.TargetFile ?? args.FilePath ?? args.absolutePath ?? args.targetFile;
+  const command = args.command ?? args.CommandLine ?? args.commandLine ?? args.cmd;
   if (out.file_path === undefined && path !== undefined) out.file_path = path;
   if (out.path === undefined && path !== undefined) out.path = path;
   if (out.command === undefined && command !== undefined) out.command = command;
   return out;
 }
 
-export function formatGeminiToolResponseText(respObj: Record<string, unknown>): string {
-  if (typeof respObj.stdout === "string" || typeof respObj.stderr === "string") {
-    if (typeof respObj.exitCode === "number") {
-      return JSON.stringify({
-        exitCode: respObj.exitCode,
-        stdout: { text: typeof respObj.stdout === "string" ? respObj.stdout : "" },
-        stderr: { text: typeof respObj.stderr === "string" ? respObj.stderr : "" },
-      });
-    }
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Record<string, unknown>;
+}
+
+// DSH supplies result.value separately. AGY may place the same status beside
+// the output, including on transcript rows with snake_case field names.
+export function shellStatus(response: Record<string, unknown>): Record<string, unknown> | undefined {
+  const value = asRecord(response.value);
+  const exitCode = value?.exitCode ?? value?.exit_code ?? response.exitCode ?? response.exit_code;
+  const kind = value?.kind ?? response.kind ?? (typeof exitCode === "number" ? "foreground" : undefined);
+  const timedOut = value?.timedOut ?? value?.timed_out ?? response.timedOut ?? response.timed_out;
+  const stopped = value?.stopped ?? response.stopped;
+  const aborted = value?.aborted ?? response.aborted;
+  const signal = value?.signal ?? response.signal;
+  const denied = asRecord(value?.sandbox)?.denied ?? asRecord(response.sandbox)?.denied;
+  if (kind === undefined && !timedOut && stopped == null && !aborted && !signal && !denied) return;
+  return { kind, exitCode, timedOut, stopped, aborted, signal, sandbox: { denied } };
+}
+
+export function isGeminiToolError(response?: Record<string, unknown>): boolean {
+  if (!response) return false;
+  if (response.isError || response.is_error || response.error || response.interrupted === true) return true;
+  const value = shellStatus(response);
+  if (!value) return false;
+  return Boolean(value.timedOut || value.stopped != null || value.aborted || value.signal ||
+    asRecord(value.sandbox)?.denied ||
+    (value.kind === "foreground" && typeof value.exitCode === "number" && value.exitCode !== 0));
+}
+
+export function formatGeminiToolResponseText(respObj: Record<string, unknown>, forSurface = false): string {
+  if (typeof respObj.output === "string") return respObj.output;
+  if (typeof respObj.content === "string") return respObj.content;
+  if (typeof respObj.result === "string") return respObj.result;
+  // Preserve the complete structured shell envelope used by ingress and raw
+  // archives. Only the legacy plain stream pair has a text-only rendering.
+  if ((typeof respObj.stdout === "string" || typeof respObj.stderr === "string") &&
+      Object.keys(respObj).every(key => (key === "stdout" || key === "stderr") && typeof respObj[key] === "string")) {
     const parts: string[] = [];
     if (typeof respObj.stdout === "string" && respObj.stdout) parts.push(respObj.stdout);
     if (typeof respObj.stderr === "string" && respObj.stderr) parts.push("[stderr]\n" + respObj.stderr);
     return parts.join("\n") || JSON.stringify(respObj);
   }
-  if (typeof respObj.output === "string") return respObj.output;
-  if (typeof respObj.result === "string") return respObj.result;
-  if (typeof respObj.content === "string") return respObj.content;
+  // DSH extracts large diagnostics from stream.text. Adapt string streams
+  // only for its event surface, leaving raw captures and reads byte-identical.
+  if (forSurface && (typeof respObj.stdout === "string" || typeof respObj.stderr === "string")) {
+    const body = { ...respObj };
+    if (typeof body.stdout === "string") body.stdout = { text: body.stdout };
+    if (typeof body.stderr === "string") body.stderr = { text: body.stderr };
+    return JSON.stringify(body);
+  }
   return JSON.stringify(respObj);
 }
 
-function contentBlocksForGemini(msg: GeminiContent, index: number): Array<Record<string, unknown>> {
-  if (hasFunctionResponse(msg)) {
-    return (msg.parts ?? []).filter((p) => Boolean(p.functionResponse)).map((p) => {
-      const resp = (p.functionResponse!.response ?? {}) as Record<string, unknown>;
-      const text = formatGeminiToolResponseText(resp);
-      return { type: "text", text };
-    });
-  }
+function hasNonResultContent(part: GeminiPart): boolean {
+  return !part.functionResponse || typeof part.text === "string" ||
+    part.inlineData !== undefined || part.fileData !== undefined || Boolean(part.functionCall);
+}
+
+function contentBlocksForGemini(msg: GeminiContent, index: number, pairing?: ToolPairingIndex): Array<Record<string, unknown>> {
   const blocks: Array<Record<string, unknown>> = [];
   for (const [partIndex, p] of msg.parts.entries()) {
+    if (!hasNonResultContent(p)) continue;
     if (typeof p.text === "string") {
       blocks.push({ type: p.thought ? "reasoning" : "text", text: p.text });
     } else if (p.functionCall) {
       blocks.push({
         type: "tool-call",
-        id: p.functionCall.id?.trim() || "transcript_" + index + "_" + partIndex,
+        id: pairing?.callIdByPart.get(index + ":" + partIndex) ||
+          p.functionCall.id?.trim() || "transcript_" + index + "_" + partIndex,
         name: canonicalToolName(p.functionCall.name),
         arguments: JSON.stringify(canonicalToolArgs(p.functionCall.args)),
       });
     } else {
-      blocks.push({ type: "attachment", ...p });
+      const { functionResponse: _response, ...attachment } = p;
+      blocks.push({ type: "attachment", ...attachment });
     }
   }
   return blocks;
@@ -181,12 +231,11 @@ function hasFunctionResponse(msg: GeminiContent): boolean {
   return (msg.parts ?? []).some((p) => Boolean(p.functionResponse));
 }
 
+export function isMixedToolResponse(msg: GeminiContent): boolean {
+  return hasFunctionResponse(msg) && msg.parts.some(hasNonResultContent);
+}
+
 function visibleGeminiText(msg: GeminiContent): string {
-  if (hasFunctionResponse(msg)) {
-    return (msg.parts ?? []).filter((p) => Boolean(p.functionResponse)).map((p) =>
-      formatGeminiToolResponseText((p.functionResponse!.response ?? {}) as Record<string, unknown>)
-    ).join("\n");
-  }
   return (msg.parts ?? []).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
 }
 
@@ -201,11 +250,16 @@ export function estimateDshSurfaceMessage(message: unknown): number {
 
 export function estimateContentTokens(msg: GeminiContent): number {
   const content = contentBlocksForGemini(msg, 0);
-  // Each functionResponse part is projected onto a separate DSH event.
-  if (hasFunctionResponse(msg)) {
-    return content.reduce((sum, block) => sum + estimateMessage({ role: "tool", content: [block] }), 0);
+  let tokens = 0;
+  let hasResult = false;
+  for (const part of msg.parts) {
+    if (!part.functionResponse) continue;
+    hasResult = true;
+    const text = formatGeminiToolResponseText(part.functionResponse.response ?? {}, true);
+    tokens += estimateMessage({ role: "tool", content: [{ type: "text", text }] });
   }
-  return estimateMessage({ role: msg.role === "model" ? "assistant" : "user", content });
+  if (hasResult && !content.length) return tokens;
+  return tokens + estimateMessage({ role: msg.role === "model" ? "assistant" : "user", content });
 }
 
 /**
@@ -216,18 +270,26 @@ export function estimateContentTokens(msg: GeminiContent): number {
  * system envelopes and plugin notices carry runtime-context source metadata so
  * upstream classifyUserEvent does not treat them as genuine user boundaries.
  */
-export function createGeminiDshSession(working: GeminiContent[], conversationKey: string) {
+export function createGeminiDshSession(
+  working: GeminiContent[],
+  conversationKey: string,
+  systemMessage?: { role: "system"; content: Array<Record<string, unknown>> },
+) {
   const events: GeminiDshEvent[] = [];
   const seqToEvent = new Map<number, GeminiDshEvent>();
   let currentTurn = 0;
   const pairing = pairToolResponses(working);
 
   const push = (workingIndex: number, type: GeminiDshEvent["type"], data: Record<string, unknown>, turn: number) => {
-    const seq = events.length + 1;
+    const seq = events.length + (systemMessage ? 0 : 1);
     const ev: GeminiDshEvent = { seq, workingIndex, type, data, turn };
     events.push(ev);
     seqToEvent.set(seq, ev);
   };
+
+  // The selector includes the system prompt in the retained prefix. Use
+  // node zero so receipt references keep their original surface sequences.
+  if (systemMessage) push(-1, "system/message", systemMessage, 0);
 
   for (let i = 0; i < working.length; i++) {
     const msg = working[i]!;
@@ -248,31 +310,35 @@ export function createGeminiDshSession(working: GeminiContent[], conversationKey
       }, Math.max(1, currentTurn));
       continue;
     }
-    if (msg.role === "model" && !hasFunctionResponse(msg)) {
-      currentTurn = Math.max(1, currentTurn);
-      const blocks = contentBlocksForGemini(msg, i);
-      push(i, "assistant/message", {
-        turn: currentTurn,
-        message: { role: "assistant", content: blocks },
-      }, currentTurn);
-      continue;
-    }
     if (hasFunctionResponse(msg)) {
       for (const [partIdx, part] of (msg.parts ?? []).entries()) {
         const response = part.functionResponse;
         if (!response) continue;
-        const call = pairing.responseCallByPart.get(i + ":" + partIdx);
-        const id = call?.id || "unpaired_" + i + "_" + partIdx;
-        const text = formatGeminiToolResponseText((response.response ?? {}) as Record<string, unknown>);
-        const isErr = Boolean(response.response?.isError || response.response?.error);
+        const key = i + ":" + partIdx;
+        const id = pairing.responseCallByPart.get(key)?.id ?? pairing.unpairedIdByPart.get(key)!;
+        const text = formatGeminiToolResponseText(response.response ?? {}, true);
+        const isErr = isGeminiToolError(response.response);
         push(i, "tool/result", {
           turn: Math.max(1, currentTurn),
+          resultPartIndex: partIdx,
           isError: isErr,
           message: {
             role: "tool", toolCallId: id, isError: isErr, content: [{ type: "text", text }],
           },
         }, Math.max(1, currentTurn));
       }
+      // A single wire message can close a tool step and carry the next
+      // request. Price and classify both without splitting the wire message.
+      if (!isMixedToolResponse(msg)) continue;
+    }
+    if (msg.role === "model") {
+      currentTurn = Math.max(1, currentTurn);
+      const blocks = contentBlocksForGemini(msg, i, pairing);
+      push(i, "assistant/message", {
+        turn: currentTurn,
+        ...(msg.interrupted === true ? { interrupted: true } : {}),
+        message: { role: "assistant", content: blocks },
+      }, currentTurn);
       continue;
     }
     currentTurn++;
@@ -287,7 +353,7 @@ export function createGeminiDshSession(working: GeminiContent[], conversationKey
   let orphaned = false;
   for (let i = 0; i < events.length; i++) {
     const event = events[i]!;
-    indexBefore.set(event.seq, !orphaned && pendingIds.size === 0);
+    indexBefore.set(event.seq, !orphaned && pendingIds.size === 0 && events[i - 1]?.workingIndex !== event.workingIndex);
     const callsInEvent = event.type === "assistant/message"
       ? ((event.data.message as { content?: Array<{ type?: string; id?: string }> } | undefined)?.content || [])
           .filter((block) => block.type === "tool-call")
@@ -302,7 +368,7 @@ export function createGeminiDshSession(working: GeminiContent[], conversationKey
       if (!block.id || pendingIds.has(block.id)) orphaned = true;
       else pendingIds.add(block.id);
     }
-    indexAfter.set(event.seq, !orphaned && pendingIds.size === 0);
+    indexAfter.set(event.seq, !orphaned && pendingIds.size === 0 && events[i + 1]?.workingIndex !== event.workingIndex);
   }
 
   const session: GeminiDshSession = {
@@ -314,7 +380,7 @@ export function createGeminiDshSession(working: GeminiContent[], conversationKey
       if (event.type === "assistant/message" || event.type === "tool/result") {
         return event.data.message as Record<string, unknown>;
       }
-      return { role: "user", content: event.data.content };
+      return { role: event.type === "system/message" ? "system" : "user", content: event.data.content };
     },
     _indexEventBeforeUnbalanced: (seq) => !indexBefore.get(seq),
     _indexEventAfterUnbalanced: (seq) => !indexAfter.get(seq),
@@ -325,6 +391,7 @@ export function createGeminiDshSession(working: GeminiContent[], conversationKey
   const totalTokens = priced.reduce((s, n) => s + n, 0);
   return {
     session,
+    pairing,
     events,
     calls,
     estimateMessage: estimateDshSurfaceMessage,

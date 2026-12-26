@@ -1,4 +1,4 @@
-# Live Compact 上下文协议 · v1.3.1
+# Live Compact 上下文协议 · v1.3.2
 
 [英文版](../../rules/live-compact-protocol.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -9,6 +9,7 @@
 - L1 入站归档先保存工具结果原文，再返回预览和 `[shadow:ingress:<callId>]`。
 - L2 本地小切保留切点之前的前缀。`Spine extract.` 卡片通过 `[shadow:cut:<cutId>]` 指向原文。
 - L3 阶段折叠提供 `[shadow:fold:<foldId>]` 及 `<penro_directory>` 目录，后者含 `#Llo-Lhi` 行号范围和 `:catalog` 链接。
+- 原生摘要可包含 `[shadow:official:<id>]`。用 `read` 读取 `target: "official:<id>"` 可恢复压缩前的上下文。任务中的码表、结构定义和映射须保留原文。缺少定义时，先回读归档或询问用户或父智能体。
 
 ## 回读证据
 

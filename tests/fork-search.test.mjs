@@ -3,6 +3,7 @@ import test from "node:test";
 import { importHost } from "./import-host.mjs";
 
 const { inheritedMatches } = await importHost("fork-search");
+const { withSearchRecord, listPluginShadows, readFileSync } = await importHost("shadow-search");
 
 function blob(refId, conversationId, rawText, extra = {}) {
   return {
@@ -56,6 +57,26 @@ function fakeStore({
   };
 }
 
+test("the shadow search reader exposes only its active record and restores nested scopes", () => {
+  const a = blob("ingress:one", "one", "first");
+  const b = blob("ingress:two", "two", "second");
+  const directory = withSearchRecord(a, a.rawText, dir => {
+    assert.deepEqual(listPluginShadows(dir), [{ path: a.refId, sessionKey: a.conversationId, size: a.byteLen }]);
+    assert.deepEqual(listPluginShadows("other"), []);
+    assert.throws(() => readFileSync(b.refId, "utf8"), /unavailable/);
+    assert.throws(() => withSearchRecord(b, b.rawText, inner => {
+      assert.equal(listPluginShadows(inner)[0].path, b.refId);
+      assert.equal(readFileSync(b.refId, "utf8"), "second");
+      assert.throws(() => readFileSync(a.refId, "utf8"), /unavailable/);
+      throw Error("cancelled");
+    }), /cancelled/);
+    assert.equal(readFileSync(a.refId, "utf8"), "first");
+    return dir;
+  });
+  assert.deepEqual(listPluginShadows(directory), []);
+  assert.throws(() => readFileSync(a.refId, "utf8"), /unavailable/);
+});
+
 test("inheritedMatches merges exact literal hits after local results within cap", () => {
   const parentBlob = blob("raw:shared", "parent", "first line\nNeedle at column\nNEEDLE again");
   const otherBlob = blob("ingress:other", "grandparent", "unrelated\nneedle here");
@@ -75,13 +96,27 @@ test("inheritedMatches merges exact literal hits after local results within cap"
   assert.equal(hits.length, 3);
   assert.equal(hits[0], local[0]);
   assert.deepEqual(hits.slice(1).map(h => [h.refId, h.line, h.query]), [
-    ["raw:shared", 2, "NeEdLe"],
-    ["raw:shared", 3, "NeEdLe"],
+    ["raw:shared", 2, "needle"],
+    ["raw:shared", 3, "needle"],
   ]);
   assert.ok(hits.slice(1).every(h => h.rrfScore > 0));
   assert.deepEqual(fx.calls.scoped, [["raw:shared", "child", false]]);
   assert.deepEqual(fx.calls.inherited, [["child", "raw:shared"]]);
   assert.deepEqual(fx.calls.forbidden, []);
+});
+
+test("inherited search preserves literal spaces and maps lowercase expansion to original columns", () => {
+  const text = "space\n" + "İ".repeat(500) + "  space  ";
+  const item = blob("ingress:f", "parent", text);
+  const { store } = fakeStore({
+    lineage: { parentId: "parent", boundary: 2, grants: [grant("parent", item.refId)] },
+    blobs: new Map([[item.refId, item]]),
+  });
+  const hits = inheritedMatches(store, "child", ["  SPACE  "], []);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].line, 2);
+  assert.equal(hits[0].column, 428);
+  assert.ok(hits[0].snippet.endsWith("  space  "));
 });
 
 test("local same-ref hits skip the whole inherited archive and cap zero returns empty", () => {

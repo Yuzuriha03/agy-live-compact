@@ -1,3 +1,26 @@
+declare module "*/upstream/client.js" {
+  type Route = { provider: string; model: string };
+  export const GROUPS: Array<{ id: string; keys: string[] }>;
+  export const OPTIONS: Record<string, string[]>;
+  export const BOOLEAN_DEFAULTS: Record<string, boolean>;
+  export const SELECT_DEFAULTS: Record<string, boolean | string>;
+  export const NUMBER_MIN: Record<string, number>;
+  export const settingScript: string;
+  export function parseSetting(name: string, raw: string): { kind: "set"; value: unknown } | { kind: "clear" } | undefined;
+  export function readRoutes(text: string): Route[] | undefined;
+  export function checkRoutes(rows: Route[]): Array<{
+    value: Route;
+    errors: { provider?: string; model?: string };
+    error?: string;
+  }>;
+}
+
+declare module "*/upstream/penro-ingress-kind.js" {
+  export function weakToken(value: unknown): boolean;
+  export function captureLegacyKind(tools: unknown, exec: unknown): void;
+  export function readIngress(exec: unknown, result: unknown, dispatches: unknown[]): boolean;
+}
+
 declare module "*/upstream/penro-route.js" {
   export function appendOnlyReason(
     engine: object, agent: { session: object; options?: object }, mode: string,
@@ -6,13 +29,22 @@ declare module "*/upstream/penro-route.js" {
   ): "forced" | "protected-replay" | "responses" | null;
 }
 
+declare module "*/upstream/shadow-search.js" {
+  export function searchShadow(options: {
+    dir: string; pattern: string; limit: number; ignoreCase: boolean; maxFileBytes: number;
+  }): { matches: Array<{ line: number; text: string }> };
+}
+
 declare module "*/upstream/shadow.js" {
+  export function shadowFileBody(sessionKey: string, body: string): string;
   export function drainRewrite(notes: Array<{ kind: "cut"; saved: number; afterPrefix: number }>): number;
   export function reviewCutBatches(dir: string): Record<string, unknown>;
   export function flushDrainStats(dir: string, notes: object[], meta: object): number;
   export function ensureShadowDir(dir: string, options?: {env: NodeJS.ProcessEnv}): string;
   export function shadowMaxBytes(env?: Record<string, string | undefined>): number;
   export function shadowDirectory(): string;
+  export function appendCutUsage(dir: string, batch: object): void;
+  export function readCutUsage(dir: string): object[];
   export function sessionDir(root: string, key: string): string;
   export function directoryIdentity(dir: string): string | undefined;
   export function ensureShadowDirIdentity(dir: string): string | undefined;
@@ -38,6 +70,7 @@ declare module "*/upstream/prune-marker.js" {
 }
 
 declare module "*/upstream/raw.js" {
+  export function contentHash(text: string | Uint8Array): string;
   export { PRUNE_MARKER, hasPruneMarker } from "*/upstream/prune-marker.js";
   export function prunedTextContradictsOriginal(prunedText: string, originalText: string): boolean;
   export function verifyRawText(
@@ -76,7 +109,7 @@ declare module "*/upstream/penro-ingress.js" {
 
 declare module "*/upstream/penro-vault.js" {
   export function readArchive(
-    session: { text: string; source?: string },
+    session: { id: string; snapshotEvents(): unknown[]; eventAt(seq: number): unknown; surface: { nodes: number[] } },
     args: import("../host/read.js").ReadArguments,
     estimate: (text: string) => number,
     origin?: undefined,
@@ -130,7 +163,7 @@ declare module "*/upstream/penro-history.js" {
   export function recordLocalCut(state: object, session: object, saved: number): void;
   export function bindStats(state: object, session: object): void;
   export function observePrompt(state: Record<string, unknown>, event: Record<string, unknown>): void;
-  export function restoreStats(state: object, session: object, meter: object, logger?: object): Promise<boolean>;
+  export function restoreStats(state: object, session: object, meter: object, logger?: object, options?: { dock?: boolean }): Promise<boolean | null>;
 }
 
 declare module "*/upstream/penro-controls.js" {
@@ -141,10 +174,10 @@ declare module "*/upstream/penro-controls.js" {
   }
   export function paused(state?: { frozen?: boolean; enabled?: boolean }): boolean;
   export function bindControls(state: object, session: object): void;
+  export function applyControls(state: object, agent: unknown, next: SessionControls, action: string): void;
   export function readControls(
     key: string,
-    logger: { warn?: (message: string) => void } | undefined,
-    shadowDir: string
+    logger?: { warn?: (message: string) => void }
   ): SessionControls;
   export function changeControls(
     state: { key: string; shadowDir: string; frozen?: boolean; enabled?: boolean; preset?: string; turnEndPending?: boolean; penro?: unknown; maintenanceAbort?: { abort: () => void } },
@@ -156,6 +189,9 @@ declare module "*/upstream/penro-controls.js" {
   export function controlStatus(
     engine: unknown, agent: unknown, controller: unknown, options?: { dock?: boolean }
   ): Promise<Record<string, unknown> | null>;
+  export function controlSnapshot(
+    engine: unknown, agent: unknown, controller: unknown, options: { dock: boolean; sessionTotals: boolean }
+  ): Record<string, unknown>;
 }
 
 declare module "*/upstream/penro-read-targets.js" {
@@ -633,6 +669,8 @@ declare module "*/upstream/plan.js" {
 }
 
 declare module "*/upstream/settings.js" {
+  export function finite(value: unknown): number | undefined;
+  export function bool(value: unknown, env: string | undefined, fallback: undefined): boolean | undefined;
   export function routeSettings(config?: Record<string, unknown>, env?: NodeJS.ProcessEnv): {
     engineMode?: "auto" | "cloud" | "local";
     appendOnlyReasoningGuard: "auto" | "on" | "off";

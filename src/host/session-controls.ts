@@ -1,15 +1,18 @@
 import { withProfileLock } from "../bridge/lifecycle.js";
 import { hydratePenroRuntime, serializePenroRuntime } from "../economics/penro-estimators.js";
-import { modelPrice } from "../economics/model-price.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
-import type { LiveCompactSettings, SpineCutRecord } from "../types.js";
-import { changeControls, paused, readControls, type SessionControls } from "../upstream/penro-controls.js";
+import type { LiveCompactSettings, SessionRuntimeState } from "../types.js";
+import { controlStatus, type SessionControls } from "../upstream/penro-controls.js";
+import { controlHint, parseControlCommand } from "../upstream/penro-host.js";
 import { resolvePreset } from "../upstream/penro-presets.js";
-import { drainRewrite } from "../upstream/shadow.js";
+import { estimateMessage } from "../upstream/token-meter/estimate.js";
+import { changeControls, controlSnapshot, readControls } from "./dsh-controls.js";
+import { sessionHistory } from "./dsh-history.js";
+import { readL3Diagnostics } from "./penro-session.js";
 
 export function effectiveSessionSettings(settings: LiveCompactSettings, conversationId: string): LiveCompactSettings {
-  if (!conversationId) return settings;
-  return withControls(settings, readControls(conversationId, undefined, settings.shadowDir));
+  if (!conversationId || !settings.shadowDir) return settings;
+  return withControls(settings, readControls(conversationId, settings.shadowDir));
 }
 
 function withControls(settings: LiveCompactSettings, controls: SessionControls): LiveCompactSettings {
@@ -22,135 +25,150 @@ function withControls(settings: LiveCompactSettings, controls: SessionControls):
   };
 }
 
-export const CONTROL_USAGE = "Usage: /live-compact status | enable | disable | freeze | unfreeze | preset latest|vnext|paper-v1|experimental|inherit";
+export const CONTROL_USAGE = "Usage: /live-compact " + controlHint;
 export const SESSION_ACTIONS = ["status", "enable", "disable", "freeze", "unfreeze", "preset"];
 
 export function controlCommand(input: string) {
-  const [action = "status", preset, extra] = input.trim() ? input.trim().split(/\s+/) : [];
-  if (extra) throw Error(CONTROL_USAGE);
-  return validateCommand(action, preset);
+  const command = parseControlCommand(input);
+  if ("kind" in command) throw Error(command.text);
+  return command;
 }
 
-function validateCommand(action: string, preset?: string) {
-  if (!SESSION_ACTIONS.includes(action) || (action === "preset" ? !preset : preset !== undefined)) {
-    throw Error(CONTROL_USAGE);
-  }
-  if (preset && preset !== "inherit") return { action, preset: resolvePreset(preset) };
-  return { action, preset };
+function validSession(id: string) {
+  return typeof id === "string" && !!id.trim() && id.length <= 200 && !/[\\/\x00-\x1f\x7f]/.test(id) &&
+    id !== "." && !id.includes("..") && !["__doctor__", "session-empty", "default-session", "stand-down"].includes(id);
 }
 
 function checkedSession(store: ISpineStore, id: string) {
-  if (typeof id !== "string" || !id.trim() || id.length > 200 || /[\\/\x00-\x1f\x7f]/.test(id) ||
-      id.includes("..") || ["__doctor__", "session-empty", "default-session", "stand-down"].includes(id)) {
-    throw Error("Invalid Live Compact session");
-  }
+  if (!validSession(id)) throw Error("Invalid Live Compact session");
   const canonical = store.resolveCanonicalSessionId(id);
-  if (!canonical || !store.hasSession(canonical)) throw Error("Unknown Live Compact session");
+  if (!validSession(canonical) || !store.hasSession(canonical)) throw Error("Unknown Live Compact session");
   return canonical;
 }
 
-// Project one use at the session model's rates. Ingress avoids new input.
-// History avoids cache reads and pays for the changed suffix once per batch.
-function estimatedSavingsUsd(model: string, ingressTokens: number, entries: SpineCutRecord[]) {
-  const price = modelPrice(model);
-  if (!price) return null;
-  let savings = ingressTokens * price.input;
-  for (const batch of Map.groupBy(entries, row => row.createdAt).values()) {
-    const cuts = batch.filter(row => row.triggerType !== "stage-fold");
-    const rewrite = drainRewrite(cuts.map(row => ({
-      kind: "cut", saved: row.savedTokens, afterPrefix: row.rewriteTokens,
-    })));
-    // A fold may cover several disjoint spans. Only the longest affected suffix is rewritten.
-    const foldRewrite = batch.reduce((max, row) =>
-      row.triggerType === "stage-fold" ? Math.max(max, row.rewriteTokens) : max, 0);
-    const cutSavings = cuts.reduce((sum, row) => sum + row.savedTokens, 0);
-    const saved = batch.reduce((sum, row) => sum + row.savedTokens, 0);
-    savings += saved * price.cache - Math.max(rewrite, foldRewrite - cutSavings) * (price.input - price.cache);
-  }
-  return savings / 1_000_000;
+function historyOnly(store: ISpineStore, id: string): boolean {
+  const attachment = store.updateCheckpoint(id, state => state.l3?.attachment);
+  if (attachment) return attachment === "detached";
+  // Older profiles have no attachment marker. Hook-only sessions can have
+  // a complete runtime snapshot without ever holding a gateway lease.
+  const session = store.getSessionState(id);
+  if (session.gatewayActiveUntil > Date.now() || session.penroStateJson || session.surfaceGroupsJson ||
+      session.transcriptByteCursor || session.stepCountEst || session.lastTurnAnchorFp) return false;
+  return !!(session.archiveCount || store.recentArchivePointers(id).length ||
+    store.sessionIngress(id).offloads || store.cutHistory(id).count);
 }
 
-export function sessionStatus(store: ISpineStore, settings: LiveCompactSettings, id: string) {
-  const sessionId = checkedSession(store, id);
-  const controls = readControls(sessionId, undefined, settings.shadowDir);
+function historyPreview(settings: LiveCompactSettings, sessionId: string) {
+  if (settings.showStatusPill === false) throw Error("Unknown Live Compact session");
+  return { sessionId, cold: true };
+}
+
+function statusContext(
+  store: ISpineStore, settings: LiveCompactSettings, session: ReturnType<typeof sessionHistory>, dock: boolean,
+) {
+  const sessionId = session.id;
+  const controls = readControls(sessionId, settings.shadowDir);
   const active = withControls(settings, controls);
-  const session = store.getSessionState(sessionId, active.mode);
-  const runtime = hydratePenroRuntime(active, undefined, active.contextWindow, undefined, session.penroStateJson);
-  const entries = store.listCuts(sessionId).filter(cut => !cut.cutId.startsWith("fold_ack_"));
+  const snapshot = store.getSessionState(sessionId, active.mode);
+  const runtime = hydratePenroRuntime(active, undefined, active.contextWindow, undefined, snapshot.penroStateJson);
   const ingress = store.sessionIngress(sessionId);
-  const savedByLayer = { offloads: ingress.savedTokens, cuts: 0, folds: 0 };
-  let folds = 0;
-  for (const entry of entries) {
-    if (entry.triggerType === "stage-fold") {
-      folds++;
-      savedByLayer.folds += entry.savedTokens;
-    } else {
-      savedByLayer.cuts += entry.savedTokens;
-    }
-  }
-  const usage = runtime.state;
-  const activeTokens = Math.max(0, session.totalTokensEst);
-  return {
-    sessionId, enabled: active.enabled !== false, frozen: active.frozen,
-    preset: active.preset, defaultPreset: settings.preset, presetOverride: controls.preset !== undefined,
-    showStatusPill: active.showStatusPill !== false,
-    activeTokens, window: runtime.contextWindow,
-    peakTokens: Math.max(activeTokens, usage?.peakTokens ?? 0),
-    sessionTotals: true, savedByLayer,
-    savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
-    estimatedSavingsUsd: estimatedSavingsUsd(runtime.model, ingress.savedTokens, entries),
-    cacheHitRate: usage?.promptTokens ? (usage.cacheReads ?? 0) / usage.promptTokens : null,
-    cacheReadTokens: usage?.promptTokens ? usage.cacheReads ?? 0 : null,
-    measuredPromptTokens: usage?.promptTokens || null,
-    offloads: ingress.offloads, cuts: entries.length - folds, folds,
-    nativeCompactions: usage?.nativeCompactions ?? 0,
-    tau: runtime.policy.getReuseTau(),
-    offload_q: runtime.policy.getOffloadPrior(),
+  // AGY already persists these totals, including rotated ingress receipts.
+  // Replace the seed on every poll, never add it to replayed L2/L3 entries.
+  const state = Object.assign(session.state, {
+    preset: controls.preset, enabled: active.enabled, frozen: active.frozen,
+    peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: runtime.state?.nativeCompactions ?? 0,
+    cacheReads: runtime.state?.cacheReads ?? 0,
+    promptTokens: runtime.state?.promptTokens ?? 0,
+    ingressOffloadCount: ingress.offloads, ingressSavedTokens: ingress.savedTokens,
+  });
+  const engine = {
+    sessionState: new Map([[sessionId, state]]),
+    liveConfig: { penroPreset: settings.preset, showStatusPill: active.showStatusPill },
+    ctx: { tokenMeter: { estimateMessage, measure: () => ({ totalTokens: Math.max(0, snapshot.totalTokensEst) }) } },
   };
+  const controller = {
+    state, policy: runtime.policy, contextWindow: runtime.contextWindow,
+    l3SinceAttach: dock ? undefined : readL3Diagnostics(store, sessionId),
+  };
+  function report(status: Record<string, unknown> | null) {
+    if (!status) throw Error("Session selection has changed");
+    if (status.restoring) return status;
+    return {
+      ...status,
+      ...(!dock && { l3SinceAttach: controller.l3SinceAttach }),
+      estimatedSavingsUsd: session.savings(runtime.model, ingress.savedTokens),
+    };
+  }
+  return { engine, agent: { session }, controller, report };
 }
 
-export function formatSessionStatus(status: ReturnType<typeof sessionStatus>) {
+export function sessionStatus(store: ISpineStore, settings: LiveCompactSettings, id: string, dock = false) {
+  const session = sessionHistory(store, checkedSession(store, id), true);
+  const { engine, agent, controller, report } = statusContext(store, settings, session, dock);
+  return report(controlSnapshot(engine, agent, controller, { dock: true, sessionTotals: true }));
+}
+
+async function restoredStatus(store: ISpineStore, settings: LiveCompactSettings, id: string, dock: boolean) {
+  let session = sessionHistory(store, id, false);
+  const loading = !session.ready;
+  if (loading && await session.restore(dock)) {
+    // Include operations committed while the first pages yielded to the
+    // host, without chasing a continuously growing ledger indefinitely.
+    session = sessionHistory(store, id, false);
+    if (!session.ready) await session.restore(dock);
+  }
+  if (store.resolveCanonicalSessionId(id) !== id) throw Error("Session selection has changed");
+  if (loading && dock && historyOnly(store, id)) return historyPreview(settings, id);
+  const { engine, agent, controller, report } = statusContext(store, settings, session, dock);
+  // restore(dock) already resolved command retry semantics. Both AGY views
+  // expose DSH's full display counters from the same bound prefix.
+  return report(await controlStatus(engine, agent, controller, { dock: true }));
+}
+
+export function formatSessionStatus(status: Record<string, unknown>) {
   return "Live Compact " + JSON.stringify(status, null, 2);
+}
+
+export function clearSessionGrant(session: SessionRuntimeState, settings: LiveCompactSettings) {
+  const runtime = hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, session.penroStateJson);
+  runtime.grant = null;
+  runtime.deferredGrant = undefined;
+  runtime.noticeFingerprint = undefined;
+  session.penroStateJson = serializePenroRuntime(runtime);
 }
 
 export async function applySessionControl(
   store: ISpineStore, settings: LiveCompactSettings, id: string, action: string, value?: string,
+  { dock = false } = {},
 ) {
   if (settings.standDown) throw Error("Live Compact has yielded to another compaction engine");
   const sessionId = checkedSession(store, id);
-  const command = validateCommand(action, value);
-  if (action === "status") return sessionStatus(store, settings, sessionId);
-  return withProfileLock(settings.shadowDir, async () => {
-    const before = readControls(sessionId, undefined, settings.shadowDir);
-    const state = {
-      key: sessionId,
-      shadowDir: settings.shadowDir,
-      enabled: before.enabled ?? (settings.enabled !== false),
-      frozen: before.frozen ?? settings.frozen,
-      preset: before.preset,
-    };
-    const requestedPreset = command.preset === "inherit" ? undefined : command.preset;
-    if ((action === "preset" && before.preset === requestedPreset) ||
-        (action === "freeze" && before.frozen === true) ||
-        (action === "unfreeze" && before.frozen === false) ||
-        (action === "disable" && before.enabled === false) ||
-        (action === "enable" && before.enabled === true)) {
-      return sessionStatus(store, settings, sessionId);
+  // Structured App arguments must occupy exactly the same fields as the
+  // DSH command. Keep the public API's specific unknown-preset error.
+  if (action === "preset" && value && value !== "inherit") value = resolvePreset(value);
+  const command = controlCommand(value === undefined ? action : action + " " + value);
+  if (command.action !== action || command.preset !== value) throw Error(CONTROL_USAGE);
+  if (dock && sessionId !== id) throw Error("Session selection has changed");
+  if (action === "status") {
+    if (dock && historyOnly(store, sessionId)) return historyPreview(settings, sessionId);
+    return restoredStatus(store, settings, sessionId, dock);
+  }
+  await withProfileLock(settings.shadowDir, async () => {
+    // An App action may have waited while the selected session was detached
+    // or rebound. Never follow an old view into a different conversation.
+    if (dock && (checkedSession(store, id) !== sessionId || historyOnly(store, sessionId))) {
+      throw Error("Session is not active");
     }
-    changeControls(state, null, action, command.preset);
+    const state = changeControls(sessionId, settings, action, command.preset);
+    if (!state) return;
 
     // The controller is reconstructed between AGY events. Invalidate durable
     // grants and retire unconsumed receipts as well as the in-memory decision.
     const session = store.getSessionState(sessionId, settings.mode);
-    const after = effectiveSessionSettings(settings, sessionId);
-    const runtime = hydratePenroRuntime(after, undefined, after.contextWindow, undefined, session.penroStateJson);
-    runtime.grant = null;
-    runtime.noticeFingerprint = undefined;
-    if (paused(state)) runtime.lastRead.clear();
     const expected = session.penroStateJson;
-    session.penroStateJson = serializePenroRuntime(runtime);
+    clearSessionGrant(session, withControls(settings, state));
     store.commitFold(session, expected, []);
     for (const pending of store.listUnboundStageFolds(sessionId)) store.markStageFoldBound(pending.foldId);
-    return sessionStatus(store, settings, sessionId);
   }, 5000, "session-controls.lock");
+  return restoredStatus(store, settings, sessionId, dock);
 }

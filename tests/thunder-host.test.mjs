@@ -3,6 +3,7 @@ import test from "node:test";
 import { importHost } from "./import-host.mjs";
 
 const {
+  compactSummaryHistory,
   detectNativeCompaction,
   prepareThunder,
   rememberThunderPrefix,
@@ -238,6 +239,16 @@ test("send-less replaces history with one slim user message and preserves envelo
   assert.equal(rootResult.payload.systemInstruction, rootPayload.systemInstruction);
   assert.equal(rootResult.payload.tools, rootPayload.tools);
   assert.equal(rootResult.payload.generationConfig, rootPayload.generationConfig);
+});
+
+test("bounded pre-slim retains both task ends while Thunder keeps its 500-character limit", () => {
+  const task = "START " + "a".repeat(4000) + " END-CLAUSE";
+  const history = [user("<USER_REQUEST>" + task + "</USER_REQUEST>")];
+  const slim = compactSummaryHistory(history, 16000).parts[0].text;
+  const section = slim.split("Facts retained")[0];
+  assert.match(section, /START .*END-CLAUSE/s);
+  const thunder = prepareThunder(makePayload(history), { enabled: true });
+  assert.equal(thunder.taskLine, task.slice(0, 500));
 });
 
 test("taskLine extracts only the user directive and ignores system, metadata, tools, and models", () => {

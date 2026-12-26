@@ -40,6 +40,23 @@ const request = (id, callId = "large") => ({
   ],
 });
 
+test("only reapplying the current preset leaves a pending fold intact", async t => {
+  const { id, settings, store } = await fixture(t);
+  const command = (action, value) => applySessionControl(store, settings, id, action, value);
+  await command("preset", "latest");
+  for (const action of ["enable", "unfreeze", "freeze", "disable"]) {
+    await command(action);
+    store.savePendingStageFold({
+      foldId: "command-" + action, conversationId: id, stageTitle: "", summary: "", directoryXml: "",
+      userSectionsJson: "[]", plansJson: "[]", bound: false, createdAt: Date.now(),
+    });
+    await command("preset", "latest");
+    assert.equal(store.listUnboundStageFolds(id).length, 1);
+    await command(action);
+    assert.equal(store.listUnboundStageFolds(id).length, 0, action);
+  }
+});
+
 test("session freeze persists, isolates IDs, cancels pending changes and still permits recall", async t => {
   const { id, settings, store, dir } = await fixture(t);
   const first = applyGeminiLocalCuts(request(id), settings, store);
@@ -174,6 +191,82 @@ test("reopening a session restores layer savings and measured usage without cros
   } finally { reopened.close(); }
 });
 
+test("DSH restores ledger pages once and prices a split drain across subsequent appends", async t => {
+  const { settings, store, id } = await fixture(t);
+  const session = store.getSessionState(id);
+  session.stepCountEst = 1;
+  session.penroStateJson = serializePenroRuntime(hydratePenroRuntime(settings, "gemini-4-neon-high"));
+  store.upsertSessionState(session);
+  const record = (i, savedTokens = 10) => ({
+    cutId: "cut_" + i, conversationKey: id, savedTokens, rewriteTokens: 250,
+    createdAt: 1, triggerType: "turn-end", startMsgFp: "a", endMsgFp: "b",
+    cardText: "checkpoint", pointerOnly: false, stepEndSeq: i,
+  });
+  store.bindStageFold("batch", Array.from({ length: 1025 }, (_, i) => record(i)));
+  const pages = [];
+  const source = store.cutHistory.bind(store);
+  t.mock.method(store, "listCuts", () => { throw Error("status must not read card text"); });
+  t.mock.method(store, "cutHistory", key => {
+    const history = source(key);
+    return { ...history, read(from, to) {
+      pages.push([from, to]);
+      return history.read(from, to);
+    } };
+  });
+  const status = (dock = true) => applySessionControl(store, settings, id, "status", undefined, { dock });
+  const first = await status();
+  assert.equal(first.restoring, true);
+  assert.equal(first.sessionId, id);
+  assert.equal("savedTokens" in first, false);
+  assert.deepEqual(pages, []);
+  store.recordCut(record(1025, 500));
+  store.upsertSessionState({ ...session, totalTokensEst: 321 });
+  const [again, command] = await Promise.all([status(), status(false)]);
+  assert.equal(again.restoring, true);
+  assert.deepEqual(pages, [[0, 1024], [1024, 1025], [1025, 1026]]);
+  assert.equal(command.cuts, 1026);
+  assert.equal(command.activeTokens, 321);
+  assert.equal(command.savedByLayer.cuts, 10750);
+  assert.equal(command.sessionTotals, true);
+  assert.equal((await status()).estimatedSavingsUsd, 10750 * 0.15 / 1e6);
+  store.recordCut({ ...record(1026), cutId: "fold_ack_hidden" });
+  const updated = await status();
+  assert.equal(updated.cuts, 1026);
+  assert.equal(updated.savedByLayer.cuts, 10750);
+  assert.equal(sessionStatus(store, settings, id).estimatedSavingsUsd, updated.estimatedSavingsUsd);
+  assert.deepEqual(pages, [[0, 1024], [1024, 1025], [1025, 1026]]);
+});
+
+test("incomplete ledger pages publish no partial totals and only an explicit command retries", async t => {
+  const { settings, store, id } = await fixture(t);
+  store.upsertSessionState({ ...store.getSessionState(id), stepCountEst: 1 });
+  let broken = true;
+  let reads = 0;
+  t.mock.method(store, "cutHistory", () => ({
+    count: 1025, lastId: 1025, includesPrefix: previous => previous.count === 1025,
+    read(from, to) {
+      reads++;
+      if (broken && from === 1024) return [];
+      return Array.from({ length: to - from }, () => ({
+        triggerType: "stage-fold", savedTokens: 2, rewriteTokens: 0, createdAt: 1,
+      }));
+    },
+  }));
+  const status = dock => applySessionControl(store, settings, id, "status", undefined, { dock });
+  const first = await status(false);
+  assert.equal(first.sessionTotals, false);
+  assert.equal(first.folds, 0);
+  assert.equal(first.estimatedSavingsUsd, null);
+  assert.equal((await status(true)).sessionTotals, false);
+  assert.equal(reads, 2);
+  broken = false;
+  const restored = await status(false);
+  assert.equal(restored.sessionTotals, true);
+  assert.equal(restored.folds, 1025);
+  assert.equal((await status(true)).savedByLayer.folds, 2050);
+  assert.equal(reads, 4);
+});
+
 test("a mixed AGY tool step only contributes successful reads after matching receipts", async t => {
   const { settings, id, store } = await fixture(t);
   const call = (name, ref, Path) => ({ functionCall: { name, id: ref, args: { Path } } });
@@ -200,8 +293,53 @@ test("a mixed AGY tool step only contributes successful reads after matching rec
   assert.equal(state().pendingReadSteps.length, 0);
 });
 
+test("history previews stay read-only until a verified Hook or Bridge takeover", async t => {
+  const { settings, store, id, env } = await fixture(t);
+  const panel = (action = "status", selected = id, config = settings) =>
+    applySessionControl(store, config, selected, action, undefined, { dock: true });
+  store.saveBlob({
+    conversationId: id, refId: "ingress:old", kind: "ingress", toolName: "read",
+    rawText: "history only", meta: { savedTokens: 40 },
+  });
+  const before = store.getSessionState(id);
+  assert.deepEqual(await panel(), { sessionId: id, cold: true });
+  await assert.rejects(panel("disable"), /not active/);
+  await assert.rejects(panel("status", id, { ...settings, showStatusPill: false }), /Unknown/);
+  assert.deepEqual(store.getSessionState(id), before);
+
+  const counts = { requests: 4, evaluations: 3, notices: 2, submissions: 1, commits: 1 };
+  const attach = attachment => store.updateCheckpoint(id, state => { state.l3 = { attachment, counts }; });
+  attach("hook");
+  const live = await panel();
+  assert.equal(live.sessionTotals, true);
+  assert.equal(live.savedTokens, 40);
+  assert.equal("l3SinceAttach" in live, false);
+  assert.deepEqual(sessionStatus(store, settings, id).l3SinceAttach, counts);
+  assert.equal((await panel("freeze")).frozen, true);
+  attach("detached");
+  assert.deepEqual(await panel(), { sessionId: id, cold: true });
+  await assert.rejects(panel("unfreeze"), /not active/);
+  assert.equal(effectiveSessionSettings(settings, id).frozen, true);
+  const hook = event => execFileSync(process.execPath, ["--no-warnings", bundle, "hook", event], {
+    env, input: JSON.stringify({ conversationId: id, lastUserInput: "resume" }), windowsHide: true,
+  });
+  hook("pre-invocation");
+  assert.equal((await panel()).frozen, true);
+  assert.equal(store.updateCheckpoint(id, state => state.l3.attachment), "hook");
+  assert.deepEqual(sessionStatus(store, settings, id).l3SinceAttach,
+    { requests: 0, evaluations: 0, notices: 0, submissions: 0, commits: 0 });
+  attach("new-bridge");
+  hook("session-start");
+  assert.equal(store.updateCheckpoint(id, state => state.l3.attachment), "new-bridge");
+  assert.deepEqual(sessionStatus(store, settings, id).l3SinceAttach, counts);
+  assert.equal((await panel("unfreeze")).frozen, false);
+  store.bindSessionAlias("stale", id);
+  await assert.rejects(panel("disable", "stale"), /selection has changed/);
+  assert.equal((await panel()).enabled, true);
+});
+
 test("MCP Apps session controls require the owning view, validate drafts, and preserve unrelated settings", async t => {
-  const { env, id, dir } = await fixture(t);
+  const { env, id, dir, store } = await fixture(t);
   const file = join(dir, "settings.json");
   writeFileSync(file, JSON.stringify({ mode: "penro", custom: "keep", archive: { penroPreset: "paper-v1" } }));
   delete env.SPINE_LOCAL_CUT;
@@ -251,7 +389,15 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
     const control = { action: "freeze", sessionId: id };
     assert.equal((await call({ ...control, viewId: "invalid" })).result.isError, true);
     assert.equal((await call(control, { conversationId: id })).error.code, -32601);
+    assert.equal((await call(control, { conversationId: "" })).error.code, -32601);
+    assert.equal((await call(control, { "agy-live-compact": { conversationId: null } })).error.code, -32601);
     assert.ok((await call()).result.structuredContent.sessions.some(row => row.sessionId === id));
+    store.saveBlob({
+      conversationId: "sessiona", refId: "ingress:old", kind: "ingress", toolName: "read", rawText: "archive",
+    });
+    const preview = await call({ action: "status", sessionId: "sessiona" });
+    assert.deepEqual(preview.result.structuredContent, { sessionId: "sessiona", cold: true });
+    assert.equal((await call({ ...control, sessionId: "sessiona" })).result.isError, true);
     assert.equal((await call(control)).result.structuredContent.frozen, true);
     const disabled = (await call({ ...control, action: "disable" })).result.structuredContent;
     assert.equal(disabled.enabled, false);
@@ -319,7 +465,7 @@ test("session savings price one cached reuse and charge overlapping rewrites onl
   assert.equal(quote("unknown-model"), null);
 });
 
-test("Bridge preserves frozen and disabled bodies byte-for-byte and resumes measured compression", async t => {
+test("Bridge replays committed previews during a pause and forwards unmodified requests byte-for-byte", async t => {
   const { settings, id, store, dir } = await fixture(t);
   const original = process.env.SPINE_SHADOW_DIR;
   process.env.SPINE_SHADOW_DIR = dir;
@@ -337,19 +483,33 @@ test("Bridge preserves frozen and disabled bodies byte-for-byte and resumes meas
   try {
     const endpoint = "http://127.0.0.1:" + bridge.address().port + "/v1internal:generateContent";
     const body = JSON.stringify({ ...request(id), model: "gemini-3.1-pro-high" }, null, 2);
-    const send = async () => {
-      const response = await fetch(endpoint, { method: "POST", body });
+    const send = async (data = body) => {
+      const response = await fetch(endpoint, { method: "POST", body: data });
       assert.equal(response.status, 200);
       await response.text();
     };
     await applySessionControl(store, settings, id, "freeze");
     await send();
     assert.equal(bodies[0], body);
+    const frozen = sessionStatus(store, settings, id);
+    assert.equal(frozen.activeTokens, 2000);
+    assert.equal(frozen.measuredPromptTokens, 2000);
+    assert.equal(frozen.cacheReadTokens, 500);
+    assert.ok(frozen.peakTokens > 2000);
+    const paused = JSON.parse(store.getSessionState(id).penroStateJson);
+    assert.equal(paused.steps, 0);
+    assert.equal(paused.observedCache, true);
+    assert.equal(paused.latestFromUsage, false);
+    assert.equal(paused.usageAnchor, undefined);
+    assert.equal(paused.grant, null);
     await applySessionControl(store, settings, id, "disable");
     await applySessionControl(store, settings, id, "unfreeze");
     await send();
     assert.equal(bodies[1], body);
-    assert.equal(sessionStatus(store, settings, id).offloads, 0);
+    const disabled = sessionStatus(store, settings, id);
+    assert.equal(disabled.offloads, 0);
+    assert.equal(disabled.measuredPromptTokens, 4000);
+    assert.equal(disabled.cacheReadTokens, 1000);
     await applySessionControl(store, settings, id, "enable");
     await send();
     assert.match(bodies[2], /shadow:ingress:large/);
@@ -360,6 +520,26 @@ test("Bridge preserves frozen and disabled bodies byte-for-byte and resumes meas
     assert.equal(status.estimatedSavingsUsd, status.savedTokens * 2 / 1e6);
     assert.equal(status.activeTokens, 2000);
     assert.ok(status.peakTokens > 2000);
+    await applySessionControl(store, settings, id, "freeze");
+    await send();
+    assert.equal(bodies[3], bodies[2]);
+    await applySessionControl(store, settings, id, "disable");
+    await applySessionControl(store, settings, id, "unfreeze");
+    const extended = JSON.parse(body);
+    const added = request(id, "second").contents.slice(1);
+    extended.contents.push(...added);
+    await send(JSON.stringify(extended));
+    const received = JSON.parse(bodies[4]).contents;
+    assert.deepEqual(received.slice(0, -2), JSON.parse(bodies[2]).contents);
+    assert.deepEqual(received.slice(-2), added);
+    assert.equal(store.getScopedBlob("ingress:second", id, false), undefined);
+    const edited = body.replace("verbatim sample line", "updated sample line");
+    await send(edited);
+    assert.equal(bodies[5], edited);
+    assert.equal(sessionStatus(store, settings, id).offloads, 1);
+    await applySessionControl(store, settings, id, "enable");
+    const replay = applyGeminiLocalCuts(extended, { ...settings, ingressOffload: false }, store);
+    assert.deepEqual(replay.payload.contents, received);
   } finally {
     await bridge.closeAll();
     upstream.close();

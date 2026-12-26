@@ -139,7 +139,9 @@ export class BridgeApp {
         return toolError("会话操作无效。");
       }
       try {
-        const state = await applySessionControl(store, loadSettings(), args.sessionId, args.action, args.preset as string | undefined);
+        const state = await applySessionControl(
+          store, loadSettings(), args.sessionId, args.action, args.preset as string | undefined, { dock: true },
+        );
         return { structuredContent: state, content: [{ type: "text", text: resource.title }] };
       } catch {
         return toolError("无法读取或保存该会话的设置。");

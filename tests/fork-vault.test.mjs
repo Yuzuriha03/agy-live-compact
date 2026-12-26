@@ -4,14 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { build } from "esbuild";
+import { buildHost } from "../scripts/build.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const sha256 = text => createHash("sha256").update(text, "utf8").digest("hex");
 
 // Bundle current TypeScript sources in memory and use the same pager binding as
 // scripts/build.mjs, without reading or writing dist.
-const compiled = await build({
+const compiled = await buildHost({
   absWorkingDir: root,
   stdin: {
     contents: [
@@ -27,17 +27,6 @@ const compiled = await build({
   format: "esm",
   write: false,
   logLevel: "silent",
-  plugins: [{
-    name: "fold-vault-pager-binding",
-    setup(builder) {
-      builder.onLoad({ filter: /[\\/]upstream[\\/]penro-vault\.js$/ }, async args => {
-        const source = fs.readFileSync(args.path, "utf8");
-        const needle = "lookup(session, key, resultSeq)";
-        assert.equal(source.split(needle).length, 2, "pager binding anchor must be unique");
-        return { contents: source.replace(needle, "session"), resolveDir: path.dirname(args.path) };
-      });
-    },
-  }],
 });
 
 const app = await import(
@@ -144,6 +133,55 @@ test("explicit inherited ingress reads only exact grants and never falls back ac
   assert.equal(store.deleteBlob("ingress:call_pre", parent), true);
   assert.throws(() => readVault(store, child, "ingress:call_pre"), /Unknown or unavailable session archive/);
   assert.throws(() => readVault(store, child, "call_pre"), /Unknown or unavailable session archive/);
+});
+
+test("inherited raw results require a unique grant and exact projected bytes", async t => {
+  const { store, parent, child } = await fixture(t);
+  const id = "tool|item";
+  const original = "parent result\nsecond line";
+  const raw = saveArchive(store, parent, "raw:" + id, "cut", original, { rawToolResult: true, stepIdx: 4 });
+  assert.ok(store.saveForkLineage(child, { parentId: parent, boundary: 5, grants: [grantOf(raw, 4)] }));
+  const read = target => readVault(store, child, target);
+  const pointer = () => app.resolveRawReadTarget(store, child, raw);
+  const result = text => ({ role: "tool", toolCallId: id, text });
+  assert.equal(pointer(), id);
+  assert.equal(read(id + "#L2").lines[0].text, "second line");
+  assert.equal(read(id + "#S4").lines[0].text, "parent result");
+  for (const target of [raw.refId, "ingress:" + id, id + "#S5"]) assert.throws(() => read(target), /unavailable/);
+  assert.throws(() => readVault(store, child + "_stranger", id), /unavailable/);
+  for (const forged of ["changed result", "[shadow:ingress:" + id + "]\n[Live Compact ingress preview: copied]"]) {
+    setSurface(store, child, [result(forged)]);
+    assert.throws(() => read(id), /unavailable/);
+    assert.equal(pointer(), undefined);
+  }
+  setSurface(store, child, [{ role: "user", text: "start" }, result(original), result("child result")]);
+  assert.throws(() => read(id), /Ambiguous/);
+  assert.equal(pointer(), id + "#S2");
+  assert.equal(read(pointer() + "#L2").lines[0].text, "second line");
+  assert.equal(read(id + "#S3").lines[0].text, "child result");
+  assert.throws(() => read(id + "#S4"), /unavailable/);
+  setSurface(store, child, [result(original), result(original)]);
+  assert.equal(pointer(), undefined);
+  for (const seq of [1, 2]) assert.throws(() => read(id + "#S" + seq), /unavailable/);
+  const local = saveArchive(store, child, raw.refId, "cut", "child result", { rawToolResult: true, stepIdx: 7 });
+  setSurface(store, child, [result("child result")]);
+  assert.throws(() => read(id), /unavailable/);
+  assert.equal(pointer(), undefined);
+  assert.equal(app.resolveRawReadTarget(store, child, local), id + "#S1");
+  assert.equal(read(id + "#S1").lines[0].text, "child result");
+  setSurface(store, child, [result(original)]);
+  assert.throws(() => read(id), /unavailable/);
+  assert.equal(pointer(), id + "#S1");
+  assert.equal(read(pointer()).lines[0].text, "parent result");
+  setSurface(store, child, []);
+  assert.throws(() => read(id), /Ambiguous.*#S4.*#S7/);
+  assert.equal(pointer(), id + "#S4");
+  assert.equal(read(pointer()).lines[0].text, "parent result");
+  assert.equal(read(id + "#S7").lines[0].text, "child result");
+  assert.ok(store.deleteBlob(raw.refId, parent));
+  assert.throws(() => read(id), /unavailable/);
+  assert.throws(() => read(id + "#S4"), /unavailable/);
+  assert.equal(pointer(), undefined);
 });
 
 test("repeated toolCallId uses current projection positions for #S and never substitutes previews", async t => {
