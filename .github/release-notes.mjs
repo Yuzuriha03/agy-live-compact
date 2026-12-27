@@ -1,9 +1,9 @@
-import { readFileSync } from "node:fs";
-
-const tag = process.argv[2];
-if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Expected a stable vX.Y.Z tag");
+import { readFileSync, statSync } from "node:fs";
 
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+const tag = process.argv[2] ?? "v" + JSON.parse(read("package.json")).version;
+if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error("Expected a stable vX.Y.Z tag");
+
 for (const file of ["package.json", "package-lock.json", "plugin.json", "src/upstream/source.json"]) {
   const manifest = JSON.parse(read(file));
   if ("v" + manifest.version !== tag ||
@@ -22,4 +22,14 @@ if (!english.startsWith(heading) || !english.includes("[简体中文](./" + tag 
 }
 
 const base = process.env.GITHUB_SERVER_URL + "/" + process.env.GITHUB_REPOSITORY + "/blob/" + tag + "/" + directory;
-process.stdout.write(english.replace(/\]\((\.\.?\/[^)\n]+)\)/g, (_, link) => "](" + new URL(link, base).href + ")"));
+const local = new URL("../" + directory, import.meta.url);
+const relativeLink = /\]\((\.\.?\/[^)\n]+)\)/g;
+for (const notes of [english, chinese]) {
+  for (const [, link] of notes.matchAll(relativeLink)) {
+    const file = new URL(link, local);
+    if (!file.href.startsWith(new URL("../", import.meta.url).href) || !statSync(file).isFile()) {
+      throw new Error("Invalid release link " + link);
+    }
+  }
+}
+process.stdout.write(english.replace(relativeLink, (_, link) => "](" + new URL(link, base).href + ")"));

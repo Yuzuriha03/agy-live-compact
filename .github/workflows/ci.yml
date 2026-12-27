@@ -9,57 +9,68 @@ on:
 permissions:
   contents: read
 
-jobs:
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-        node-version: ["22.22.0", "24.x"]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: ${{ matrix.node-version }}
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - run: git diff --exit-code -- dist
-      - run: npm test
-      - run: node scripts/verify-meter.mjs
-      - run: npm run doctor
-        env:
-          SPINE_SHADOW_DIR: ${{ runner.temp }}/spine-doctor
-          SPINE_AUTO_BRIDGE: '0'
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
-  linux-bridge:
-    name: Linux Bridge / ${{ matrix.system }} / Node ${{ matrix.node }}
+jobs:
+  preflight:
     runs-on: ubuntu-22.04
-    timeout-minutes: 14
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      digest: ${{ steps.plan.outputs.digest }}
+      verify: ${{ steps.plan.outputs.verify }}
+      linux: ${{ steps.plan.outputs.linux }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check versions, bilingual release notes and links
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            node .github/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.md"
+          else
+            node .github/release-notes.mjs > "$RUNNER_TEMP/release.md"
+          fi
+      - name: Select the test matrices and check prior results
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.ref_type == 'tag' && github.token || '' }}
+        run: node .github/ci-plan.mjs
+      # All distribution jobs use the same checked-in dist/ from git archive.
+      # Build once at the supported minimum, plus each OS/Node pair in verify.
+      - uses: actions/setup-node@v6
+        if: steps.plan.outputs.mode == 'test'
+        with:
+          node-version: "22.16.0"
+          cache: npm
+      - name: Verify the shared Linux build
+        if: steps.plan.outputs.mode == 'test'
+        run: |
+          npm ci --prefer-offline --no-fund --no-audit
+          npm run typecheck
+          npm run build
+          git diff --exit-code -- dist
+      - uses: actions/cache@v5
+        if: steps.plan.outputs.mode == 'test'
+        with:
+          path: ${{ runner.temp }}/agy-dist/cli.tar.gz
+          key: agy-linux-x64-${{ hashFiles('.github/linux/prepare.sh') }}
+      - name: Prepare the verified AGY CLI archive
+        if: steps.plan.outputs.mode == 'test'
+        run: bash .github/linux/prepare.sh cli
+
+  verify:
+    needs: preflight
+    if: needs.preflight.outputs.mode == 'test'
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
-      max-parallel: 10
-      matrix:
-        system:
-          - ubuntu:noble
-          - debian:bookworm
-          - fedora:44
-          - rockylinux:8
-          - devuan:excalibur
-          - ubuntu:jammy
-          - ubuntu:resolute
-          - debian:trixie
-          - fedora:45
-          - opensuse:16.0
-          - opensuse:tumbleweed
-          - mint:wilma
-          - archlinux:current
-          - rockylinux:9
-        node: ["24.x"]
-        include:
-          - system: ubuntu:jammy
-            node: "22.16.0"
+      matrix: ${{ fromJSON(needs.preflight.outputs.verify) }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -67,14 +78,55 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
-          package-manager-cache: false
-      - name: Verify the checked-in bundle
+          cache: npm
+      - run: npm ci --prefer-offline --no-fund --no-audit
+      - run: npm run typecheck
+      - run: npm run build
+      - name: Verify bundle ${{ needs.preflight.outputs.digest }}
+        shell: bash
+        env:
+          DIGEST: ${{ needs.preflight.outputs.digest }}
         run: |
-          npm ci --no-fund --no-audit
-          npm run typecheck
-          npm run build
           git diff --exit-code -- dist
-          sha256sum dist/agy-live-compact.mjs
+          printf '%s  dist/agy-live-compact.mjs\n' "$DIGEST" | sha256sum --check
+      - name: Run full regression
+        run: node --test --test-concurrency=2 tests/*.test.mjs
+      - name: Verify metering
+        run: node scripts/verify-meter.mjs
+      - name: Run plugin diagnostics
+        run: npm run doctor
+        env:
+          SPINE_SHADOW_DIR: ${{ runner.temp }}/spine-doctor
+          SPINE_AUTO_BRIDGE: '0'
+
+  linux-bridge:
+    needs: preflight
+    if: needs.preflight.outputs.mode == 'test'
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      max-parallel: 15
+      matrix: ${{ fromJSON(needs.preflight.outputs.linux) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Verify bundle ${{ needs.preflight.outputs.digest }}
+        env:
+          DIGEST: ${{ needs.preflight.outputs.digest }}
+        run: |
+          printf '%s  dist/agy-live-compact.mjs\n' "$DIGEST" | sha256sum --check
+          npm ci --prefer-offline --no-fund --no-audit
+      - uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/agy-dist/cli.tar.gz
+          key: agy-linux-x64-${{ hashFiles('.github/linux/prepare.sh') }}
       - name: Prepare the distribution and AGY CLI
         id: prepare
         env:
@@ -88,10 +140,14 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [verify, linux-bridge]
+    needs: [preflight, verify, linux-bridge]
     if: >-
-      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
-      needs.verify.result == 'success' && needs.linux-bridge.result == 'success'
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      needs.preflight.result == 'success' &&
+      ((needs.preflight.outputs.mode == 'test' &&
+        needs.verify.result == 'success' && needs.linux-bridge.result == 'success') ||
+       (needs.preflight.outputs.mode == 'reuse' &&
+        needs.verify.result == 'skipped' && needs.linux-bridge.result == 'skipped'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,8 +157,12 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Check the version and prepare bilingual release notes
-        run: node .github/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.md"
+      - name: Recheck the tested bundle and release notes
+        env:
+          DIGEST: ${{ needs.preflight.outputs.digest }}
+        run: |
+          printf '%s  dist/agy-live-compact.mjs\n' "$DIGEST" | sha256sum --check
+          node .github/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.md"
       - name: Publish the tested tag with GitHub source archives
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
