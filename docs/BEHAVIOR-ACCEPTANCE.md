@@ -8,6 +8,14 @@ Each table describes the build and routing conditions used at the time. Shorteni
 
 ## v1.3.2 Bridge lifecycle on Linux
 
+[GitHub Actions](https://github.com/Yuzuriha03/agy-live-compact/actions/runs/52058039704) tested build `e5fad337ad81b3afaedef5a44ee7c91c665c71121eeb41d7b536ad35006f4ca7` on 14 x86-64 images across 15 environments. The matrix covered Ubuntu 22.04, 24.04 and 26.04, Debian 12 and 13, Fedora 44 and 45, Rocky Linux 8 and 9, openSUSE Leap 16.0 and Tumbleweed, Linux Mint 22, Arch Linux and Devuan 6. All images used Node.js 24.24.0. Ubuntu 22.04 also ran on Node.js 22.16.0.
+
+The main run passed 1,074 checks. A [separate run](https://github.com/Yuzuriha03/agy-live-compact/actions/runs/52058712365) supplied a temporary certificate for the six skipped TLS checks on Fedora and Node.js 22.16.0. All six passed. Each Linux job skipped one Windows migration check.
+
+Antigravity CLI 1.6.4 installed, disabled, re-enabled and removed the plugin in each environment. The tests exercised systemd user managers from 239 to 263 and the XDG login profile on Devuan. A local HTTP receiver measured 62,721 bytes before compression and 48,256 bytes after both the initial cut and its replay. The tests covered isolated user sessions. Graphical desktop launches and live model calls remain unverified on Linux.
+
+### Ubuntu under WSL2
+
 The Windows and Linux builds produced the same SHA-256 digest, `5652876caaa1433aa91bcb88973b73c4b6a6d4b5e75a4bd4ac1af6f72a3a847f`. The Linux checks ran on Ubuntu 26.04 under WSL2 with Node.js 24.22.1 and Antigravity CLI 1.6.4. They used an isolated systemd user manager, a separate XDG login profile, the MCP Apps switch interface and a local Code Assist HTTP receiver.
 
 The service restored its port after a login cycle. Recovery took 1.78 seconds after terminating the listener and 2.11 seconds after terminating the supervisor. A same-version bundle update switched workers on the same port. The initial cut and its replay each reduced a 62,721-byte body to 48,256 bytes.

@@ -8,6 +8,14 @@
 
 ## v1.3.2 Linux 上的 Bridge 生命周期
 
+[GitHub Actions](https://github.com/Yuzuriha03/agy-live-compact/actions/runs/52058039704) 使用 14 个 x86-64 镜像，在 15 个环境中验证了构建 `e5fad337ad81b3afaedef5a44ee7c91c665c71121eeb41d7b536ad35006f4ca7`。覆盖 Ubuntu 22.04、24.04、26.04，Debian 12、13，Fedora 44、45，Rocky Linux 8、9，openSUSE Leap 16.0 和 Tumbleweed，Linux Mint 22、Arch Linux 和 Devuan 6。全部镜像均使用 Node.js 24.24.0，Ubuntu 22.04 另测了 Node.js 22.16.0。
+
+主矩阵通过 1,074 项检查。Fedora 和 Node.js 22.16.0 环境跳过的 6 项 TLS 检查使用临时证书[单独补测](https://github.com/Yuzuriha03/agy-live-compact/actions/runs/52058712365)，全部通过。每个 Linux 任务均跳过一项 Windows 专用迁移检查。
+
+每个环境都通过 Antigravity 命令行 1.6.4 完成了安装、停用、重新启用和卸载。测试覆盖了多个版本的 systemd 用户服务管理器（239 至 263），以及 Devuan 上的 XDG 登录配置。本地 HTTP 接收端确认，首次小切和后续回放均将请求正文从 62,721 字节缩短到 48,256 字节。测试使用隔离的用户会话。Linux 图形桌面启动和真实模型调用仍待验证。
+
+### WSL2 下的 Ubuntu
+
 Windows 与 Linux 构建的 SHA-256 摘要均为 `5652876caaa1433aa91bcb88973b73c4b6a6d4b5e75a4bd4ac1af6f72a3a847f`。Linux 验收环境为 WSL2 下的 Ubuntu 26.04、Node.js 24.22.1 和 Antigravity 命令行 1.6.4。测试使用隔离的 systemd 用户服务管理器、独立的 XDG 登录配置、MCP 应用开关接口和本地 Code Assist HTTP 接收端。
 
 重新登录后，服务在原端口恢复。终止监听进程后耗时 1.78 秒恢复，终止监督进程后耗时 2.11 秒恢复。同版本更新在原端口切换了工作进程。首次小切和后续回放均将请求正文从 62,721 字节缩短到 48,256 字节。
