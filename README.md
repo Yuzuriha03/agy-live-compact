@@ -26,11 +26,14 @@ To install a specific version, check out its tag and run `agy plugin install .` 
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
 
-**Bridge is off by default.** For a global installation on Windows, open **Live Compact** in the AGY App sidebar, turn on **Bridge**, then fully quit AGY and reopen it. Exit the background instance as well.
+**Bridge is off by default.** For a global installation on Windows or Linux, open **Live Compact** in the AGY App sidebar and turn on **Bridge**.
 
-Enabling Bridge registers a sign-in task for the current Windows user. Once the listener is ready, the plugin sets the user's `CLOUD_CODE_URL` to a loopback address. Other processes that read this variable also inherit it. An existing user or machine endpoint takes precedence.
+- **Windows** registers a sign-in task for the current user. Fully quit AGY, including the background instance, and reopen it.
+- **Linux** uses a systemd user service and `environment.d`. Without a user manager, it uses XDG autostart and a marked block in `~/.profile`. Sign out and back in, then open AGY from the new session.
 
-Use **Plugins → Installed** to disable, enable or remove the plugin. When disabled, the plugin remembers your choice and removes its Windows routing settings. Re-enabling restores that choice. A fresh installation starts with Bridge off.
+After the listener is ready, the plugin sets `CLOUD_CODE_URL` to a loopback address for the user session. Applications that inherit this variable can use the endpoint. Existing endpoint settings take precedence.
+
+Use **Plugins → Installed** to disable, enable or remove the plugin. Disabling removes the plugin's startup and routing settings and remembers the switch. Re-enabling restores that choice. A fresh installation starts with Bridge off.
 
 To check one conversation, run `/live-compact-doctor` before and after a turn. Compare the same listener instance and worker. An increase in `successfulGenerations` shows a completed response. An increase in `shortenedGenerations` shows that a successful request carried fewer JSON bytes. Token estimates and cache hit rates use separate measurements.
 

@@ -151,11 +151,111 @@ async function loginFixture(t, upstream) {
     }
   `;
   const app = (source.slice(0, start) + mock + source.slice(end))
-    .replace('process.platform !== "win32" || clientScope()', "clientScope()")
-    .replaceAll('process.platform !== "win32" || !dir ||', "!dir ||");
+    .replace("var loginPlatform = process.platform;", 'var loginPlatform = "win32";');
   assert.ok(!app.includes("AGY_LOGIN_ACTION: action"));
   fs.writeFileSync(f.bundle, app);
   return { ...f, task, route };
+}
+
+// Exercise the Linux registration files and real login supervisor. Redirect
+// both the user manager and the login profile into the disposable fixture.
+async function linuxFixture(t, manager) {
+  const f = await fixture(t, { directory: "agy-live-compact" });
+  const home = path.dirname(f.shadow);
+  f.env.GEMINI_HOME = home;
+  f.env.XDG_CONFIG_HOME = path.join(home, "xdg");
+  f.env.XDG_RUNTIME_DIR = path.join(home, "runtime");
+  const profile = path.join(home, ".profile");
+  const controller = path.join(home, "systemctl");
+  const systemd = manager === "systemd";
+  const route = systemd ? path.join(f.env.XDG_CONFIG_HOME, "environment.d/80-agy-live-compact-bridge.conf") : profile;
+  const task = path.join(f.env.XDG_CONFIG_HOME, systemd
+    ? "systemd/user/agy-live-compact-bridge.service" : "autostart/agy-live-compact-bridge.desktop");
+  const source = fs.readFileSync(f.bundle, "utf8");
+  const redirects = source.match(/os\d*\.homedir\(\), "\.profile"/g);
+  assert.equal(redirects?.length, 2);
+  assert.ok(source.includes('var systemctl = "/usr/bin/systemctl"'));
+  const isolated = source.replaceAll('"/usr/bin/systemctl"', JSON.stringify(controller))
+    .replace(/os\d*\.homedir\(\), "\.profile"/g, () => JSON.stringify(home) + ', ".profile"');
+  assert.ok(!isolated.includes("/usr/bin/systemctl"));
+  fs.writeFileSync(f.bundle, isolated);
+  const mock = [
+    "#!/usr/bin/env node",
+    "const fs = require('node:fs');",
+    "const { spawn } = require('node:child_process');",
+    "const path = require('node:path');",
+    "const shadow = process.env.SPINE_SHADOW_DIR;",
+    "const route = " + JSON.stringify(route) + ";",
+    "if (!" + systemd + ") process.exit(1);",
+    "if (process.argv.includes('show-environment') && fs.existsSync(route)) {",
+    "  const url = fs.readFileSync(route, 'utf8').match(/http:\\/\\/127\\.0\\.0\\.1:\\d+/)[0];",
+    "  console.log('CLOUD_CODE_URL=' + url);",
+    "}",
+    "if (process.argv.includes('start')) {",
+    "  const name = fs.readdirSync(shadow).find(file => file.endsWith('.cjs'));",
+    "  spawn(process.execPath, [path.join(shadow, name)], {cwd:shadow, stdio:'ignore', detached:true}).unref();",
+    "}",
+  ];
+  fs.writeFileSync(controller, mock.join("\n"), { mode: 0o700 });
+  return { ...f, route, task };
+}
+
+for (const manager of ["systemd", "xdg"]) {
+  test("Linux " + manager + " owns only its login files and restores the active route on disable", {
+    skip: process.platform !== "linux", timeout: 35000,
+  }, async t => {
+    const f = await linuxFixture(t, manager);
+    const config = path.resolve(f.plugin, "../..", "config.json");
+    const original = "# user settings\nexport EXAMPLE_VALUE=kept\n";
+    if (manager === "xdg") fs.writeFileSync(f.route, original);
+    const occupied = await f.start({ CLOUD_CODE_URL: "http://127.0.0.1:17777" });
+    const blocked = await openSettings(occupied);
+    const conflict = await blocked.call({ enabled: true, revision: (await blocked.read()).revision });
+    assert.equal(conflict.result.structuredContent.messageKey, "bridgeConflict");
+    assert.equal(fs.existsSync(f.task), false);
+    await occupied.close();
+    const client = await f.start();
+    const panel = await openSettings(client);
+    const first = await panel.read();
+    assert.equal(first.enabled, false);
+    const result = await panel.call({ enabled: true, revision: first.revision });
+    assert.equal(result.result.structuredContent.enabled, true, JSON.stringify(result.result));
+    const journal = JSON.parse(fs.readFileSync(path.join(f.shadow, "bridge-login.json"), "utf8"));
+    assert.equal(journal.linux.manager, manager);
+    assert.ok(fs.readFileSync(f.route, "utf8").includes("http://127.0.0.1:" + journal.port));
+    const health = async () => {
+      if (!fs.existsSync(f.pid)) return;
+      try {
+        const response = await fetch("http://127.0.0.1:" + journal.port + "/healthz", { signal: AbortSignal.timeout(900) });
+        return await response.json();
+      } catch {}
+    };
+    const owner = await until(health, "Linux listener missing");
+    assert.equal(owner.owner, "startup");
+    assert.equal(owner.instance, journal.id);
+    assert.ok(fs.readFileSync(f.task, "utf8").includes(journal.id));
+    if (manager === "xdg") {
+      const check = await execute("/bin/sh", ["-c", '. "$1"; printenv CLOUD_CODE_URL', "login", f.route], {
+        env: f.env,
+      });
+      assert.equal(check.stdout.trim(), "http://127.0.0.1:" + journal.port);
+      fs.appendFileSync(f.route, "# unrelated edit\n");
+    }
+    await client.close();
+    fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } }));
+    await until(() => !fs.existsSync(f.task) && !fs.existsSync(f.pid), "Linux disable failed");
+    if (manager === "xdg") assert.equal(fs.readFileSync(f.route, "utf8"), original + "# unrelated edit\n");
+    else assert.equal(fs.existsSync(f.route), false);
+    fs.unlinkSync(config);
+    const next = await f.start();
+    assert.equal((await until(health, "Linux resume failed")).instance, journal.id);
+    await next.close();
+    fs.unlinkSync(f.manifest);
+    await until(() => !fs.existsSync(f.task) && !fs.existsSync(f.pid), "Linux uninstall failed");
+    assert.equal(fs.readdirSync(f.shadow).some(name => name.endsWith(".cjs")), false);
+    if (manager === "xdg") assert.equal(fs.readFileSync(f.route, "utf8"), original + "# unrelated edit\n");
+    else assert.equal(fs.existsSync(f.route), false);
+  });
 }
 
 async function openSettings(client) {
@@ -176,6 +276,14 @@ async function openSettings(client) {
   const content = await rpc("resources/read", { uri: open._meta.ui.resourceUri });
   const html = content.result.contents[0].text;
   assert.equal(html.match(/role="switch"/g).length, 1);
+  if (process.platform === "linux") {
+    const catalogs = JSON.parse(html.match(/const CATALOGS = (.+);/)[1]);
+    for (const strings of Object.values(catalogs)) {
+      assert.match(strings.bridgeIntro, /systemd/);
+      assert.match(strings.bridgeIntro, /XDG/);
+      assert.match(strings.bridgeRestart, /Linux/);
+    }
+  }
   assert.match(html, /id="advanced"/);
   assert.match(html, /id="session-list"/);
   assert.match(html, /id="freeze-toggle"/);

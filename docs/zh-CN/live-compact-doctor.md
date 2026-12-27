@@ -13,7 +13,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 常规诊断只读。另开的终端可能连接到其他监听实例。`bridge.alive` 表示监听可用。`proxyRoute` 表示上次路由或空闲状态。按 `owner` 区分 MCP（`mcp`）、已启动的客户端（`client`）、旧版安装（`daemon`）或未知来源。
 
-`startup` 表示当前用户的 Windows 登录任务。工作区安装和其他平台可以由 MCP 进程托管。
+`startup` 表示当前用户的 Windows 登录任务或 Linux 登录自启动。工作区安装和其他平台可以由 MCP 进程托管。
 
 在同一轮开始前和回复结束后分别取样。核对 `owner`、`port`、`pid` 和 `instance`。任一字段改变或计数回落时重新取基线，并考虑并发会话。逐项报告计数，缺失值标为未知。
 
@@ -40,6 +40,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ## 实例没有流量时
 
 Windows 用户在「Live Compact」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
+
+Linux 使用同一个开关。Bridge 通过 systemd 用户服务或 XDG 自启动。开启后请注销并重新登录，再检查启动 AGY 的进程是否继承了监听端点的 `CLOUD_CODE_URL`。
 
 停用、移除或关闭开关会清理登录任务和匹配的端点。已登记的服务仍可能发送透传流量。重新启用同一份安装会恢复原先开启的开关。先前手动关闭或重新安装时默认关闭。
 

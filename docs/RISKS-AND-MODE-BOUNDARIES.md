@@ -37,9 +37,19 @@ Fully quit AGY after first enabling Bridge. A background instance can reuse its 
 
 Each stop path removes the logon task and clears the endpoint only if it still matches the value written by the plugin. Registered language services can continue in pass-through mode until the last one exits. If the task process was already stopped during removal, its next invocation checks the installation and clears obsolete settings.
 
+## Bridge on Linux
+
+Open **Live Compact** in the App sidebar after a global installation. Turn on **Bridge**, sign out of the desktop and sign back in. Open AGY from the new session. Bridge listens on a loopback port and publishes `CLOUD_CODE_URL` after the listener passes its health check.
+
+With a systemd user manager, the plugin installs `systemd/user/agy-live-compact-bridge.service` and `environment.d/80-agy-live-compact-bridge.conf` under `$XDG_CONFIG_HOME` (default `~/.config`). The service reports readiness after binding. Applications launched by the user manager inherit the endpoint.
+
+Without that manager, the plugin registers `autostart/agy-live-compact-bridge.desktop` and adds a marked endpoint block to `~/.profile`. This path requires an XDG session that reads the login profile. A shell or launcher that does not inherit `CLOUD_CODE_URL` can still use the process-local launch commands below.
+
+Disabling removes the owned registration and remembers the switch. Re-enabling the same installation restores it when AGY starts the plugin. Uninstalling clears the registration, including after an offline removal on the next login. Existing sessions can retain their original environment until sign-out.
+
 ## Listener lifecycle
 
-The Windows logon task can keep Bridge available across AGY restarts. Workspace installations and other platforms use an MCP-hosted worker.
+Windows and Linux can keep Bridge available across AGY restarts within the same login session. Workspace installations and other platforms use an MCP-hosted worker.
 
 When several hosts request the same port, the operating system decides which one binds it. The others wait and retry. Closing the MCP input releases the resources owned by that process. A closed desktop window can leave a background process running.
 
@@ -90,7 +100,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|d
 
 `freeze` pauses new ingress archival, local cuts, fold notices and fold submissions. Existing cards and summaries, `read`, `find` and native compaction stay available. Use `unfreeze` to lift the pause. Session changes are rejected while another engine has taken over (`standDown`).
 
-`enable` and `disable` change session enablement independently of `freeze`. A frozen session stays frozen when re-enabled. `preset inherit` clears the local override. Changing any of these controls invalidates unconsumed fold grants and pending receipts. The Windows Bridge switch controls routing across sessions.
+`enable` and `disable` change session enablement independently of `freeze`. A frozen session stays frozen when re-enabled. `preset inherit` clears the local override. Changing any of these controls invalidates unconsumed fold grants and pending receipts. The Bridge switch controls routing across sessions on Windows and Linux.
 
 With Bridge active, pausing or disabling a session or turning off a layer stops new work for that scope. Previously committed previews, cuts and folds still apply to matching history. Edited spans keep their current contents. Turning off Bridge returns requests to AGY.
 

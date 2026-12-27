@@ -16,7 +16,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 
 Keep routine diagnostics read-only. A separate terminal can see another listener. `bridge.alive` shows availability. Report `proxyRoute` as the last route or idle state. Identify `owner` as MCP (`mcp`), a launched client (`client`), an older installation (`daemon`) or unknown.
 
-`startup` identifies a Windows logon task for the current user. Workspace installations and other platforms can use an MCP-hosted worker.
+`startup` identifies a Windows logon task or Linux user session registration. Workspace installations and other platforms can use an MCP-hosted worker.
 
 Compare snapshots before and after one turn. Check `owner`, `port`, `pid` and `instance`. Start over if any changes or counters fall. Account for concurrent sessions. Report each available counter and mark missing values as unknown.
 
@@ -43,6 +43,8 @@ Check `enabled` separately. `enable` restores a disabled session. A frozen sessi
 ## When the instance shows no traffic
 
 For Windows request compression, use the single **Bridge** switch in **Live Compact**. The default is off. Enabling registers a standard-privilege user logon task and sets `CLOUD_CODE_URL` after the listener is ready. Existing user or machine endpoints take precedence. Fully exit AGY, including its background instance, before reopening.
+
+Linux uses the same switch. Bridge starts through the systemd user manager or XDG autostart. After enabling, sign out and back in. Check that the process launching AGY inherited the listener's `CLOUD_CODE_URL`.
 
 Disabling, removing or switching off clears the task and matching endpoint. A registered service may still send pass-through traffic. Re-enabling the same installation restores a previously enabled switch. A manual switch-off or a fresh installation starts off.
 

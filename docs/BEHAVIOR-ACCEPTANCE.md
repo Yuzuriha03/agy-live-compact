@@ -6,6 +6,14 @@
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
 
+## v1.3.2 Bridge lifecycle on Linux
+
+The Windows and Linux builds produced the same SHA-256 digest, `5652876caaa1433aa91bcb88973b73c4b6a6d4b5e75a4bd4ac1af6f72a3a847f`. The Linux checks ran on Ubuntu 26.04 under WSL2 with Node.js 24.22.1 and Antigravity CLI 1.6.4. They used an isolated systemd user manager, a separate XDG login profile, the MCP Apps switch interface and a local Code Assist HTTP receiver.
+
+The service restored its port after a login cycle. Recovery took 1.78 seconds after terminating the listener and 2.11 seconds after terminating the supervisor. A same-version bundle update switched workers on the same port. The initial cut and its replay each reduced a 62,721-byte body to 48,256 bytes.
+
+The CLI disabled and re-enabled the installation. The next MCP connection restored the previous switch setting. Online removal cleaned up the XDG entry and preserved unrelated profile edits. Removal with the systemd service stopped cleared the remaining registration and listener record at the next login.
+
 ## v1.3.2 adapter checks
 
 All 527 local tests across 42 files passed, with no skips. The host tests cover upstream tool registration, concurrent reads, session-scoped storage, paged restoration, card pricing and budget updates after a successful commit. The adapter matched the pinned engine in 2,592 scheduling decisions, 192 selection cases, 6,641 configuration checks and 65,664 replay protection checks. The protection checks evaluate 32,832 inputs before and after context replacement.

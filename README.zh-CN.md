@@ -26,11 +26,14 @@ agy plugin install https://github.com/Yuzuriha03/agy-live-compact
 
 模型请求经过 Bridge 时，本地小切与阶段折叠才能实际缩短发送的历史。原生压缩的时机由 AGY 决定。
 
-**Bridge 默认关闭。** 在 Windows 上全局安装后，打开 AGY 桌面应用侧栏的「Live Compact」，开启「Bridge」。首次开启后，请完全退出 AGY，包括后台实例，再正常启动。
+**Bridge 默认关闭。** 在 Windows 或 Linux 上全局安装后，打开 AGY 桌面应用侧栏的「Live Compact」，开启「Bridge」。
 
-开启后，插件为当前 Windows 用户登记登录任务，待监听就绪后将用户级 `CLOUD_CODE_URL` 设为本地回环地址。读取该变量的其他进程也会继承此地址。已有的用户级或系统级模型地址优先。
+- **Windows** 使用当前用户的登录任务。请完全退出 AGY，包括后台实例，再正常启动。
+- **Linux** 使用 systemd 用户服务和 `environment.d`。没有用户服务管理器时，插件使用 XDG 自启动，并在 `~/.profile` 中添加带标记的配置段。请注销并重新登录，再从新会话打开 AGY。
 
-在「插件 → 已安装」中可以停用、启用或移除插件。停用时会记住本次安装的开关选择，并撤销插件设置的 Windows 路由。重新启用会恢复原选择。全新安装时 Bridge 默认关闭。
+监听就绪后，插件将用户会话的 `CLOUD_CODE_URL` 设为本地回环地址。继承该变量的应用也可使用此地址。已有的模型地址优先。
+
+在「插件 → 已安装」中可以停用、启用或移除插件。停用时会记住本次安装的开关选择，并撤销插件添加的自启动和路由设置。重新启用会恢复原选择。全新安装时 Bridge 默认关闭。
 
 在目标会话中，于一轮对话前后分别运行 `/live-compact-doctor`，比较同一监听实例和工作进程的计数。`successfulGenerations` 增长说明已收到完整的成功响应。`shortenedGenerations` 增长说明成功请求的正文实际缩短。词元用量和缓存命中率另行计量。
 

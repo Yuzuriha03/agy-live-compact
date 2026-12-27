@@ -1,4 +1,5 @@
 import { EN_MESSAGES, type LocaleMessages } from "./en.js";
+import { linuxMessages } from "./linux.js";
 import { LOCALES_GROUP_1 } from "./locales/group1.js";
 import { LOCALES_GROUP_2 } from "./locales/group2.js";
 import { LOCALES_GROUP_3 } from "./locales/group3.js";
@@ -51,3 +52,9 @@ export const CATALOGS: Record<SupportedLocale, LocaleMessages> = {
   ...LOCALES_GROUP_5,
   ...LOCALES_GROUP_6,
 };
+
+if (process.platform === "linux") {
+  for (const locale of Object.keys(CATALOGS) as SupportedLocale[]) {
+    CATALOGS[locale] = linuxMessages(locale, CATALOGS[locale]);
+  }
+}

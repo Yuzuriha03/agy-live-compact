@@ -16,7 +16,7 @@ function bridgeHost(bridge: BridgeHealthStatus): string {
   switch (bridge.owner) {
     case "mcp": return "AGY-managed (MCP)";
     case "client": return "AGY-managed (client)";
-    case "startup": return "Windows sign-in (startup)";
+    case "startup": return process.platform === "linux" ? "Linux user session (startup)" : "Windows sign-in (startup)";
     case "daemon": return "legacy daemon";
     default: return "unknown";
   }

@@ -37,9 +37,19 @@
 
 关闭开关、停用或卸载都会撤销登录任务。用户地址仍与插件写入值完全匹配时才会被清除。已登记的语言服务可继续透传请求，直到最后一个服务退出。若卸载时任务进程已经停止，下次触发任务时会检查安装目录并清理旧设置。
 
+## Linux 上的 Bridge
+
+全局安装后，在桌面应用侧栏打开「Live Compact」，开启「Bridge」，注销并重新登录桌面，再从新会话打开 AGY。Bridge 监听本地回环端口，通过健康检查后才设置 `CLOUD_CODE_URL`。
+
+使用 systemd 用户服务管理器时，插件在 `$XDG_CONFIG_HOME`（默认 `~/.config`）下安装 `systemd/user/agy-live-compact-bridge.service` 和 `environment.d/80-agy-live-compact-bridge.conf`。服务在监听就绪后通知管理器。由用户服务管理器启动的应用会继承模型地址。
+
+没有用户服务管理器时，插件登记 `autostart/agy-live-compact-bridge.desktop`，并在 `~/.profile` 中添加带标记的模型地址配置段。这条路径要求桌面支持 XDG 自启动并读取登录配置。未继承 `CLOUD_CODE_URL` 的终端和启动器可使用下文的进程级启动命令。
+
+停用插件会撤销本次安装添加的配置并记住开关选择。重新启用同一次安装后，AGY 启动插件时会恢复该选择。卸载时会清理配置，离线卸载后在下次登录时清理。已有会话可能在注销前继续保留原有环境变量。
+
 ## 监听进程的生命周期
 
-Windows 登录任务可以在 AGY 重启期间保持 Bridge 可用。工作区安装和其他平台由 MCP 进程托管工作进程。
+在同一次系统登录期间，Windows 和 Linux 上的 Bridge 可以在 AGY 重启期间保持可用。工作区安装和其他平台由 MCP 进程托管工作进程。
 
 多个宿主竞争同一端口时，由操作系统决定绑定归属，其余宿主等待重试。MCP 输入关闭后，进程会释放自己持有的资源。关闭桌面窗口后，后台进程仍可能运行。
 
@@ -90,7 +100,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|d
 
 `freeze` 暂停新的入站归档、本地小切、折叠提示和提交。已有卡片与摘要、`read`、`find` 及原生压缩仍然可用。`unfreeze` 可解除暂停。其他引擎接管后（`standDown`），会话设置的写入会被拒绝。
 
-`enable` 和 `disable` 控制会话的启用状态，独立于 `freeze` 控制的暂停状态。已暂停的会话重新启用后仍需手动恢复压缩。`preset inherit` 可恢复跟随设置。以上状态或策略变化会作废尚未消费的折叠授权和待绑定回执。Windows 上的 Bridge 开关控制跨会话的请求路由。
+`enable` 和 `disable` 控制会话的启用状态，独立于 `freeze` 控制的暂停状态。已暂停的会话重新启用后仍需手动恢复压缩。`preset inherit` 可恢复跟随设置。以上状态或策略变化会作废尚未消费的折叠授权和待绑定回执。Windows 和 Linux 上的 Bridge 开关控制跨会话的请求路由。
 
 Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应范围内的新增操作。已提交的归档预览、小切和折叠会继续应用于匹配的历史。用户编辑过的区间保留当前内容。关闭 Bridge 后，请求交回 AGY 处理。
 

@@ -3,18 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
-
-export interface LoginSpec {
-  id: string;
-  port: number;
-  dir: string;
-  bundle: string;
-  node: string;
-  taskDigest?: string;
-}
-
-type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect" | "upgrade" | "retire-old";
-type LoginState = "absent" | "owned" | "published" | "conflict" | "retired" | "busy";
+import type { LoginAction, LoginSpec, LoginState } from "./startup-state.js";
 
 // The task must be able to restore the user endpoint even after an offline
 // uninstall removes the entire plugin. Share the same ownership checks with

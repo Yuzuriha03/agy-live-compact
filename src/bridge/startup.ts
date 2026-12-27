@@ -12,20 +12,25 @@ import { openClientEndpoint } from "./endpoint.js";
 import { isPluginDisabled, startHostedBridge, startupPortReserved, verifyInstalledWorker, watchPluginRemoval } from "./host.js";
 import { bridgeBundleDigest, clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
 import { readStartupState, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
+import { linuxLogin, linuxLoginDigest, linuxRegistration, notifyLinuxReady } from "./linux-login.js";
 import { loginTaskDigest, windowsLogin } from "./windows-login.js";
 
+const loginPlatform = process.platform;
+const supportsStartup = loginPlatform === "win32" || loginPlatform === "linux";
 const launchTimeout = 12_000;
+const manageLogin = loginPlatform === "linux" ? linuxLogin : windowsLogin;
+const registrationDigest = loginPlatform === "linux" ? linuxLoginDigest : loginTaskDigest;
 // Keep the existing plain-text replies for older views and send a stable key
 // so an open panel can translate a notice again after a language change.
 const bridgeNotes = {
-  bridgeRestart: "已开启。完全退出并重新打开 AGY 后生效。",
+  bridgeRestart: loginPlatform === "linux" ? "已开启。请注销并重新登录 Linux 桌面，再打开 AGY。" : "已开启。完全退出并重新打开 AGY 后生效。",
   bridgeConflict: "当前用户已有其他模型地址或启动配置，无法开启 Bridge。",
   bridgeLegacy: "检测到旧版 Bridge 配置，请先恢复旧版设置。",
-  bridgeDenied: "Windows 未允许为当前用户添加登录任务。",
+  bridgeDenied: "系统未允许为当前用户添加登录任务。",
   bridgeFailed: "Bridge 启动失败，已撤销本次更改。",
   bridgeChanged: "设置已在另一窗口更新。",
   bridgeDraining: "已关闭。现有会话可继续使用，退出 AGY 后释放连接。",
-  bridgeReverted: "Windows 中的配置已更改，Bridge 已关闭。",
+  bridgeReverted: "系统中的配置已更改，Bridge 已关闭。",
   bridgeRestoring: "正在恢复 Bridge。",
   off: "已关闭。",
 } satisfies Partial<Record<I18nKey, string>>;
@@ -57,7 +62,7 @@ function installed(bundle: string) {
 }
 
 export function canConfigureStartup(settings: LiveCompactSettings) {
-  if (process.platform !== "win32" || clientScope()) return false;
+  if (!supportsStartup || clientScope()) return false;
   const home = process.env.GEMINI_HOME || path.join(os.homedir(), ".gemini");
   const bundle = resolveInstalledBundlePath();
   return path.relative(home, installationHome(bundle)) === "" && path.isAbsolute(settings.shadowDir) && installed(bundle);
@@ -65,7 +70,8 @@ export function canConfigureStartup(settings: LiveCompactSettings) {
 
 function ownState(dir: string) {
   const state = readStartupState(dir);
-  if (state && state.phase !== "off" && state.bundle !== resolveInstalledBundlePath()) {
+  if (state && state.phase !== "off" && (state.bundle !== resolveInstalledBundlePath() ||
+      !!state.linux !== (loginPlatform === "linux"))) {
     throw Error("Another installation owns the Bridge preference");
   }
   return state;
@@ -103,7 +109,7 @@ async function listening(state: StartupRecord) {
 
 async function startIfReleased(state: StartupRecord) {
   if (!await startupPortReserved(state.dir, state.port, state.id)) {
-    await windowsLogin("run", state);
+    await manageLogin("run", state);
   }
 }
 
@@ -127,9 +133,9 @@ export async function bridgeActivity(settings: LiveCompactSettings) {
 // Registered tasks contain a copy of the launch command. Updating only the
 // installed plugin would leave the old foreground launch in place at sign-in.
 async function inspectRegistration(state: StartupRecord) {
-  const digest = loginTaskDigest(state);
-  if (state.taskDigest === digest) return windowsLogin("inspect", state);
-  const result = await windowsLogin("upgrade", state);
+  const digest = registrationDigest(state);
+  if (state.taskDigest === digest) return manageLogin("inspect", state);
+  const result = await manageLogin("upgrade", state);
   if (result === "published") await writeStartupState(state.dir, { ...state, taskDigest: digest });
   return result;
 }
@@ -148,14 +154,14 @@ async function waitForListener(state: StartupRecord, timeout: number, replacingP
 // Only the registration that owns the task may undo an uncommitted install.
 // Once publishing starts the journal also covers a task removed by the user.
 async function restore(state: StartupRecord, pause = false) {
-  if (state.phase === "registering") {
-    const status = await windowsLogin("inspect", state);
+  if (state.phase === "registering" && !state.linux) {
+    const status = await manageLogin("inspect", state);
     if (status !== "owned" && status !== "published") return turnOff(state.dir);
   }
   const suspending = pause && state.installation && installed(state.bundle) &&
     installationId(state.bundle) === state.installation;
   await writeStartupState(state.dir, { ...state, phase: suspending ? "pausing" : "restoring" });
-  if (await windowsLogin("remove", state) !== "absent") throw Error("Windows login task has changed");
+  if (await manageLogin("remove", state) !== "absent") throw Error("Bridge login registration has changed");
   if (suspending) {
     const paused = { ...state, phase: "paused" } as const;
     await writeStartupState(state.dir, paused);
@@ -178,16 +184,17 @@ async function enable(dir: string, paused?: StartupRecord) {
     id: paused?.id ?? randomUUID(), dir, node: process.execPath, bundle, installation,
     port: paused?.port ?? await freePort(), phase: "registering",
   };
-  state.taskDigest = loginTaskDigest(state);
+  if (loginPlatform === "linux") state.linux = await linuxRegistration();
+  state.taskDigest = registrationDigest(state);
   await writeStartupState(dir, state);
   try {
-    if (await windowsLogin(reuse ? "resume" : "install", state) !== "owned") {
+    if (await manageLogin(reuse ? "resume" : "install", state) !== "owned") {
       return view(await turnOff(dir), "bridgeConflict");
     }
     await waitForListener(state, launchTimeout);
     state.phase = "publishing";
     await writeStartupState(dir, state);
-    if (await windowsLogin("publish", state) !== "published") return view(await restore(state), "bridgeConflict");
+    if (await manageLogin("publish", state) !== "published") return view(await restore(state), "bridgeConflict");
     await waitForListener(state, 3500);
     state.phase = "on";
     await writeStartupState(dir, state);
@@ -308,7 +315,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
     trackClient(state);
     // A normal App launch already has its verified sign-in owner. Keep the
     // OS registration manager off this path, including repeated MCP starts.
-    if (state.phase === "on" && state.taskDigest === loginTaskDigest(state) &&
+    if (state.phase === "on" && state.taskDigest === registrationDigest(state) &&
         process.env.CLOUD_CODE_URL === url(state)) {
       const owner = await probeStartupCandidate(state.port, dir, state.id);
       if (owner.alive && owner.instance === state.id && owner.owner === "startup" &&
@@ -332,7 +339,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
         await restore(current);
       }
     }, 20_000);
-    if (legacy) await adoptPreviousBridge(settings, legacy, stop.signal);
+    if (legacy && loginPlatform === "win32") await adoptPreviousBridge(settings, legacy, stop.signal);
   }
   const connected = connect().catch(() => {});
   return { signal: stop.signal, close() { stop.abort(); return connected; } };
@@ -366,7 +373,7 @@ async function finishRegistration(state: StartupRecord, pause = false) {
 // Keep the same four-attempt recovery policy even though the task no longer
 // waits in PowerShell. Normal shutdown (including pass-through drain) ends it.
 export async function superviseLoginBridge(id: string | undefined, dir: string | undefined) {
-  if (process.platform !== "win32" || !dir || !path.isAbsolute(dir) || !id) return;
+  if (!supportsStartup || !dir || !path.isAbsolute(dir) || !id) return;
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = ownState(dir);
     if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
@@ -386,7 +393,7 @@ export async function superviseLoginBridge(id: string | undefined, dir: string |
 }
 
 export async function runLoginBridge(id: string | undefined, dir: string | undefined) {
-  if (process.platform !== "win32" || !dir || !path.isAbsolute(dir) || !id) return;
+  if (!supportsStartup || !dir || !path.isAbsolute(dir) || !id) return;
   const state = ownState(dir);
   if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
   if (!installed(state.bundle) || isPluginDisabled() || state.phase === "restoring" ||
@@ -419,8 +426,9 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
     });
     await Promise.race([worker.ready, delay(launchTimeout, undefined, { signal, ref: false })
       .then(() => { throw Error("Bridge startup timed out"); })]);
+    if (state.linux?.manager === "systemd") await notifyLinuxReady();
     retire = true;
-    if (state.phase === "on" && await windowsLogin("inspect", state) !== "published") return;
+    if (state.phase === "on" && await manageLogin("inspect", state) !== "published") return;
     let nextSweep = Date.now() + 60_000;
     let transitionalSince: number | undefined;
     while (!signal.aborted && !worker.signal.aborted) {

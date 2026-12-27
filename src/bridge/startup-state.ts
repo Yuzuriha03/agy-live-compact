@@ -2,7 +2,19 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import type { LoginSpec } from "./windows-login.js";
+
+export type LoginAction = "install" | "resume" | "run" | "publish" | "remove" | "inspect" | "upgrade" | "retire-old";
+export type LoginState = "absent" | "owned" | "published" | "conflict" | "retired" | "busy";
+
+export interface LoginSpec {
+  id: string;
+  port: number;
+  dir: string;
+  bundle: string;
+  node: string;
+  taskDigest?: string;
+  linux?: { manager: "systemd" | "xdg"; config: string; createdProfile?: boolean };
+}
 
 interface Inactive {
   phase: "off";
@@ -27,6 +39,9 @@ export function readStartupState(dir: string): StartupState | undefined {
   if (typeof state?.id !== "string" || !validId.test(state.id)) throw Error("Invalid Bridge preference");
   if (state.phase === "off") return { phase: "off", id: state.id };
   if (!["registering", "publishing", "on", "restoring", "pausing", "paused"].includes(state.phase) ||
+      (state.linux !== undefined && (!["systemd", "xdg"].includes(state.linux?.manager) ||
+        (state.linux.createdProfile !== undefined && typeof state.linux.createdProfile !== "boolean") ||
+        typeof state.linux.config !== "string" || !path.isAbsolute(state.linux.config))) ||
       (state.installation !== undefined && !/^\d+:\d+:\d+$/.test(state.installation)) ||
       state.dir !== dir || !Number.isInteger(state.port) || state.port < 1024 || state.port > 65535 ||
       (state.taskDigest !== undefined && !/^[a-f0-9]{64}$/.test(state.taskDigest)) ||
@@ -63,10 +78,10 @@ export async function writeStartupState(dir: string, state: StartupState) {
 }
 
 export function startupPort(dir: string): number | undefined {
-  if (process.platform !== "win32") return;
+  if (process.platform !== "win32" && process.platform !== "linux") return;
   try {
     const state = readStartupState(dir);
-    if (state?.phase === "on") return state.port;
+    if (state?.phase === "on" && !!state.linux === (process.platform === "linux")) return state.port;
   } catch {
     // Invalid preferences must not break MCP recall or the Hook path.
   }
