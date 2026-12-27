@@ -450,6 +450,12 @@ test("SOCKS5h authenticates, preserves the hostname and accepts split replies. S
 });
 
 function localTls(t) {
+  const testCertificate = process.env.AGY_TEST_TLS_DIR;
+  if (testCertificate) {
+    const key = fs.readFileSync(path.join(testCertificate, "key.pem"));
+    const cert = fs.readFileSync(path.join(testCertificate, "cert.pem"));
+    return { key, cert };
+  }
   const gitOpenSSL = "C:/Program Files/Git/usr/bin/openssl.exe";
   const openssl = fs.existsSync(gitOpenSSL) ? gitOpenSSL : "openssl";
   try { execFileSync(openssl, ["version"], { stdio: "ignore" }); }
