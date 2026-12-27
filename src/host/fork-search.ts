@@ -77,7 +77,8 @@ export function inheritedMatches(
       if (results.length >= limit) return results;
       const hits = literalHits(blob, query, limit);
       if (!hits.length) continue;
-      target ??= publicTarget ? publicTarget(blob) : refId;
+      const visibleId = grants[0]?.officialTarget ?? refId;
+      target ??= publicTarget ? publicTarget(visibleId === refId ? blob : { ...blob, refId: visibleId }) : visibleId;
       if (!target) break;
       for (const hit of hits) {
         if (results.length >= limit) return results;

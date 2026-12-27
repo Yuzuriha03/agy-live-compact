@@ -1,4 +1,4 @@
-# Live Compact 上下文协议 · v1.3.2
+# Live Compact 上下文协议 · v1.3.3
 
 [English](../../rules/live-compact-protocol.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -15,7 +15,7 @@
 
 使用 `mcp_agy-live-compact_spine_context`。执行 `action: "find"` 时，在 `queries` 中提供 1 至 8 条字面搜索串，每条最多 512 个字符。检索范围包括已完成的 `r*` 工作、`x*` 摘要和本会话中已建立索引的 Shadow 归档。
 
-执行 `action: "read"` 时，将 `target` 设为 `ingress:<id>`、`cut:<id>`、`fold:<id>`、`fold:<id>#L12-L40`、`fold:<id>:catalog` 或工具调用编号。`fold:index` 可列出可见检查点。编号重复时，使用当前结果返回的完整 `<toolCallId>#S<sequence>`。续读时采用 `nextOffset`（从 1 起算）和 `nextColumn`（从 0 起算）。`limit` 默认 160 行，最多 500 行。`query` 按字面子串过滤。
+执行 `action: "read"` 时，将 `target` 设为 `ingress:<id>`、`cut:<id>`、`official:<id>`、`fold:<id>`、`fold:<id>#L12-L40`、`fold:<id>:catalog` 或工具调用编号。`fold:index` 可列出可见检查点。编号重复时，使用当前结果返回的完整 `<toolCallId>#S<sequence>`。续读时采用 `nextOffset`（从 1 起算）和 `nextColumn`（从 0 起算）。`limit` 默认 160 行，最多 500 行。`query` 按字面子串过滤。
 
 ## 保存进度
 

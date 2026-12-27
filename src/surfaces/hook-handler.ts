@@ -83,7 +83,7 @@ async function onToolResult(
   };
   const decision = await evaluateHookIngressOffload(request);
   const dispatches = dispatchesFor(request);
-  if (stableId && ingressHint(input.resultMeta) === "read" && toolName !== "run_code" &&
+  if (stableId && ingressHint(input.resultMeta) && toolName !== "run_code" &&
       decision.readLike && !decision.shouldArchive) {
     const binding = outerResultBinding(request);
     store.updateCheckpoint(sess.conversationId, state => {

@@ -88,9 +88,13 @@ declare module "dsh:planner" {
     residualBound?: number;
   }
   interface DrainBatch { estimatedSaved: number; estimatedRewrite: number }
-  export function routePressureLimit(agent: unknown, config: unknown, request?: unknown): number;
-  export function roomToDefer(agent: unknown, config: unknown, settings: unknown, total: number, growth: number): boolean;
-  export function turnEndGainFloor(agent: unknown, config: unknown, settings: unknown, total: number, growth: number): number;
+  type PressureEngine = ReturnType<typeof import("./dsh-maintenance.js").pressureEngine>;
+  export function summaryPressureBudget(
+    engine: PressureEngine, route: { provider: string; model: string }, window: number, reserve: number,
+  ): { thresholdTokens: number; headroomTokens: number; retainTokens: number; maxTokens: number; adjusted: boolean };
+  export function routePressureLimit(agent: unknown, engine: PressureEngine, request?: unknown): number;
+  export function roomToDefer(agent: unknown, engine: PressureEngine, settings: unknown, total: number, growth: number): boolean;
+  export function turnEndGainFloor(agent: unknown, engine: PressureEngine, settings: unknown, total: number, growth: number): number;
   export function projectedDrain(total: number, chunk: { prefix: number }, saved: number, following: DrainNote[]): DrainBatch;
   export function lowGainBatch(batch: DrainBatch, guard: { minGain: number; maxRewriteRatio: number }): boolean;
   export function officialSummaryOverflow(error: unknown): boolean;

@@ -1,10 +1,10 @@
-# Configuration and recovery · agy-live-compact v1.3.2
+# Configuration and recovery · agy-live-compact v1.3.3
 
 [简体中文](./RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [Installation](../README.md) · [Verification results](BEHAVIOR-ACCEPTANCE.md)
 
 ## Where each operation takes effect
 
-The adapter uses [DSH Live Compact v1.3.2](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/de9520734916f03d8d2290aec3f5c01775ed43a4). The [manifest](../src/upstream/source.json) pins 29 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
+The adapter uses [DSH Live Compact v1.3.3](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d60a4397263a15908d719e482b54f7c16cdd9676). The [manifest](../src/upstream/source.json) pins 32 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
 
 | Operation | Hook and MCP | When a request passes through Bridge |
 | --- | --- | --- |
@@ -127,7 +127,9 @@ The panel writes changed, valid fields to the global `settings.json`. Clear a fi
 
 **Enable deterministic local cuts** controls `localCut`. Use the default to inherit the mode and environment. The language selector supports 30 locales. Save the preview to keep the selected language.
 
-Turning off `showStatusPill` hides the indicator and stops its status polling. Commands and compression continue. AGY schedules native compaction for main sessions and subagents. The DSH reference host allows separate presets to inherit the root threshold and override it per preset or model. With sufficient headroom, a ratio of 0.25 on a 200,000-token window gives a 50,000-token trigger in DSH. [Upstream threshold test](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/de9520734916f03d8d2290aec3f5c01775ed43a4/test/subagent-threshold.test.mjs)
+Turning off `showStatusPill` hides the indicator and stops its status polling. Commands and compression continue. AGY schedules native compaction for main sessions and subagents. The DSH reference host allows separate presets to inherit the root threshold and override it per preset or model. With sufficient headroom, a ratio of 0.25 on a 200,000-token window gives a 50,000-token trigger in DSH. [Upstream threshold test](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d60a4397263a15908d719e482b54f7c16cdd9676/test/subagent-threshold.test.mjs)
+
+When another compaction engine takes over, the panel hides the session indicator and checks ownership every eight seconds while visible. The indicator returns when Live Compact regains the session. An explicit `showStatusPill: false` stops these checks.
 
 ### Resume after native compaction
 
@@ -137,7 +139,7 @@ The model can use `checkpoint` to save a summary, decisions, constraints, files 
 
 ## Archival and recall
 
-The read threshold applies per operation. The adapter uses the host's result metadata and the upstream reader list. A programmatic tool call qualifies only when every child is a verified read. Conflicting or failed read declarations invalidate the classification.
+Tools can use `toolOperation` from `agy-live-compact/tool-operation` to declare the outcome of a single call in the host's result metadata. For version 1, read protection requires `operation: "read"`, `mutates: false` and `resultKind: "content"`. The same check applies to each completed nested dispatch. Older tools can still use presentation hints and the upstream reader list.
 
 The adapter checks tool ownership and the complete result before archiving. `penro-ingress.js` evaluates the threshold, preview, diagnostic excerpts and savings. The default floor for a file read is 12,000 estimated tokens. Errors have a dynamic floor of at least 8,000. `ingressMinTokens` can raise the floor. A failed backup leaves the original text intact.
 
@@ -149,12 +151,14 @@ Search with `find`. Pass `refId`, `line` and optional `column` to `read` as `tar
 | --- | --- |
 | `ingress:<callId>` | Original tool result |
 | `cut:<id>` | Text replaced by a local cut |
-| `official:<id>` | Original context for a successful native summary in this session |
-| `fold:index` | Checkpoints visible to the session |
+| `official:<id>` | Original context for a confirmed native summary in this session or its verified inherited prefix |
+| `fold:index` | Visible checkpoints, with each official backup selected from the latest attached footer |
 | `fold:<id>:catalog` | Sources for a stage |
 | `fold:<id>#L12-L40` | Lines 12 through 40 of an archived stage |
 
 A fork inherits a prefix of events. The adapter compares the shared steps, original messages, archive previews and fork boundary before granting read-only access to a parent's backup. A child can recall a verified pre-fork source. An unverified reference or a later parent result stays outside that grant.
+
+For an inherited official backup, each link in the fork must preserve the completed checkpoint and its source. The adapter checks the summary against the original response receipt and verifies the archived bytes again at read time. A quoted reference alone grants no access.
 
 ## Local cuts and cache behavior
 
@@ -178,6 +182,8 @@ The upstream `PenroSessionController` checks eligibility, authorizes ranges, bui
 
 For `A..B`, send `start_id: "A", end_id: "B"`. The combined range also works in `start_id` when `end_id` is empty or absent. A parallel call must be resubmitted alone. If the route reports an out-of-band MCP call, use `read` and `find` there and stop retrying folds.
 
+Reverse MCP routes suppress stage-fold notices from the first recognized tool execution. Ingress archival, local cuts and notices on other model routes continue under their usual rules.
+
 - **Delete a span.** `text: null` archives the original first and leaves `<live_compact_deleted/>` and a `[shadow:fold:<id>]` pointer. The span still needs deletion permission.
 - **Merge separated summaries.** In one call, delete the earlier summary and place the combined text in the later span. Leave intervening work intact. Source links follow the surviving directory. Automatic and Experimental can combine savings when every affected span contains summaries only.
 - **Correct a fact.** With `experimental`, read the evidence first. Submit one change with `correction: true` for one completed summary. This is the only exception to the notice requirement. Use the same ID for both ends or omit `end_id`. The text must be plain, nonempty, at most 32,000 characters and free of `<penro_directory>` tags. An isolated successful receipt permits an appended correction. The original summary stays intact. Bridge must still bind the receipt and digest before replay.
@@ -189,7 +195,9 @@ AGY controls the model, schedule and general retries. On the default summary pat
 
 `maxOverflowRetries` accepts 1 (default) or 0 to disable that retry. The adapter uses `thresholdRatio` (default 0.8) and `headroomTokens` to estimate context pressure. An exact `provider` and `model` match in `modelPolicies` can override either value. Summary input shortening has a fixed 82% threshold. `retainTokens` controls the budget for complete recent turns. AGY manages `forceCurrentModel` and `compactionRetries`.
 
-DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/de9520734916f03d8d2290aec3f5c01775ed43a4/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
+On protected replay routes, DSH can reduce implicit headroom to 15% of the message budget, with a floor of 16,384 tokens. Bridge uses the same adjusted threshold for new tool results and the summary budget. Explicit headroom and per-model overrides take precedence. A host-supplied output limit takes precedence over the default summary cap. Native compaction counts advance when AGY replaces history. A transcript event and its matching Bridge receipt count once.
+
+DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d60a4397263a15908d719e482b54f7c16cdd9676/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
 
 - `attach` includes the full history when the shared prefix covers at least 90% of the previous text and the model permits it.
 - `send-less` includes the task, extracted facts and remaining prose if the previous prefix is missing or the match is below 90%. `SPINE_THUNDER_MODEL` defaults to `flash`. With `27b`, a prefix over 80,000 tokens also selects this path.

@@ -78,6 +78,17 @@ type Decision = EngineLog | {
   before?: number; after?: number; saved?: number; totalTokens?: number;
 };
 
+// DSH receives the resolved Basic budget and the live settings separately.
+// A configured retention ratio replaces Basic's default retained count.
+export function pressureEngine(settings: LiveCompactSettings, appendOnlyGuard: () => boolean) {
+  const config = {
+    ...settings,
+    retainTokens: settings.retainRatio === undefined ? settings.retainTokens : undefined,
+    maxTokens: settings.maxTokens ?? settings.headroomTokens,
+  };
+  return { config, liveConfig: settings, appendOnlyGuard };
+}
+
 // Adapt a stateless Gemini request to DSH's live step boundary. The original
 // engine owns admission, the drain loop, cooldown and rewrite accounting.
 export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>) {
@@ -119,7 +130,6 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
         ? { ...event, time: sess.lastOfficialCompactionMs || undefined } : event;
     },
   };
-  const agent = { session, status: "running" };
   const budget = {
     turn, nextStep: sess.lastMidTurnAttemptStep + MID_TURN_STEP_GAP + 1,
     charges: penro.midTurnCharges.map(row => ({ ...row, step: row.step + 1 })),
@@ -155,15 +165,14 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
   const methods = bindMaintenance(services, input.synchronous);
   const engine = {
     ...methods,
+    ...pressureEngine(settings, input.guard),
     liveConfig: {
       ...settings, minTokens,
       chunkMin: settings.chunkMinTokens, chunkMax: settings.chunkMaxTokens, bigGate: settings.stopCutCeiling,
     },
-    config: settings,
     ctx: { tokenMeter: { measure: () => ({ totalTokens: input.measure() }), estimateMessage: estimateDshSurfaceMessage } },
     stateFor: () => state,
     engineFor: () => input.route,
-    appendOnlyGuard: input.guard,
     standDown: () => settings.standDown,
     pendingCatchups: new Map(),
     catalogCache: [],
@@ -234,6 +243,7 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
     },
   };
 
+  const agent = { session, status: "running", ctx: { compaction: engine } };
   const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst);
   if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   function finish() {

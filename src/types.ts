@@ -37,8 +37,20 @@ export interface LiveCompactSettings {
   cardUsage: boolean;
   thresholdRatio: number;
   auto?: boolean;
-  modelPolicies?: Array<{ provider: string; model: string; thresholdRatio?: number; headroomTokens?: number }>;
+  modelPolicies?: Array<{
+    provider: string;
+    model: string;
+    thresholdRatio?: number;
+    headroomTokens?: number;
+    maxTokens?: number;
+    retainTokens?: number;
+    retainRatio?: number;
+    retainTail?: boolean;
+  }>;
   headroomTokens: number;
+  implicitHeadroomTokens?: boolean;
+  maxTokens?: number;
+  retainTail?: boolean;
   retainTokens: number;
   retainRatio?: number;
   compactionRetries?: number;
@@ -139,6 +151,14 @@ export interface CheckpointState {
     counts: { requests: number; evaluations: number; notices: number; submissions: number; commits: number };
   };
   checkpointStep?: number;
+  forkOfficialChecked?: boolean;
+  nativeReplacement?: {
+    count: number;
+    step?: number;
+    wire?: string;
+    receipt?: string;
+    summaryHash?: string;
+  };
   modelStep?: number;
   promptTokens?: number;
   deltas?: number[];

@@ -1,10 +1,18 @@
-# Verification results · agy-live-compact v1.3.2
+# Verification results · agy-live-compact v1.3.3
 
 [简体中文](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
 ## Reading these results
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## v1.3.3 upstream integration on Windows
+
+All 32 JavaScript modules and the tool operation type declaration matched [DSH Live Compact v1.3.3](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d60a4397263a15908d719e482b54f7c16cdd9676) byte for byte. The final bundle had SHA-256 `9e54e005c450408c3721a56f2eb8185574a748180e181dc694f836c0cfc2eb9a`. TypeScript, the build, strict AGY plugin validation and all 32 metering checks passed.
+
+Across 42 test files on Node.js 24.22.1, 542 tests passed and two Linux lifecycle tests were skipped. The totals include targeted reruns after fixes. Three Bridge tests exceeded their time limits during the wider run and passed individually with the original limits. Six upstream test files reported 141 passes and 10 skips.
+
+The tests covered pressure budgets during protected replay, tool operation metadata, reverse MCP routes and counting a history replacement once across Hook and Bridge. Fork tests covered upgrading existing links across two generations and rejecting unrelated or malformed checkpoints. [Pressure tests](../tests/summary-bridge.test.mjs) · [Checkpoint tests](../tests/checkpoint.test.mjs) · [Fork tests](../tests/fork-lineage.test.mjs)
 
 ## v1.3.2 Bridge lifecycle on Linux
 
@@ -434,7 +442,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.2 checkout with dependencies and test/helpers/hybrid.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.3 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

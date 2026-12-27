@@ -91,12 +91,14 @@ export function hostModule(name, source) {
   if (file.parseDiagnostics.length) throw Error("Invalid upstream source: " + name);
   switch (name) {
     case "client.js": return clientSettings(file);
-    case "settings.js": return source + "\nexport { finite, bool };\n";
+    case "settings.js": return source + "\nexport { bool };\n";
     case "penro-host.js": return commandParser(file);
     case "penro-controls.js": return sessionControls(file);
     case "penro-ingress.js": return observeIngress(file);
-    case "penro-ingress-kind.js": return source + "\nexport { weakToken };\n";
-    case "penro-fold.js": return source + "\nexport { groupsOf, rangeTitle, activeUserSeq, content, cue };\n";
+    case "penro-ingress-kind.js": return source + "\nexport { weakToken, ingressHint };\n";
+    case "penro-fold.js": return source + "\nexport { groupsOf, rangeTitle, activeUserSeq, content, cue };\n" +
+      "export function hasBridgeRoute(session, route) { return bridgeRoutes.get(session)?.has(route) ?? false; }\n";
+    case "penro-vault.js": return source + "\nexport { officialIndexTarget };\n";
     default: throw Error("Unknown upstream binding: " + name);
   }
 }

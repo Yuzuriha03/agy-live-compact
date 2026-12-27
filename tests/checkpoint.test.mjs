@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -163,12 +164,43 @@ test("a matched Bridge receipt and transcript settle native compaction once when
   assert.equal(persisted().checkpoint.pending, true);
   append(checkpoint(10));
   hook();
+  assert.equal(store.updateCheckpoint(id, state => state.nativeReplacement.count), 1);
   assert.equal(send("continue after summary").skipReason, "official-compaction-skip-once");
   assert.equal(persisted().checkpoint.pending, false);
   assert.notEqual(send("<CONTEXT_SUMMARY>late wrapper</CONTEXT_SUMMARY>").skipReason, "official-compaction-skip-once");
   assert.equal(persisted().state.nativeCompactions, 1);
+  assert.equal(store.updateCheckpoint(id, state => state.nativeReplacement.count), 1);
   append(model(11, 448000));
   assert.match(JSON.stringify(hook()), /live_compact_checkpoint/);
+});
+
+test("an unrelated transcript checkpoint cannot consume a pending Bridge summary", async t => {
+  const { id, store, settings, hook, append } = await fixture(t);
+  const config = { ...settings, minTokens: 1, stageFold: false };
+  const session = store.touchGatewayLease(id, 60000);
+  const runtime = hydratePenroRuntime(config);
+  runtime.checkpoint = {
+    id: "pending-B", pending: true, summaryHash: createHash("sha256").update("B").digest("hex"),
+  };
+  session.penroStateJson = serializePenroRuntime(runtime);
+  store.upsertSessionState(session);
+  const send = text => applyGeminiLocalCuts({
+    session_id: id, contents: [{ role: "user", parts: [{ text }] }],
+  }, config, store);
+  const replacement = () => store.updateCheckpoint(id, state => state.nativeReplacement);
+  append({ ...checkpoint(20), content: "<summary>A</summary>" });
+  hook();
+  assert.equal(replacement().count, 1);
+  assert.equal(replacement().receipt, undefined);
+  assert.notEqual(send("no matching wrapper").skipReason, "official-compaction-skip-once");
+  assert.equal(JSON.parse(store.getSessionState(id).penroStateJson).checkpoint.pending, true);
+  assert.equal(send("<CONTEXT_SUMMARY>B</CONTEXT_SUMMARY>").skipReason, "official-compaction-skip-once");
+  assert.equal(replacement().count, 2);
+  append({ ...checkpoint(21), content: "<summary>B</summary>" });
+  hook();
+  assert.equal(replacement().step, 21);
+  assert.equal(replacement().receipt, "pending-B");
+  assert.equal(replacement().count, 2);
 });
 
 test("checkpoint validation, freeze and fallback recovery with a late transcript", async t => {

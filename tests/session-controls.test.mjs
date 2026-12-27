@@ -303,6 +303,11 @@ test("history previews stay read-only until a verified Hook or Bridge takeover",
     rawText: "history only", meta: { savedTokens: 40 },
   });
   const before = store.getSessionState(id);
+  const unmanaged = { ...settings, standDown: true };
+  assert.deepEqual(await panel("status", id, unmanaged), {
+    sessionId: id, managed: false, showStatusPill: false, reason: "other-compaction-engine",
+  });
+  await assert.rejects(panel("enable", id, unmanaged), /yielded/);
   assert.deepEqual(await panel(), { sessionId: id, cold: true });
   await assert.rejects(panel("disable"), /not active/);
   await assert.rejects(panel("status", id, { ...settings, showStatusPill: false }), /Unknown/);

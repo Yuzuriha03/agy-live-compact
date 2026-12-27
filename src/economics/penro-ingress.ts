@@ -7,10 +7,12 @@ import { postExecuteIngress, prepareIngress } from "../host/dsh-tools.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { CheckpointState, LiveCompactSettings, SerializedSurfaceGroup, SessionRuntimeState } from "../types.js";
 import { offload } from "../upstream/penro-ingress.js";
+import { ingressHint } from "../upstream/penro-ingress-kind.js";
+import { isBridgeCallId } from "../upstream/penro-fold.js";
 import { ptcDispatches, readTargets } from "../upstream/penro-read-targets.js";
 import { parseToolArguments } from "../upstream/plan.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "./penro-estimators.js";
-import { isToolCallSealed } from "../host/tool-lifecycle.js";
+import { isToolCallSealed, markBridgeRoute } from "../host/tool-lifecycle.js";
 import { isSpineContextTool } from "../host/mcp-binding.js";
 
 export const AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
@@ -178,12 +180,21 @@ type PreviewContext = Pick<IngressInput,
 
 // Bind only the host's pricing signal. Neither raw tool values nor arguments
 // are presentation metadata. DSH itself resolves precedence in readIngress.
-export function ingressHint(meta: unknown) {
-  return asRecord(asRecord(meta)?.liveCompact)?.ingress;
+export { ingressHint };
+
+function presentationMeta(meta: unknown) {
+  const source = asRecord(meta);
+  const ingress = asRecord(source?.liveCompact)?.ingress;
+  if (ingress === undefined && source?.toolOperation === undefined) return;
+  return {
+    liveCompact: ingress === undefined ? undefined : { ingress },
+    toolOperation: source?.toolOperation,
+  };
 }
 
 function previewBinding(input: PreviewContext, dispatches = dispatchesFor(input)): string {
   const value = input.resultValue;
+  const meta = input.toolName.trim() === "run_code" ? undefined : presentationMeta(input.resultMeta);
   return digestValue({
     v: 1,
     toolName: normalizeToolName(input.toolName),
@@ -201,7 +212,8 @@ function previewBinding(input: PreviewContext, dispatches = dispatchesFor(input)
     rootCallId: input.rootCallId !== input.callId ? input.rootCallId : undefined,
     parent: input.parentCallId || (input.parent ? true : undefined),
     dispatches: dispatches.length ? dispatches : undefined,
-    ingress: input.toolName.trim() === "run_code" ? undefined : ingressHint(input.resultMeta),
+    ingress: meta?.liveCompact?.ingress,
+    toolOperation: meta?.toolOperation,
   });
 }
 
@@ -355,8 +367,7 @@ export function dispatchesFor(input: Pick<PreviewContext, "callId" | "toolName" 
       arguments: policyArgs(parseToolArguments(data.arguments ?? data.args)),
       isError: data.isError,
       error: Boolean(data.error),
-      meta: type === "tool/ptc-dispatch" && ingressHint(data.meta) !== undefined
-        ? { liveCompact: { ingress: ingressHint(data.meta) } } : undefined,
+      meta: type === "tool/ptc-dispatch" ? presentationMeta(data.meta) : undefined,
     },
   }));
 }
@@ -413,7 +424,7 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
   };
   if (settings.standDown || settings.enabled === false) return result;
   // Even a child with no output can veto pure-read pricing for its parent.
-  if ((!settings.ingressOffload || !rawText) && !input.parent && !input.token) return result;
+  if ((!settings.ingressOffload || !rawText) && !input.parent && !input.token && !isBridgeCallId(callId)) return result;
   if (settings.frozen) {
     result.reason = "frozen";
     return result;
@@ -472,6 +483,10 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
   let measuredPreview = false;
   const controller: Parameters<typeof offload>[3] = {
     ...runtime,
+    markBridge() {
+      markBridgeRoute(runtime);
+      sessionState.penroStateJson = serializePenroRuntime(runtime);
+    },
     state: {
       ...runtime.state, frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
       guardedRequest: pressure,

@@ -16,6 +16,7 @@ declare module "*/upstream/client.js" {
 }
 
 declare module "*/upstream/penro-ingress-kind.js" {
+  export function ingressHint(meta: unknown): boolean | undefined;
   export function weakToken(value: unknown): boolean;
   export function captureLegacyKind(tools: unknown, exec: unknown): void;
   export function readIngress(exec: unknown, result: unknown, dispatches: unknown[]): boolean;
@@ -92,6 +93,7 @@ declare module "*/upstream/penro-ingress.js" {
     },
     result: { content: Array<{ type: "text"; text: string }>; isError: boolean; value?: Record<string, unknown> },
     controller: {
+      markBridge(session: object): void;
       steps: number;
       latest: number;
       pending: Map<string, number>;
@@ -108,6 +110,7 @@ declare module "*/upstream/penro-ingress.js" {
 }
 
 declare module "*/upstream/penro-vault.js" {
+  export function officialIndexTarget(blocks: Array<string | { text: string }>): string | undefined;
   export function readArchive(
     session: { id: string; snapshotEvents(): unknown[]; eventAt(seq: number): unknown; surface: { nodes: number[] } },
     args: import("../host/read.js").ReadArguments,
@@ -159,6 +162,7 @@ declare module "*/upstream/penro-presets.js" {
 }
 
 declare module "*/upstream/penro-history.js" {
+  export function recordNativeCompaction(state: object, session: object): void;
   export function appendCutCheckpoint(session: object, message: object, options: object): unknown;
   export function recordLocalCut(state: object, session: object, saved: number): void;
   export function bindStats(state: object, session: object): void;

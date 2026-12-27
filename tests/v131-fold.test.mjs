@@ -214,6 +214,18 @@ for (const callId of ["agy-mcp-external", "unmirrored"]) {
   });
 }
 
+for (const id of ["agytc-restored", "agy-mcp-ordinary"]) {
+  test("#158 the first incompatible tool suppresses notices only on its route: " + id, async t => {
+    const { send, contents, state } = await fixture(t);
+    contents.splice(-1, 0, ...round(id));
+    assert.equal(send().stageFoldNoticeAttached, false);
+    assert.equal(state().grant, null);
+    assert.equal(state().state.bridgeRoutes.length, 1);
+    assert.equal(send("native").stageFoldNoticeAttached, true);
+    assert.equal(send().stageFoldNoticeAttached, false);
+  });
+}
+
 test("#158 synthetic recall suppresses notices across route switches", async t => {
   const { call, send } = await fixture(t);
   const exec = { transport: "mcp-direct", callId: "agy-mcp-recall" };

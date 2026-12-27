@@ -144,6 +144,7 @@ if (!isMainThread && workerData?.role === "agy-live-compact-bridge") {
   preferFastWindowsAcl();
   await runBridgeWorker();
 } else if (!isMainThread && workerData?.role === "agy-live-compact-planner") {
+  preferFastWindowsAcl();
   await runPlanningWorker();
 } else if (isDirectEntry) {
   main().catch((error: NodeJS.ErrnoException) => {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { buildHost } from "../scripts/build.mjs";
+import { toolOperation } from "agy-live-compact/tool-operation";
 
 // The pre-execution capture and offload must share DSH's execution WeakMaps.
 const compiled = await buildHost({
@@ -36,6 +37,26 @@ function fixture(t, evaluate = evaluateIngressOffload) {
 
 const meta = ingress => ({ liveCompact: { ingress } });
 const definition = { presentCall: args => ({ card: "generic", kind: args.op }) };
+
+test("per-call toolOperation controls direct and settled nested read protection", async t => {
+  const read = toolOperation({ operation: "read", mutates: false, resultKind: "content" });
+  const evalHook = fixture(t, evaluateHookIngressOffload);
+  const direct = fixture(t);
+  assert.equal((await evalHook({ resultMeta: read })).shouldArchive, false);
+  assert.equal(direct({ toolArgs: read, resultValue: read }).shouldArchive, true);
+  const nested = (name, meta) => direct({ toolName: "run_code", ptcDispatches: [
+    { type: "tool/ptc-dispatch-start", name, subCallId: "first" },
+    { name, subCallId: "first", meta },
+  ] });
+  assert.equal(nested("library", read).shouldArchive, false);
+  for (const op of [null, {}, { ...read.toolOperation, version: 2 },
+    { ...read.toolOperation, mutates: true }, { ...read.toolOperation, resultKind: "receipt" },
+    { ...read.toolOperation, operation: "search" }]) {
+    const resultMeta = { ...meta("read"), toolOperation: op };
+    assert.equal(direct({ toolName: "read_file", resultMeta }).shouldArchive, true);
+    assert.equal(nested("read_file", resultMeta).shouldArchive, true);
+  }
+});
 
 test("DSH pre/post-execute observes each presentation once and prices only the generated footer", async t => {
   const sync = fixture(t);

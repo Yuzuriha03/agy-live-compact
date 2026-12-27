@@ -14,6 +14,9 @@ const compiled = await buildHost({
   stdin: {
     contents: [
       'export { observeForkLineage } from "./src/host/fork-lineage.ts";',
+      'export { confirmOfficialBackup } from "./src/host/official-backup.ts";',
+      'export { executeUpstreamContextTool } from "./src/surfaces/mcp-server.ts";',
+      'export { applyGeminiLocalCuts } from "./src/cutter/gemini-planner.ts";',
       'export { openSpineStore } from "./src/storage/shadow-db.ts";',
       'export { loadSettings } from "./src/config/settings.ts";',
     ].join("\n"),
@@ -268,6 +271,85 @@ test("grants verified pre-fork ingress from real DB layout when B transcript onl
     "post-tool-use"
   );
   assert.deepEqual(f.store.getForkLineage(f.B), lineage);
+});
+
+async function officialFixture(t) {
+  const f = await fixture(t);
+  const rawText = "# spine-session " + f.A + "\nORIGINAL task definition";
+  const refId = "cut:official_" + sha256Hex(rawText).slice(0, 24);
+  const saved = f.store.saveBlob({
+    conversationId: f.A, refId, rawText, kind: "cut", toolName: "native-compaction",
+    meta: { officialBackup: true },
+  });
+  assert.ok(saved.ok);
+  const summary = "Completed work. Quoted [shadow:official:111-00000000]";
+  app.confirmOfficialBackup(f.store, f.A, refId, summary);
+  const target = f.store.updateCheckpoint(f.A, s => s.officialBackups[0].target);
+  const body = "<summary>" + summary + "</summary>";
+  const checkpoint = concat(pbVarint(1, 23), pbVarint(4, 3), pbBytes(30, pbBytes(5, body)));
+  for (const file of [path.join(f.conversations, f.A + ".db"), f.childDbFile]) {
+    mutateDb(file, db => db.prepare("UPDATE steps SET step_type=23, step_payload=? WHERE idx=3").run(checkpoint));
+  }
+  return { f, refId, target, body };
+}
+
+test("a fork can read only an official backup paired with its inherited completed checkpoint", async t => {
+  const { f, refId, target, body } = await officialFixture(t);
+  app.observeForkLineage(f.input, f.store, f.settings, "pre-invocation");
+  const grant = f.store.getForkLineage(f.B).grants.find(row => row.refId === refId);
+  assert.equal(grant.officialTarget, target);
+  const read = key => app.executeUpstreamContextTool("read", { conversationId: f.B, target: key }, f.store, f.settings);
+  assert.match((await read(target)).text, /ORIGINAL task definition/);
+  assert.ok((await read(refId)).isError);
+  const find = () => app.executeUpstreamContextTool("find", {
+    conversationId: f.B, queries: ["ORIGINAL task definition"],
+  }, f.store, f.settings);
+  assert.deepEqual(JSON.parse((await find()).text).archiveMatches.map(row => row.refId), [target]);
+  assert.ok((await read("official:111-00000000")).isError);
+  const text = "# Resuming from a compaction\nmetadata\n" + body + "\nend";
+  const result = app.applyGeminiLocalCuts({
+    session_id: f.B, contents: [{ role: "user", parts: [{ text }] }, { role: "user", parts: [{ text: "go" }] }],
+  }, f.settings, f.store);
+  assert.ok(result.payload.contents[0].parts[0].text.includes("[shadow:" + target + "]"));
+  assert.ok((await read("fold:index")).text.includes(target));
+  f.store.updateCheckpoint(f.A, state => { state.officialBackups[0].responseSha256 = "0".repeat(64); });
+  assert.ok((await read(target)).isError);
+  assert.doesNotMatch((await find()).text, /ORIGINAL task definition/);
+});
+
+test("v1.3.2 forks backfill only verified official grants across an unopened parent", async t => {
+  const { f, refId, target } = await officialFixture(t);
+  const childId = randomUUID();
+  const trajectoryId = randomUUID();
+  const parentDb = new DatabaseSync(f.childDbFile, { readOnly: true });
+  const inherited = parentDb.prepare("SELECT * FROM steps WHERE idx < 4 ORDER BY idx").all();
+  parentDb.close();
+  writeConversationDb(path.join(f.conversations, childId + ".db"), {
+    trajectoryId, cascadeId: childId,
+    steps: [...inherited, makeStep(4, { trajId: trajectoryId, cascadeId: childId, type: 14, text: "resume" })],
+    refs: [{ idx: 0, data: parentReferenceBytes(f.bTraj, 3, f.B) }],
+  });
+  const transcriptPath = writeChildTranscript(f.brain, childId, [{ step_index: 4, type: "USER_INPUT", content: "resume" }]);
+  const original = { parentId: f.A, boundary: 4, grants: [] };
+  assert.ok(f.store.saveForkLineage(f.B, original));
+  assert.ok(f.store.saveForkLineage(childId, { ...original, parentId: f.B }));
+  app.observeForkLineage({ conversationId: childId, transcriptPath }, f.store, f.settings, "session-start");
+  for (const id of [f.B, childId]) {
+    const grants = f.store.getForkLineage(id).grants;
+    assert.deepEqual(grants.map(row => [row.refId, row.officialTarget, row.ownerId]), [[refId, target, f.A]]);
+  }
+  const result = await app.executeUpstreamContextTool("read", { conversationId: childId, target }, f.store, f.settings);
+  assert.match(result.text, /ORIGINAL task definition/);
+  assert.equal(f.store.saveForkLineage(f.B, original), false);
+});
+
+test("a malformed inherited checkpoint cannot discard verified tool results", async t => {
+  const f = await fixture(t);
+  for (const file of [path.join(f.conversations, f.A + ".db"), f.childDbFile]) {
+    mutateDb(file, db => db.prepare("UPDATE steps SET step_type=23, step_payload=? WHERE idx=3").run(Buffer.from([0xff])));
+  }
+  app.observeForkLineage(f.input, f.store, f.settings, "pre-invocation");
+  assert.deepEqual(f.store.getForkLineage(f.B).grants.map(row => row.refId), [f.first.refId]);
 });
 
 test("packaged PreToolUse and MCP resolve a fork without injected parent flags or transport identity", async t => {

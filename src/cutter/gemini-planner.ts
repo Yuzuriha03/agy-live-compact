@@ -3,7 +3,8 @@
 import { sha256Hex } from "./encoding.js";
 import { resolveAndBindConversationKey } from "../host/conversation.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
-import { projectOfficialBackups } from "../host/official-backup.js";
+import { projectOfficialBackups, summaryBody } from "../host/official-backup.js";
+import { recordReplacement } from "../host/dsh-history.js";
 import { firstStepCommit, isStablePrefix } from "../host/first-step.js";
 import { setFoldProvider } from "../host/tool-lifecycle.js";
 import { canonicalJsonValue, isSpineContextTool, mcpBindingFingerprint } from "../host/mcp-binding.js";
@@ -22,6 +23,7 @@ import { paused as isPaused } from "../upstream/penro-controls.js";
 import {
   midTurnSkipReason as upstreamMidTurnSkipReason,
   officialSummaryPlan,
+  summaryPressureBudget,
   selectNewestChunk as upstreamSelectNewestChunk,
   routePressureLimit,
   MID_TURN_STEP_GAP,
@@ -29,7 +31,7 @@ import {
 } from "dsh:planner";
 import { hasPruneMarker } from "../upstream/prune-marker.js";
 import { shadowFileBody } from "../upstream/shadow.js";
-import { runDshMaintenance, type PricedCard, type TurnEndGuard } from "../host/dsh-maintenance.js";
+import { pressureEngine, runDshMaintenance, type PricedCard, type TurnEndGuard } from "../host/dsh-maintenance.js";
 import {
   buildSurfaceGroups,
   isCheckpointMessage,
@@ -1219,6 +1221,28 @@ export function applyGeminiLocalCuts(
     if (!backup.ok) return { ...outcome, skipReason: "native-summary-backup-failed" };
     outcome.officialBackupRef = refId;
     outcome.checkpointId ??= sha256Hex(refId + "\0" + (payload.requestId ?? ""));
+    // AGY chooses the summary model. Only use a previous protected budget
+    // when that exact route is still active and the host supplied no cap.
+    const previousRoute = penro.meteredRequest?.guardedRequest;
+    const target = { provider: requestProvider(payload, urlPath), model: activeModel };
+    const protectedRoute = previousRoute && settings.auto !== false && settings.appendOnlyReasoningGuard !== "off" &&
+      previousRoute.provider === target.provider && previousRoute.model === target.model &&
+      previousRoute.contextWindow === contextWindow && Number.isSafeInteger(previousRoute.maxTokens) &&
+      previousRoute.maxTokens >= 0 && previousRoute.maxTokens < contextWindow;
+    const engine = pressureEngine(settings, () => Boolean(protectedRoute));
+    const reserve = protectedRoute ? previousRoute.maxTokens : 0;
+    const budget = summaryPressureBudget(engine, target, contextWindow, reserve);
+    const body = env.isCodeAssistV1Internal ? summary.payload.request : summary.payload;
+    if (payload.requestType === "checkpoint" && budget.adjusted && budget.maxTokens > 0 &&
+        Math.max(historyTokens, penro.latest) >= budget.thresholdTokens && body &&
+        body.generationConfig?.maxOutputTokens === undefined) {
+      const generationConfig = { ...body.generationConfig, maxOutputTokens: budget.maxTokens };
+      outcome.payload = env.isCodeAssistV1Internal
+        ? { ...summary.payload, request: { ...body, generationConfig } }
+        : { ...summary.payload, generationConfig };
+    } else {
+      outcome.payload = summary.payload;
+    }
     if (summary.mode === "passthrough") {
       if (!preSlim && !retryEligible) return outcome;
       const slim = (): LocalCutOutcome => {
@@ -1230,8 +1254,8 @@ export function applyGeminiLocalCuts(
         const limit = preSlim ? contextWindow : Math.min(contextWindow, historyTokens);
         // Keep whole recent turns within the original half-window budget.
         // A late tool receipt may cross a user interruption.
-        const retain = Math.min(Math.floor(limit / 4),
-          settings.retainRatio ? Math.floor(limit * settings.retainRatio) : settings.retainTokens);
+        const retention = preSlim ? budget : summaryPressureBudget(engine, target, limit, 0);
+        const retain = Math.min(Math.floor(limit / 4), retention.retainTokens);
         let keepFrom = detection.history.length;
         let suffixTokens = 0;
         for (let i = detection.history.length - 1; i > 0; i--) {
@@ -1257,7 +1281,7 @@ export function applyGeminiLocalCuts(
         const suffixTokensSent = keptTokens + surfaceTokens(detection.tail);
         const afterTokens = headerTokens + slimTokens + suffixTokensSent;
         if (afterTokens >= beforeTokens) return outcome;
-        const shortened = replacePayloadContents(payload, env.isCodeAssistV1Internal, contents);
+        const shortened = replacePayloadContents(outcome.payload, env.isCodeAssistV1Internal, contents);
         // The host appends the retained turns and native instructions to DSH's priced input.
         const request = env.isCodeAssistV1Internal ? shortened.request : undefined;
         if (inputTokens !== undefined) {
@@ -1273,7 +1297,7 @@ export function applyGeminiLocalCuts(
     }
     const sent = extractProtocolEnvelope(summary.payload).contents!;
     return {
-      ...outcome, payload: summary.payload, thunderMode: summary.mode,
+      ...outcome, thunderMode: summary.mode,
       afterTokens: headerTokens + surfaceTokens(sent),
     };
   }
@@ -1323,15 +1347,20 @@ export function applyGeminiLocalCuts(
   const official = delayed ? null : findOfficialCompactionInfo(working);
   // A distinct, successful checkpoint request can produce the exact same
   // text at the exact same position. Consume that confirmation just once.
-  const confirmed = !delayed && penro.checkpoint?.pending === true;
+  const summaryText = official && origContents[official.index]?.parts[0]?.text;
+  const summaryHash = summaryText ? sha256Hex(summaryBody(summaryText)) : undefined;
+  const pendingCheckpoint = !delayed && penro.checkpoint?.pending === true;
+  const confirmed = pendingCheckpoint && (!official || !penro.checkpoint?.summaryHash ||
+    penro.checkpoint.summaryHash === summaryHash);
   const receipt = penro.checkpoint && "receipt:" + penro.checkpoint.id;
   // Some AGY requests omit the summary wrapper. Require both a successful
   // Bridge receipt and a completed host CHECKPOINT for that receipt.
   const transcriptConfirmed = !official && confirmed && store.updateCheckpoint(conversationKey, state =>
     state.bridgeCheckpoint === penro.checkpoint?.id && state.awaitingTranscript === false &&
+    (!state.nativeReplacement || state.nativeReplacement.receipt === penro.checkpoint?.id) &&
     Number.isSafeInteger(state.checkpointStep));
   let nativeCompacted = transcriptConfirmed;
-  if (official && (confirmed || official.fp !== sess.lastSeenOfficialCompactionFp)) {
+  if (official && (confirmed || (!pendingCheckpoint && official.fp !== sess.lastSeenOfficialCompactionFp))) {
     let realUsersAfterOfficial = 0;
     for (let k = official.index + 1; k < origContents.length; k++) {
       if (isRealUserPrompt(origContents[k]!)) realUsersAfterOfficial++;
@@ -1349,10 +1378,16 @@ export function applyGeminiLocalCuts(
     sess.lastSeenOfficialCompactionFp = receipt;
   }
   if (nativeCompacted) {
+    const count = store.updateCheckpoint(conversationKey, state =>
+      recordReplacement(state, sess, penro.state?.nativeCompactions ?? 0, {
+        wire: sess.lastSeenOfficialCompactionFp,
+        receipt: confirmed ? penro.checkpoint?.id : undefined,
+        summaryHash,
+      }));
     if (penro.checkpoint) penro.checkpoint.pending = false;
     sess.skipNextCutForOfficialCompaction = true;
     sess.lastOfficialCompactionMs = nowMs;
-    observeNativeCompaction(penro);
+    observeNativeCompaction(penro, count);
     sess.prevMeasuredTokens = 0;
   }
 
@@ -1415,7 +1450,7 @@ export function applyGeminiLocalCuts(
     previous.prefix === sha256Hex(fingerprints.slice(0, previous.count).join(","));
   const pressureLimit = guard && settings.auto !== false && samePrefix &&
       previous.count < fingerprints.length && previous.guardedRequest
-    ? routePressureLimit({ session }, settings, previous.guardedRequest) : 0;
+    ? routePressureLimit({ session }, pressureEngine(settings, () => Boolean(guard)), previous.guardedRequest) : 0;
   const previewed = applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit }, savings);
   if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
 

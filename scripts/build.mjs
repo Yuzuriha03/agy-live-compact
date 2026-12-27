@@ -59,7 +59,7 @@ const host = {
       if (importer === path.join(upstream, "adapter.js")) return { path: request, external: true };
     });
 
-    builder.onLoad({ filter: /[\\/]upstream[\\/](client|settings|penro-(controls|host|fold|ingress|ingress-kind))\.js$/ }, ({ path: file }) => {
+    builder.onLoad({ filter: /[\\/]upstream[\\/](client|settings|penro-(controls|host|fold|ingress|ingress-kind|vault))\.js$/ }, ({ path: file }) => {
       const name = path.basename(file);
       return { contents: hostModule(name, sources.get(name)), resolveDir: upstream };
     });

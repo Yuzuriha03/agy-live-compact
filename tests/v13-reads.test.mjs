@@ -232,6 +232,18 @@ for (const backend of ["json", "sqlite"]) {
     assert.deepEqual(index(), ["No visible Live Compact checkpoints."]);
     const groups = project(summary, summary);
     assert.deepEqual(index(), [groups[0].id + " Official compaction backup → " + target]);
+    const quote = "[shadow:official:111-00000000]";
+    const quoted = summary.replace("Type codes", quote).replace(marker, marker + "\n[Live Compact official backup: saved]");
+    const render = text => {
+      store.updateCheckpoint(conversationId, state => {
+        state.officialBackups[0].summarySha256 = createHash("sha256").update(text).digest("hex");
+      });
+      project(text);
+      return index();
+    };
+    assert.ok(render(quoted)[0].endsWith("→ " + target));
+    assert.deepEqual(render(summary.replace("Type codes", quote)), ["No visible Live Compact checkpoints."]);
+    render(summary);
     assert.deepEqual(read(target, { query: "absent" }).lines, []);
     assert.deepEqual(sources, []);
     const hit = read(target, { query: "T1 =" });

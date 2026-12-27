@@ -56,9 +56,9 @@ function baseEnv(dir) {
   return { SPINE_SHADOW_DIR: dir, GEMINI_HOME: path.join(dir, "profile") };
 }
 
-test("Windows Shadow fast path leaves built-in accounts to the default DSH verifier", () => {
+test("Windows Shadow delegates the administrator alias check to DSH and keeps the guest fallback", () => {
   const identity = rid => `"machine\\user","S-1-5-21-111-222-333-${rid}"\r\n`;
-  assert.equal(settings.canUseIcacls(identity(500)), false);
+  assert.equal(settings.canUseIcacls(identity(500)), true);
   assert.equal(settings.canUseIcacls(identity(501)), false);
   assert.equal(settings.canUseIcacls(identity(1001)), true);
   assert.equal(settings.canUseIcacls(""), false);
@@ -186,7 +186,7 @@ test("route, prefix and cut controls round-trip through the panel and the runtim
   assert.equal(loadSettings(env).foldConservatism, "auto");
   assert.equal(loadSettings(env).auto, false);
   assert.deepEqual(loadSettings(env).modelPolicies, [
-    { provider: "p", model: "m", thresholdRatio: 0.5, headroomTokens: 65536 },
+    { provider: "p", model: "m", thresholdRatio: 0.5 },
   ]);
   for (const invalid of [{ keepRounds: 0 }, { minTokens: 0 }, { pointerTokens: -1 }, { engineMode: "off" },
     { appendOnlyReasoningGuard: true }, { firstStepPrefix: "on" }, { forceCurrentModel: true }, { compactionRetries: 2 }]) {

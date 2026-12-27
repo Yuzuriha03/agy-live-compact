@@ -1001,9 +1001,9 @@ function parsePrefs(result) {
 }
 
 function setPillVisible(visible) {
-  capsule.hidden = !visible;
+  capsule.hidden = !visible || statusData?.managed === false;
   // The pill is also the only way to reopen collapsed controls.
-  if (!visible && !panelOpen) {
+  if (capsule.hidden && !panelOpen) {
     panelOpen = true;
     capsule.setAttribute("aria-expanded", "true");
     $("panel").hidden = false;
@@ -1094,6 +1094,7 @@ async function savePreferences() {
 
 function parseStatus(value, expectedId) {
   if (!value || typeof value !== "object" || value.sessionId !== expectedId) return null;
+  if (value.managed === false) return value.showStatusPill === false ? value : null;
   if (value.cold === true || value.restoring === true) return value;
   if (typeof value.preset !== "string" || !value.preset || typeof value.frozen !== "boolean") return null;
   for (const key of ["activeTokens","peakTokens","savedTokens","offloads","cuts","folds","nativeCompactions","window"]) {
@@ -1144,7 +1145,11 @@ function showFreezeConfirmation(show) {
 }
 
 function renderStatus() {
-  detail.hidden = !selectedId;
+  detail.hidden = !selectedId || statusData?.managed === false;
+  if (statusData?.managed === false) {
+    showFreezeConfirmation(false);
+    return;
+  }
   const preview = statusData?.restoring === true || statusData?.cold === true;
   const previewKey = statusData?.restoring ? "restoring" : "cold";
   if (!statusData || statusData.frozen || writeInFlight || !panelOpen || preview) showFreezeConfirmation(false);
@@ -1271,9 +1276,15 @@ async function loadSessions(quiet = false) {
 }
 
 function acceptStatus(next, request) {
+  const recovering = statusData?.managed === false;
   statusData = next;
-  if (prefRevision === request.prefRevision && typeof next.showStatusPill === "boolean") {
+  if (next.managed === false) {
+    $("session-advanced").open = false;
+    setPillVisible(false);
+  } else if (prefRevision === request.prefRevision && typeof next.showStatusPill === "boolean") {
     setPillVisible(next.showStatusPill);
+  } else if (recovering) {
+    setPillVisible(prefValues.showStatusPill ?? layerDefaults.showStatusPill ?? true);
   }
 }
 
@@ -1302,7 +1313,7 @@ async function fetchStatus() {
 }
 
 async function sendAction(action, preset) {
-  if (!connected || !selectedId || !statusData || statusData.cold || statusData.restoring || writeInFlight || document.hidden) return;
+  if (!connected || !selectedId || !statusData || statusData.managed === false || statusData.cold || statusData.restoring || writeInFlight || document.hidden) return;
   if (action === "preset") {
     if (preset !== "inherit" && !PRESETS.includes(preset)) return;
   } else if (!["enable", "disable", "freeze", "unfreeze"].includes(action)) return;
@@ -1465,23 +1476,30 @@ for (const button of presetButtons) {
     if (statusData.preset !== preset || statusData.presetOverride === false) void sendAction("preset", preset);
   });
 }
+function pollStatus(recoverOwnership) {
+  if (!selectedId) return;
+  if (statusData?.managed === false) {
+    if (!recoverOwnership || (prefValues.showStatusPill ?? layerDefaults.showStatusPill) === false) return;
+  } else if (capsule.hidden) return;
+  void fetchStatus();
+}
 window.addEventListener("focus", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(true);
   if (!prefSaving && !prefLoading && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(true);
   void loadSessions(true);
 });
 setInterval(() => {
   void refreshActivity();
   if (!connected || document.hidden || !panelOpen) return;
   pollTicks += 1;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(pollTicks % 2 === 0);
   if (pollTicks % 5 === 0) void loadSessions(true);
 }, 4000);
 

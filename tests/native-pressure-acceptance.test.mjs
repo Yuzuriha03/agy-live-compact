@@ -8,7 +8,6 @@ import { test } from "node:test";
 const WORKER = `
 import assert from 'node:assert/strict';
 import { setup } from './test/helpers/hybrid.mjs';
-import Engine from './index.js';
 import compaction from '@deepseek-ai/dsh-compaction-basic/package.json' with { type: 'json' };
 import * as sessions from '@deepseek-ai/dsh-session';
 import { createAssistantMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm';
@@ -32,7 +31,7 @@ function count(events, type) {
 async function makeFixture({ engineConfig, contextWindow, mockText, warnings }) {
   let afterFn;
   const fakeT = { after(fn) { afterFn = fn; } };
-  const x = await setup(fakeT, { auto: false, ...engineConfig });
+  const x = await setup(fakeT, { auto: true, ...engineConfig });
   x.ctx.logger = makeLogger(warnings);
   const state = { modelCalls: 0, purposes: [] };
   x.llm.resolveModelInfo = async () => ({ context: { contextWindow }, defaultMaxTokens: engineConfig.maxTokens });
@@ -43,10 +42,8 @@ async function makeFixture({ engineConfig, contextWindow, mockText, warnings }) 
     yield { type: 'finish', reason: { kind: 'stop' }, usage: { inputTokens: 100, outputTokens: 12 } };
   };
   x.llm.streamWithRegistration = x.llm.stream;
-  const autoEngine = new Engine(x.ctx.isolate('compaction-auto'), { auto: true, ...engineConfig });
-  await autoEngine.answeredRoute;
   const cleanup = async () => { if (afterFn) await afterFn(); };
-  return { x, autoEngine, state, cleanup };
+  return { x, autoEngine: x.engine, state, cleanup };
 }
 
 function addLargeRounds(x, prefix, count = 5) {
@@ -158,7 +155,7 @@ async function aboveThresholdScenario() {
     }
     const restoredPressured = x.meter.measure(restored).totalTokens;
     assert.ok(restoredPressured > 3000, 'restored fixture must exceed threshold again: ' + restoredPressured);
-    const agent2 = { session: restored, ctx: x.ctx, options: { provider: 'fixture', model: 'gpt-5.4' }, runMaintenance: (fn) => fn(new AbortController().signal) };
+    const agent2 = { ...x.agent, session: restored };
     const second = await autoEngine.compactIfNeeded(agent2, 'pressure', new AbortController().signal);
     assert.ok(second, 'restored session must compact under pressure');
     const restoredAfter = x.meter.measure(restored).totalTokens;
@@ -278,7 +275,7 @@ test("the upstream engine triggers native compaction under context pressure", { 
   }
 
   const manifest = JSON.parse(readFileSync(join(refDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.3.2", "reference checkout must be the pinned dsh-live-compact 1.3.2 tree");
+  assert.equal(manifest.version, "1.3.3", "reference checkout must be the pinned dsh-live-compact 1.3.3 tree");
   const source = JSON.parse(readFileSync(new URL("../src/upstream/source.json", import.meta.url), "utf8"));
   assert.equal(manifest.version, source.version);
   for (const [file, hash] of Object.entries(source.files)) {

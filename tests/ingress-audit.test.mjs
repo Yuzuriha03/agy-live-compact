@@ -402,6 +402,14 @@ test("Bridge and Hook price trusted operation hints and ignore tool-authored rea
     });
     assert.deepEqual(submit("hook_read", call, read), {});
     assert.equal(run("hook_read", call), output);
+    const op = { toolOperation: { version: 1, operation: "read", mutates: false, resultKind: "content" } };
+    assert.deepEqual(submit("hook_operation", call, op), {});
+    assert.equal(run("hook_operation", call), output);
+    const write = { toolOperation: { ...op.toolOperation, mutates: true } };
+    const previewOp = submit("hook_receipt", ops, write).overwriteResult;
+    assert.match(previewOp, /\[shadow:ingress:call\]/);
+    assert.equal(run("hook_receipt", ops), previewOp);
+    assert.equal(run("hook_receipt", ops, op), output);
     const fromHook = submit("hook_default", ops, ordinary).overwriteResult;
     assert.match(fromHook, /\[shadow:ingress:call\]/);
     assert.equal(run("hook_default", ops), fromHook);

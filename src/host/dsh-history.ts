@@ -1,11 +1,37 @@
 import { modelPrice } from "../economics/model-price.js";
 import type { CutHistory, ISpineStore } from "../storage/shadow-db.js";
-import { bindStats, restoreStats } from "../upstream/penro-history.js";
+import { bindStats, recordNativeCompaction, restoreStats } from "../upstream/penro-history.js";
+import type { CheckpointState, SessionRuntimeState } from "../types.js";
 import { estimateMessage } from "../upstream/token-meter/estimate.js";
 import { drainRewrite } from "../upstream/shadow.js";
 
 type Entries = ReturnType<CutHistory["read"]>;
 type Batch = { cutSaved: number; cutRewrite: number; foldRewrite: number };
+
+// Bridge and Hook may see the replacement in either order. Merge the two
+// observations under the store's checkpoint lock, never on a summary upload.
+export function recordReplacement(
+  state: CheckpointState, session: SessionRuntimeState, previousCount: number,
+  event: Omit<NonNullable<CheckpointState["nativeReplacement"]>, "count">,
+) {
+  const prior = state.nativeReplacement;
+  const sameReceipt = event.receipt && event.receipt === prior?.receipt;
+  const sameSummary = event.summaryHash && event.summaryHash === prior?.summaryHash &&
+    (!event.receipt || !prior?.receipt || sameReceipt);
+  const otherView = event.step === undefined ? prior?.wire === undefined : prior?.step === undefined;
+  const repeated = event.step !== undefined ? event.step === prior?.step :
+    event.wire === prior?.wire && event.receipt === prior?.receipt;
+  if (prior && (repeated || (otherView && (sameReceipt || sameSummary)))) {
+    state.nativeReplacement = { ...prior, ...event, receipt: event.receipt ?? prior.receipt,
+      summaryHash: event.summaryHash ?? prior.summaryHash };
+    return prior.count;
+  }
+  const stats = { nativeCompactions: prior?.count ?? previousCount };
+  bindStats(stats, session);
+  recordNativeCompaction(stats, session);
+  state.nativeReplacement = { count: stats.nativeCompactions, ...event };
+  return stats.nativeCompactions;
+}
 
 function rewrite(batch: Batch) {
   return Math.max(batch.cutRewrite, batch.foldRewrite - batch.cutSaved);

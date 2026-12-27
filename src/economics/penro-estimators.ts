@@ -14,7 +14,8 @@ import {
 import { withShadowDirectory } from "../host/ingress-vault.js";
 import { getModelRateProfile } from "./penro-rates.js";
 
-import { PenroSessionController } from "../upstream/penro-fold.js";
+import { isBridgeCallId, PenroSessionController } from "../upstream/penro-fold.js";
+import { markBridgeRoute } from "../host/tool-lifecycle.js";
 import { applyControls, paused as isPaused } from "../upstream/penro-controls.js";
 import { collectReadTargets, failedCalls } from "../upstream/penro-read-targets.js";
 import { resolvePreset } from "../upstream/penro-presets.js";
@@ -26,6 +27,7 @@ export type PenroRuntimeState = {
   enabled?: boolean;
   provider?: string;
   bridgeRoutes?: string[];
+  lastToolRoute?: { fingerprint: string; route: string };
   preset?: string;
   archiveMissCount?: number;
   peakTokens?: number;
@@ -140,7 +142,7 @@ export interface PenroRuntimeController {
   sealedOuterCallIds: string[];
   wireFingerprint?: string;
   stepFingerprint?: string;
-  checkpoint?: { id: string; pending: boolean };
+  checkpoint?: { id: string; pending: boolean; summaryHash?: string };
   meteredRequest?: MeterRequest;
   usageAnchor?: UsageAnchor;
   noticeFingerprint?: string;
@@ -182,7 +184,7 @@ interface PersistedPenroBlob {
   sealedOuterCallIds?: string[];
   wireFingerprint?: string;
   stepFingerprint?: string;
-  checkpoint?: { id: string; pending: boolean };
+  checkpoint?: { id: string; pending: boolean; summaryHash?: string };
   meteredRequest?: MeterRequest;
   usageAnchor?: UsageAnchor;
   noticeFingerprint?: string;
@@ -437,6 +439,10 @@ export function hydratePenroRuntime(
     if (Array.isArray(persisted.state.bridgeRoutes)) {
       runtime.state!.bridgeRoutes = persisted.state.bridgeRoutes.filter(route => typeof route === "string");
     }
+    const tool = persisted.state.lastToolRoute;
+    if (typeof tool?.fingerprint === "string" && typeof tool.route === "string") {
+      runtime.state!.lastToolRoute = tool;
+    }
     for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions"] as const) {
       const value = finiteNumber(persisted.state[key]);
       if (value !== undefined && value >= 0 && Number.isSafeInteger(value)) runtime.state![key] = value;
@@ -687,14 +693,14 @@ export function observeNewUserTurn(runtime: PenroRuntimeController, controller: 
   runtime.pendingReadSteps = [];
 }
 
-export function observeNativeCompaction(runtime: PenroRuntimeController): void {
+export function observeNativeCompaction(runtime: PenroRuntimeController, count: number): void {
   runtime.nativeCompacted = true;
   // observedHistory already represents the newly accepted, compacted input.
   runtime.observedProjection = undefined;
   runtime.failedReadSteps?.clear();
   runtime.bridgeUsageEcho = undefined;
   const stats = runtime.state ??= {};
-  stats.nativeCompactions = (stats.nativeCompactions ?? 0) + 1;
+  stats.nativeCompactions = count;
   const controller = observer(runtime);
   controller.onNativeCompacted();
   retainFoldRejections(runtime, controller);
@@ -960,6 +966,7 @@ export function observeAssistantSteps(
       if (!prior) {
         for (const call of message.content) {
           if (!call.id) continue;
+          if (isBridgeCallId(call.id)) markBridgeRoute(runtime);
           const queued = tools.get(call.id);
           const tool = queued?.step === undefined ? queued ?? {} : {};
           tool.step = controller.steps + 1;

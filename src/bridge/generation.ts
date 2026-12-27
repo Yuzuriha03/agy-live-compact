@@ -1,4 +1,5 @@
 import zlib from "node:zlib";
+import { sha256Hex } from "../cutter/encoding.js";
 import { officialSummaryOverflow } from "dsh:planner";
 import { applyGeminiLocalCuts, type LocalCutOutcome } from "../cutter/gemini-planner.js";
 import { observeUsage } from "../upstream/penro-economics.js";
@@ -210,12 +211,12 @@ function recordObservation(
       sess.penroStateJson
     );
     if (penro.wireFingerprint !== requestFingerprint) return;
-    if (checkpointId) {
-      if (context.officialBackupRef && observation?.summary) {
+    if (checkpointId && observation?.summary) {
+      if (context.officialBackupRef) {
         confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
       }
       if (penro.checkpoint?.id === checkpointId) return;
-      penro.checkpoint = { id: checkpointId, pending: true };
+      penro.checkpoint = { id: checkpointId, pending: true, summaryHash: sha256Hex(observation.summary) };
       sess.penroStateJson = serializePenroRuntime(penro, penro.model);
       store.upsertSessionState(sess);
       return;

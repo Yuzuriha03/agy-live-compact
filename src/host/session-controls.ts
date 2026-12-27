@@ -72,11 +72,12 @@ function statusContext(
   const snapshot = store.getSessionState(sessionId, active.mode);
   const runtime = hydratePenroRuntime(active, undefined, active.contextWindow, undefined, snapshot.penroStateJson);
   const ingress = store.sessionIngress(sessionId);
+  const native = store.updateCheckpoint(sessionId, state => state.nativeReplacement?.count);
   // AGY already persists these totals, including rotated ingress receipts.
   // Replace the seed on every poll, never add it to replayed L2/L3 entries.
   const state = Object.assign(session.state, {
     preset: controls.preset, enabled: active.enabled, frozen: active.frozen,
-    peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: runtime.state?.nativeCompactions ?? 0,
+    peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: native ?? runtime.state?.nativeCompactions ?? 0,
     cacheReads: runtime.state?.cacheReads ?? 0,
     promptTokens: runtime.state?.promptTokens ?? 0,
     ingressOffloadCount: ingress.offloads, ingressSavedTokens: ingress.savedTokens,
@@ -143,7 +144,12 @@ export async function applySessionControl(
   store: ISpineStore, settings: LiveCompactSettings, id: string, action: string, value?: string,
   { dock = false } = {},
 ) {
-  if (settings.standDown) throw Error("Live Compact has yielded to another compaction engine");
+  if (settings.standDown) {
+    if (dock && action === "status" && value === undefined && checkedSession(store, id) === id) {
+      return { sessionId: id, managed: false, showStatusPill: false, reason: "other-compaction-engine" };
+    }
+    throw Error("Live Compact has yielded to another compaction engine");
+  }
   const sessionId = checkedSession(store, id);
   // Structured App arguments must occupy exactly the same fields as the
   // DSH command. Keep the public API's specific unknown-preset error.

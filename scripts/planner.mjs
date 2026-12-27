@@ -165,6 +165,12 @@ export function officialSummaryPlan(estimatedInputTokens, windowLimit) {
   const slimmed = ${original(gates.preSlim)};
   return { preSlim: slimmed, retryEligible: !(${original(gates.skipRetry)}) };
 }
+export function summaryPressureBudget(engine, route, window, reserve) {
+  const base = pressureFields(engine.config, route, window, reserve);
+  const defaults = implicitPressureDefaults(engine, route);
+  const config = effectivePressureConfig(engine, { session: {} }, defaults, base, window);
+  return { ...pressureFields(config, route, window, reserve), adjusted: config !== engine.config };
+}
 export function buildThunderInput(messages, joined, taskLine) {
   const input = { messages };
   ${thunder.map(original).join("\n")}

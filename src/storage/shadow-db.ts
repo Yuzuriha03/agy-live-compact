@@ -321,6 +321,7 @@ function protectedArchiveRefs(
 export interface ForkGrant {
   ownerId: string;
   refId: string;
+  officialTarget?: string;
   sha256: string;
   metaSha256: string;
   step: number;
@@ -363,7 +364,7 @@ export interface ISpineStore {
   recentArchivePointers(id: string): ArchivePointer[];
   updateCheckpoint<T>(id: string, update: (state: CheckpointState) => T): T;
   getForkLineage(childId: string): ForkLineage | undefined;
-  saveForkLineage(childId: string, lineage: ForkLineage): boolean;
+  saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial?: boolean): boolean;
   getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined;
   findConversationByRef(refId: string): string | undefined;
   getScopedBlob(refId: string, conversationId: string, countRecall?: boolean): ShadowBlobRecord | undefined;
@@ -509,6 +510,7 @@ function normalizeForkLineage(childId: string, value: unknown): ForkLineage | un
     const g = entry as Record<string, unknown>;
     const ownerId = g.ownerId;
     const refId = g.refId;
+    const officialTarget = g.officialTarget;
     const sha256 = g.sha256;
     const metaSha256 = g.metaSha256;
     const step = g.step;
@@ -516,6 +518,8 @@ function normalizeForkLineage(childId: string, value: unknown): ForkLineage | un
       !isValidForkSessionId(ownerId) ||
       ownerId === childId ||
       !isValidForkGrantRefId(refId) ||
+      (officialTarget !== undefined && (typeof officialTarget !== "string" ||
+        !/^official:\d+-[a-f0-9]{8}$/.test(officialTarget) || !refId.startsWith("cut:official_"))) ||
       typeof sha256 !== "string" ||
       !SHA256_HEX_RE.test(sha256) ||
       typeof metaSha256 !== "string" ||
@@ -529,7 +533,8 @@ function normalizeForkLineage(childId: string, value: unknown): ForkLineage | un
     const toolKey = refId.replace(/^raw:/, "ingress:");
     if (seenRefs.has(toolKey)) return undefined;
     seenRefs.add(toolKey);
-    grants.push({ ownerId, refId, sha256: sha256.toLowerCase(), metaSha256: metaSha256.toLowerCase(), step });
+    grants.push({ ownerId, refId, sha256: sha256.toLowerCase(), metaSha256: metaSha256.toLowerCase(), step,
+      ...(officialTarget !== undefined && { officialTarget }) });
   }
   return { parentId, boundary, grants };
 }
@@ -555,6 +560,7 @@ function canonicalizeForkLineageInput(
     canonicalGrants.push({
       ownerId,
       refId: g.refId,
+      officialTarget: g.officialTarget,
       sha256: g.sha256,
       metaSha256: g.metaSha256,
       step: g.step,
@@ -571,10 +577,17 @@ function canonicalizeForkLineageInput(
 function sameForkLineage(a: ForkLineage, b: ForkLineage): boolean {
   const keys = (l: ForkLineage) =>
     l.grants
-      .map(g => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}`)
+      .map(g => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}\0${g.officialTarget ?? ""}`)
       .sort();
   return JSON.stringify([a.parentId, a.boundary, keys(a)]) ===
     JSON.stringify([b.parentId, b.boundary, keys(b)]);
+}
+
+// v1.3.2 recorded the fork boundary and ordinary grants, but had no field
+// for official backups. A backfill can only append that missing class once.
+function canBackfillOfficial(existing: ForkLineage, next: ForkLineage) {
+  return next.grants.length > existing.grants.length &&
+    sameForkLineage(existing, { ...next, grants: next.grants.filter(grant => !grant.officialTarget) });
 }
 
 type ForkLineageLookup = (canonicalId: string) => ForkLineage | undefined;
@@ -610,6 +623,7 @@ function validateForkLineageAuthorization(
       if (
         !authorized ||
         authorized.ownerId !== grant.ownerId ||
+        authorized.officialTarget !== grant.officialTarget ||
         authorized.sha256 !== grant.sha256 ||
         authorized.metaSha256 !== grant.metaSha256 ||
         authorized.step !== grant.step
@@ -630,6 +644,9 @@ function verifiedForkGrantBlob(
   if (!blob || blob.conversationId !== grant.ownerId || blob.refId !== grant.refId) return undefined;
   if (blob.sha256 !== grant.sha256) return undefined;
   if (sha256Hex(blob.metaJson) !== grant.metaSha256) return undefined;
+  if (grant.officialTarget && (blob.toolName !== "native-compaction" || blob.kind !== "cut" ||
+      blob.refId !== "cut:official_" + blob.sha256.slice(0, 24) ||
+      JSON.parse(blob.metaJson).officialBackup !== true)) return undefined;
   if (grant.refId.startsWith("raw:") && !isForkRawOriginal(blob, grant.step)) return undefined;
   return blob;
 }
@@ -1258,7 +1275,7 @@ class SqliteSpineStore implements ISpineStore {
     }
   }
 
-  public saveForkLineage(childId: string, lineage: ForkLineage): boolean {
+  public saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial = false): boolean {
     try {
       return this.inTransaction(() => {
         const canonicalizer = createForkCanonicalResolver(this);
@@ -1274,13 +1291,22 @@ class SqliteSpineStore implements ISpineStore {
             boundary: Number(existingRow.boundary),
             grants: JSON.parse(String(existingRow.grants_json)),
           });
-          return Boolean(existing && sameForkLineage(existing, normalized));
+          if (!existing) return false;
+          if (sameForkLineage(existing, normalized)) return true;
+          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
+        } else if (backfillOfficial) {
+          return false;
         }
 
         const lookup = this.forkLineageLookup();
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if (!verifiedForkGrantBlob(this, grant)) return false;
+          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+        }
+        if (backfillOfficial) {
+          this.db.prepare("UPDATE session_fork_lineage SET grants_json = ? WHERE child_id = ?")
+            .run(JSON.stringify(normalized.grants), canonicalChild);
+          return true;
         }
         this.db
           .prepare(
@@ -2599,7 +2625,7 @@ class FileSpineStore implements ISpineStore {
     }
   }
 
-  public saveForkLineage(childId: string, lineage: ForkLineage): boolean {
+  public saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial = false): boolean {
     try {
       return this.withFileLock(() => {
         if (fs.existsSync(this.dbPath)) {
@@ -2617,13 +2643,17 @@ class FileSpineStore implements ISpineStore {
         const state = this.readState();
         if (Object.prototype.hasOwnProperty.call(state.forkLineages, canonicalChild)) {
           const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
-          return Boolean(existing && sameForkLineage(existing, normalized));
+          if (!existing) return false;
+          if (sameForkLineage(existing, normalized)) return true;
+          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
+        } else if (backfillOfficial) {
+          return false;
         }
 
         const lookup = this.forkLineageLookupFromState(state.forkLineages);
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if (!verifiedForkGrantBlob(this, grant)) return false;
+          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
         state.forkLineages[canonicalChild] = normalized;
         this.writeState(state);

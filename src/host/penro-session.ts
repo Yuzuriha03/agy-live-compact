@@ -11,7 +11,7 @@ import type { ISpineStore } from "../storage/shadow-db.js";
 import type {
   CommittedFoldSpanPlan, LiveCompactSettings, SerializedSurfaceGroup, SerializedSurfaceGroupMessage,
 } from "../types.js";
-import { activeUserSeq, content as foldContent, PenroSessionController } from "../upstream/penro-fold.js";
+import { activeUserSeq, content as foldContent, hasBridgeRoute, PenroSessionController } from "../upstream/penro-fold.js";
 import { runWithFoldVaultScope } from "./fold-vault.js";
 import { executeContext, prepareModelNotice } from "./dsh-tools.js";
 import { isSpineContextTool } from "./mcp-binding.js";
@@ -25,6 +25,7 @@ import {
   isBridgeRoute,
   isToolCallSealed,
   isNestedToolExecution,
+  markBridgeRoute,
   observeMcpBridge,
   outerCallIdOf,
   readSealedOuterIds,
@@ -290,6 +291,13 @@ function openSession(
       tokens: 0, before: true, after: false,
     });
   }
+  // A Gemini replay carries old calls across provider/model switches but
+  // omits DSH's request/context events. Keep that boundary off the surface.
+  const lastTool = runtime.state?.lastToolRoute;
+  const context = lastTool && lastTool.route !== foldRoute(runtime) &&
+      lastTool.fingerprint === groups.findLast(group => group.tool)?.startMsgFp
+    ? { seq: nextSeq++, type: "request/context", data: { model: runtime.model, provider: runtime.state?.provider } }
+    : undefined;
   const dispatchStart = nextSeq;
   const snapshotDispatches = (exec?.priorDispatches ?? []).flatMap(record => {
     const type = record.type || "tool/ptc-dispatch";
@@ -304,7 +312,7 @@ function openSession(
     id,
     seq: nextSeq,
     surface,
-    eventAt: (seq: number) => events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
+    eventAt: (seq: number) => seq === context?.seq ? context : events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
     snapshotEvents: () => [...events.values(), ...snapshotDispatches],
     deriveMessages: () => nodes.map(seq => events.get(seq)!.message),
     deriveEventMessage: (event: ViewerEvent) => event.message,
@@ -403,7 +411,7 @@ function openSession(
       }
     }
     if (spans.size === saved.spans.length) controller.grant = {
-      decision: saved.decision, retry: saved.retry, window: saved.window, notice: saved.notice,
+      decision: saved.decision, retry: saved.retry, provider: agent.options.provider, window: saved.window, notice: saved.notice,
       allowed: new Set(saved.allowed), spans, user: userSeq,
       session: new WeakRef(session), retryStep: retryStep(saved, groups),
     };
@@ -435,6 +443,11 @@ export function generateStageFoldNotice(
 ): string | undefined {
   const deferred = runtime.deferredGrant;
   runtime.deferredGrant = undefined;
+  const state = runtime.state ??= {};
+  const fingerprint = groups.findLast(group => group.tool)?.startMsgFp;
+  if (fingerprint && state.lastToolRoute?.fingerprint !== fingerprint) {
+    state.lastToolRoute = { fingerprint, route: foldRoute(runtime) };
+  }
   if (settings.standDown || settings.enabled === false || settings.frozen || !settings.stageFold || foldPaused(runtime) ||
       runtime.appendOnly || settings.appendOnlyReasoningGuard === "on" || isBridgeRoute(runtime)) {
     runtime.grant = null;
@@ -459,7 +472,7 @@ export function generateStageFoldNotice(
   }
   const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, requestSessionId);
   const options = {
-    model: runtime.model, contextWindow: runtime.contextWindow, priceRates: runtime.rates,
+    provider: agent.options.provider, model: runtime.model, contextWindow: runtime.contextWindow, priceRates: runtime.rates,
     cacheWriteMultiplier: runtime.cacheWriteMultiplier,
   };
   // Only the HTTP entry has a prepared model request. A Hook receipt can
@@ -467,6 +480,10 @@ export function generateStageFoldNotice(
   const text = requestSessionId
     ? prepareModelNotice(agent, controller, settings, agent.session.deriveMessages(), options, Boolean(runtime.appendOnly))
     : controller.notice(agent, options);
+  if (hasBridgeRoute(agent.session, controller.routeKey)) {
+    markBridgeRoute(runtime);
+    return;
+  }
   const notice = text?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
   if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sha256Hex } from "../cutter/encoding.js";
-import { isForkRawOriginal, type ForkGrant, type ISpineStore } from "../storage/shadow-db.js";
+import { isForkRawOriginal, type ForkGrant, type ForkLineage, type ISpineStore } from "../storage/shadow-db.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
+import { officialTargetFor } from "./official-backup.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -68,6 +69,7 @@ const CORTEX_SOURCE_APP = 1;
 const CORTEX_SOURCE_ACP = 17;
 const SUPPORTED_TRAJECTORY_SOURCES = new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
 const USER_INPUT_STEP_TYPE = 14;
+const CHECKPOINT_STEP_TYPE = 23;
 const TOOL_RESULT_STEP_TYPE = 132;
 
 function isRecord(value: unknown): value is JsonRecord {
@@ -381,6 +383,7 @@ function sameStepBytes(a: StepRow, b: StepRow): boolean {
 
 interface VerifiedBoundary {
   parentId: string;
+  parentDbPath: string;
   boundary: number;
   prefixSteps: Array<StepRow & { ownerId: string }>;
 }
@@ -452,7 +455,7 @@ function verifyForkBoundary(
       }
     }
 
-    return { parentId: parentCanonicalId, boundary, prefixSteps: childSteps };
+    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
   } finally {
     try { parentDb?.close(); } catch {}
     try { childDb.close(); } catch {}
@@ -520,6 +523,43 @@ function originalToolText(step: StepRow): string | undefined {
     texts.push(decoded);
   }
   return texts.join("\n");
+}
+
+// AGY stores the committed replacement as CHECKPOINT (23), oneof 30,
+// field 5. Only a completed step and the exact model response can agree.
+function checkpointSummaryHash(step: StepRow) {
+  if (step.status !== 3) return;
+  const payload = parseProtoFields(step.payload);
+  const checkpoint = singleField(payload, 30, 2);
+  if (!checkpoint || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE ||
+      singleField(payload, 4, 0)?.varint !== step.status) return;
+  const summary = singleField(parseProtoFields(checkpoint.bytes), 5, 2)?.bytes;
+  if (!summary) return;
+  const text = summary.toString("utf8");
+  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text.trim())?.[1]?.trim();
+  if (!body || !Buffer.from(text).equals(summary)) return;
+  return sha256Hex(body);
+}
+
+function checkpointReceipt(store: ISpineStore, step: StepRow & { ownerId: string }) {
+  let hash;
+  try {
+    hash = checkpointSummaryHash(step);
+  } catch {
+    // A malformed checkpoint cannot attest to this backup. Other steps
+    // still carry their own independent proof of ownership.
+    return;
+  }
+  if (!hash) return;
+  const matches = store.updateCheckpoint(step.ownerId, state =>
+    state.officialBackups?.filter(row => row?.responseSha256 === hash));
+  if (matches?.length !== 1) return;
+  const entry = matches[0]!;
+  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
+  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
+  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 ||
+      entry.target !== officialTargetFor(blob, hash)) return;
+  return { refId: entry.refId, target: entry.target };
 }
 
 function stepToolCallId(step: StepRow): string | undefined {
@@ -659,8 +699,10 @@ function buildGrants(
   for (const step of prefixSteps) {
     if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
     const callId = stepToolCallId(step);
-    const texts = stepResultTexts(step);
-    const refs = pointerRefsInTexts(texts);
+    const checkpoint = step.stepType === CHECKPOINT_STEP_TYPE;
+    const receipt = checkpoint ? checkpointReceipt(store, step) : undefined;
+    const texts = checkpoint ? [] : stepResultTexts(step);
+    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
     if (callId) refs.push("ingress:" + callId, "raw:" + callId);
     for (const refId of refs) {
       // One archive cannot identify two inherited occurrences of the same ID.
@@ -674,14 +716,17 @@ function buildGrants(
       // same row. A later parent-local archive may reuse the very same ID.
       const inherited = parentGrants.get(refId);
       if (step.ownerId !== parentId &&
-          (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx)) continue;
+          (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx ||
+           inherited.officialTarget !== receipt?.target)) continue;
       if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
       const checked = readVerifiedBlob(store, step, refId);
       if (!checked || checked.ownerId !== step.ownerId) continue;
       if (step.ownerId !== parentId &&
           (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
 
-      if (refId.startsWith("ingress:")) {
+      if (receipt) {
+        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
+      } else if (refId.startsWith("ingress:")) {
         if (!matchesIngressText(checked, step, texts)) continue;
       } else if (!refId.startsWith("raw:")) {
         let cards = cardsByOwner.get(step.ownerId);
@@ -694,6 +739,7 @@ function buildGrants(
       byRef.set(refId, {
         ownerId: checked.ownerId,
         refId,
+        ...(receipt && { officialTarget: receipt.target }),
         sha256: checked.sha256,
         metaSha256: checked.metaSha256,
         step: step.idx,
@@ -702,6 +748,36 @@ function buildGrants(
   }
 
   return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
+}
+
+function needsOfficialCheck(store: ISpineStore, childId: string, lineage: ForkLineage) {
+  return !lineage.grants.some(grant => grant.officialTarget) &&
+    !store.updateCheckpoint(childId, state => state.forkOfficialChecked);
+}
+
+function saveVerifiedLineage(
+  store: ISpineStore, profileRoot: string, childId: string, info: VerifiedBoundary, previous?: ForkLineage,
+) {
+  const { parentId, boundary } = info;
+  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
+  const checkpoints = info.prefixSteps.filter(step => step.stepType === CHECKPOINT_STEP_TYPE);
+  // An existing grandchild may be opened before its parent after an upgrade.
+  // Recheck each recorded link against both AGY databases, oldest first.
+  if (checkpoints.some(step => step.ownerId !== parentId)) {
+    const parent = store.getForkLineage(parentId);
+    if (parent && needsOfficialCheck(store, parentId, parent)) {
+      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
+      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
+    }
+  }
+  const grants = previous
+    ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })]
+    : buildGrants(store, childId, info);
+  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
+  if (!grants.some(grant => grant.officialTarget)) {
+    store.updateCheckpoint(childId, state => { state.forkOfficialChecked = true; });
+  }
+  return true;
 }
 
 export function observeForkLineage(
@@ -720,7 +796,9 @@ export function observeForkLineage(
     }
 
     const layout = resolveConversationLayout(store, input);
-    if (!layout || store.getForkLineage(layout.childId)) return;
+    if (!layout) return;
+    const previous = store.getForkLineage(layout.childId);
+    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
 
     const boundaryInfo = verifyForkBoundary(store, layout);
     if (!boundaryInfo) return;
@@ -728,12 +806,7 @@ export function observeForkLineage(
       if (input[key] !== undefined && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
     }
 
-    const grants = buildGrants(store, layout.childId, boundaryInfo);
-    store.saveForkLineage(layout.childId, {
-      parentId: boundaryInfo.parentId,
-      boundary: boundaryInfo.boundary,
-      grants,
-    });
+    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
   } catch {
     // Fail closed on every parse, lock, schema, or storage uncertainty.
   }

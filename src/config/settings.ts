@@ -209,10 +209,10 @@ export function preferFastWindowsAcl() {
   selectWindowsAcl = process.platform === "win32" && process.env.SPINE_WINDOWS_ACL_ENGINE === undefined;
 }
 
-// icacls can serialize built-in accounts as LA or LG. The upstream SDDL
-// verifier expects a numeric user SID, so keep its default engine for them.
+// DSH 1.3.3 verifies the LA alias against the exact SID on the object.
+// Other built-in aliases still need the default Windows verifier.
 export function canUseIcacls(identity: string) {
-  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}[1-9]\d{3,}"\s*$/.test(identity);
+  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}(?:500|[1-9]\d{3,})"\s*$/.test(identity);
 }
 
 function shadowAccessOptions() {
@@ -404,7 +404,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
   // when a ratio is set. AGY also accepts numeric strings in older files.
   const inherited = engineConfig({ retainRatio }, env);
   const thresholdRatio = ratio(cfg.thresholdRatio) ?? ratio(inherited.thresholdRatio) ?? ENGINE_DEFAULTS.thresholdRatio;
-  const headroomTokens = tokenCount(cfg.headroomTokens) ?? tokenCount(inherited.headroomTokens) ?? ENGINE_DEFAULTS.headroomTokens;
+  const configuredHeadroom = tokenCount(cfg.headroomTokens) ?? tokenCount(env.SPINE_HEADROOM_TOKENS);
+  const headroomTokens = configuredHeadroom ?? ENGINE_DEFAULTS.headroomTokens;
   const retainTokens = tokenCount(cfg.retainTokens) ?? tokenCount(inherited.retainTokens) ?? ENGINE_DEFAULTS.retainTokens;
   const compactionRetries = tokenCount(cfg.compactionRetries) ?? ENGINE_DEFAULTS.compactionRetries;
   const maxOverflowRetries = tokenCount(cfg.maxOverflowRetries) ?? ENGINE_DEFAULTS.maxOverflowRetries;
@@ -499,10 +500,19 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
   const modelPolicies = Array.isArray(cfg.modelPolicies) ? cfg.modelPolicies.flatMap(policy => {
     if (!isRecord(policy) || typeof policy.provider !== "string" || typeof policy.model !== "string" ||
         !policy.provider.trim() || !policy.model.trim()) return [];
+    // A missing policy field inherits the root value. Materializing the
+    // default here would make DSH treat it as an explicit headroom override.
+    const overrides = {
+      thresholdRatio: ratio(policy.thresholdRatio),
+      headroomTokens: tokenCount(policy.headroomTokens),
+      maxTokens: tokenCount(policy.maxTokens),
+      retainTokens: tokenCount(policy.retainTokens),
+      retainRatio: ratio(policy.retainRatio),
+      retainTail: typeof policy.retainTail === "boolean" ? policy.retainTail : undefined,
+    };
     return [{
       provider: policy.provider, model: policy.model,
-      thresholdRatio: ratio(policy.thresholdRatio) ?? thresholdRatio,
-      headroomTokens: tokenCount(policy.headroomTokens) ?? headroomTokens,
+      ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== undefined)),
     }];
   }) : [];
 
@@ -551,6 +561,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     auto: typeof cfg.auto === "boolean" ? cfg.auto : ENGINE_DEFAULTS.auto,
     modelPolicies,
     headroomTokens,
+    implicitHeadroomTokens: configuredHeadroom === undefined,
+    maxTokens: tokenCount(cfg.maxTokens),
+    retainTail: typeof cfg.retainTail === "boolean" ? cfg.retainTail : undefined,
     retainTokens,
     ...(retainRatio !== undefined && finiteNumber(cfg.retainTokens) === undefined
       ? { retainRatio }

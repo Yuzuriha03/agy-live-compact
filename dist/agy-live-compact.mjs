@@ -126,6 +126,12 @@ var ENV = Object.freeze({
   cooldownMs: "SPINE_COOLDOWN_MS"
 });
 var plain = (value) => value && typeof value === "object" && typeof value.get === "function" ? value.get() : value;
+function configSnapshot(config = {}) {
+  return Object.fromEntries(Object.entries(config ?? {}).flatMap(([key, value]) => {
+    const current3 = plain(value);
+    return current3 == null ? [] : [[key, current3]];
+  }));
+}
 var ENGINE_DEFAULTS = Object.freeze({
   auto: true,
   thresholdRatio: 0.8,
@@ -194,6 +200,9 @@ var PLUGIN_KEYS = /* @__PURE__ */ new Set([
   "engineMode",
   "appendOnlyReasoningGuard",
   "statelessResponsesRoutes",
+  "presetEngines",
+  "summaryProfile",
+  "implicitHeadroomTokens",
   ...Object.keys(DEFAULTS)
 ]);
 var RETRY_KEYS = ["compactionRetries", "maxOverflowRetries"];
@@ -1970,18 +1979,13 @@ function sweepSessionPendingDirLocked(dirPath, alive, sharedOverlap, recoveredOw
     unlinkPendingSidecarLocked(basePath);
   }
 }
-function sweepOrphanPendingSidecarsLocked(root2, sessionPath, currentKey, alive, sharedOverlap, recoveredOwner, protect) {
-  sweepSessionPendingDirLocked(sessionPath, alive, sharedOverlap, recoveredOwner, protect, false);
-  if (sharedOverlap) return;
-  let entries = [];
-  try {
-    entries = readdirSync(root2, { withFileTypes: true });
-  } catch {
-    return;
+function sweepOrphanPendingSidecarsLocked(pendingDirs, sessionPath, alive, sharedOverlap, recoveredOwner, protect) {
+  if (pendingDirs.has(sessionPath)) {
+    sweepSessionPendingDirLocked(sessionPath, alive, sharedOverlap, recoveredOwner, protect, false);
   }
-  for (const entry of entries) {
-    if (!entry.isDirectory() || entry.name === currentKey) continue;
-    const siblingPath = join2(root2, entry.name);
+  if (sharedOverlap) return;
+  for (const siblingPath of pendingDirs) {
+    if (siblingPath === sessionPath) continue;
     const owner = ownerPid(siblingPath);
     if (!(owner > 0)) continue;
     let live = true;
@@ -2649,8 +2653,15 @@ function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 })
     const verifyFile = join2(tmpdir(), `dsh-shadow-acl-verify-${randomBytes(8).toString("hex")}.sddl`);
     try {
       execFile3(icaclsPath, [canonical, "/save", verifyFile], opts);
-      const raw = readFileSync(verifyFile);
-      return verifyWindowsSddlDacl(decodeWindowsSddl(raw), sid, kind);
+      const sddl = decodeWindowsSddl(readFileSync(verifyFile));
+      const verdict2 = verifyWindowsSddlDacl(sddl, sid, kind);
+      if (verdict2.ok || !sddl.includes(";;;LA)") || !/^S-1-5-21-\d+-\d+-\d+-500$/.test(sid)) return verdict2;
+      const expanded = verifyWindowsSddlDacl(sddl.replace(";;;LA)", `;;;${sid})`), sid, kind);
+      if (!expanded.ok) return verdict2;
+      const find = (trustee) => execFile3(icaclsPath, [canonical, "/findsid", "*" + trustee], opts);
+      const present2 = find("S-1-5-18"), absent = find("S-1-1-0");
+      if (!present2?.trim() || !absent?.trim() || present2 === absent) return verdict2;
+      return find(sid) === present2 ? expanded : verdict2;
     } finally {
       try {
         unlinkSync(verifyFile);
@@ -2776,16 +2787,17 @@ function defaultShadowAccessRunner({
     shadowAccessPlan("win32", sid, kind);
     const before = accessEntry(path20, kind);
     lockedDirectory(kind === "dir" ? before : accessEntry(dirname2(path20), "dir"));
+    const aclPath = before.canonical.length >= 260 ? win32.toNamespacedPath(before.canonical) : before.canonical;
     const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^DSH_SHADOW_ACL_(PATH|KIND|SID)$/i.test(key)));
     Object.assign(childEnv, {
-      DSH_SHADOW_ACL_PATH: before.canonical,
+      DSH_SHADOW_ACL_PATH: aclPath,
       DSH_SHADOW_ACL_KIND: kind,
       DSH_SHADOW_ACL_SID: sid
     });
     const preferIcacls = windowsAclUseIcacls || String(env?.SPINE_WINDOWS_ACL_ENGINE ?? "").trim().toLowerCase() === "icacls";
     if (preferIcacls) {
       try {
-        runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile3 });
+        runWindowsIcaclsAcl({ canonical: aclPath, kind, sid, env, execFile: execFile3 });
       } catch (execError) {
         execError.__shadowAclExecFailed = true;
         throw execError;
@@ -2803,7 +2815,7 @@ function defaultShadowAccessRunner({
         if (isWindowsAmsiCrash(execError)) {
           windowsAclUseIcacls = true;
           try {
-            runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile3 });
+            runWindowsIcaclsAcl({ canonical: aclPath, kind, sid, env, execFile: execFile3 });
             result = "DSH_SHADOW_ACL_OK";
           } catch (fallbackError) {
             fallbackError.__shadowAclExecFailed = true;
@@ -3319,7 +3331,8 @@ function listPluginShadows(dir, {
   readdir = readdirSync,
   stat = statSync2,
   onError,
-  includeSessionKey = true
+  includeSessionKey = true,
+  pendingDirs
 } = {}) {
   let names = [];
   try {
@@ -3330,7 +3343,10 @@ function listPluginShadows(dir, {
   }
   const files = [];
   for (const name of names) {
-    if (!isPluginShadowName(name)) continue;
+    if (!isPluginShadowName(name)) {
+      if (pendingDirs && PENDING_SIDECAR_NAME_RE.test(name)) pendingDirs.add(dir);
+      continue;
+    }
     const path20 = resolve(dir, name);
     try {
       const info = stat(path20);
@@ -3351,12 +3367,12 @@ function listPluginShadows(dir, {
 function byAge(left, right) {
   return left.mtimeMs - right.mtimeMs || left.name.localeCompare(right.name);
 }
-function listShadowEntries(dir, alive = processAlive, {
+function scanShadowEntries(dir, alive, {
   readdir = readdirSync,
   stat = statSync2,
   onError,
   includeSessionKey = false
-} = {}) {
+}, pendingDirs) {
   const entries = [];
   let names = [];
   try {
@@ -3386,17 +3402,12 @@ function listShadowEntries(dir, alive = processAlive, {
       continue;
     }
     if (!entry.isDirectory()) continue;
-    const owner = ownerPid(path20);
-    let live = owner === null;
-    if (owner > 0) {
-      try {
-        live = alive(owner) !== false;
-      } catch {
-        live = true;
-      }
-    }
-    for (const file of listPluginShadows(path20, { readdir, stat, onError, includeSessionKey })) {
-      entries.push({ ...file, legacy: false, live, sessionKey: entry.name });
+    const live = alive && sessionDirLive(path20, alive);
+    for (const file of listPluginShadows(path20, { readdir, stat, onError, includeSessionKey, pendingDirs })) {
+      file.legacy = false;
+      file.live = live;
+      file.sessionKey = entry.name;
+      entries.push(file);
     }
   }
   return entries;
@@ -3460,9 +3471,15 @@ function rotateShadowLocked({
   }
   shadowUsage = null;
   let complete = true;
-  const files = listShadowEntries(root2, alive, { readdir, stat, onError() {
-    complete = false;
-  } });
+  const sharedOverlap = rotationScope.guard?.owned === false;
+  const pendingDirs = /* @__PURE__ */ new Set();
+  const files = scanShadowEntries(root2, sharedOverlap ? alive : null, {
+    readdir,
+    stat,
+    onError() {
+      complete = false;
+    }
+  }, pendingDirs);
   const protect = new Set([protectPath, ...protectPaths].filter(Boolean).map((path20) => {
     try {
       return join2(realDirectory(dirname2(path20)), basename(path20));
@@ -3472,10 +3489,9 @@ function rotateShadowLocked({
   }));
   const current3 = sanitizeSessionKey(sessionKey);
   const sessionPath = join2(root2, current3);
-  const sharedOverlap = rotationScope.guard?.owned === false;
   const recoveredOwner = sharedOverlap && rotationScope.guard?.record?.id ? rotationScope.guard.record.id : "";
   if (!sharedOverlap && readdir === readdirSync && unlink === unlinkSync) {
-    sweepOrphanPendingSidecarsLocked(root2, sessionPath, current3, alive, sharedOverlap, recoveredOwner, protect);
+    sweepOrphanPendingSidecarsLocked(pendingDirs, sessionPath, alive, sharedOverlap, recoveredOwner, protect);
   }
   let used = files.reduce((sum, file) => sum + file.size, 0);
   const validBytes = [used, incomingBytes, cap].every(Number.isSafeInteger) && used >= 0 && incomingBytes >= 0 && cap > 0;
@@ -3498,6 +3514,7 @@ function rotateShadowLocked({
   const legacy = [];
   const dead = [];
   const mine = [];
+  const liveSiblings = /* @__PURE__ */ new Map();
   const checkRawPins = Number.isSafeInteger(protectCurrentRawAfterSeq);
   const checkPinRing = Number.isSafeInteger(protectCurrentRawPinRing);
   const pinState = checkRawPins ? readRawPins(sessionPath) : null;
@@ -3521,7 +3538,10 @@ function rotateShadowLocked({
         continue;
       }
     } else if (!file.legacy) {
-      if (sharedOverlap || file.live || sessionDirLive(dirname2(file.path), alive)) continue;
+      if (sharedOverlap) continue;
+      const dir = dirname2(file.path);
+      if (!liveSiblings.has(dir)) liveSiblings.set(dir, sessionDirLive(dir, alive));
+      if (liveSiblings.get(dir) || sessionDirLive(dir, alive)) continue;
     }
     if (file.legacy) legacy.push(file);
     else if (file.sessionKey === current3) mine.push(file);
@@ -3998,7 +4018,15 @@ function snapshotAncestorChain(dir, dirStat) {
   if (finalParent) finalParent.strict = true;
   return [...byPath.values()];
 }
-function readRawToolResult({ dir, toolCallId, access = {}, tighten = true, expectedDirIdentity = "", includeText = false }) {
+function readRawToolResult({
+  dir,
+  toolCallId,
+  access = {},
+  tighten = true,
+  expectedDirIdentity = "",
+  includeText = false,
+  eventText: eventText2
+}) {
   const base = rawName(toolCallId);
   const file = join3(dir, base);
   if (expectedDirIdentity) {
@@ -4041,7 +4069,9 @@ function readRawToolResult({ dir, toolCallId, access = {}, tighten = true, expec
         }
       }
     }
-    for (let attempt = 0; attempt < 2; attempt += 1) {
+    const eventBound = includeText && typeof eventText2 === "string";
+    const attempts = eventBound ? 3 : 2;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
       let dirFd = null;
       try {
         let dirBefore;
@@ -4058,6 +4088,9 @@ function readRawToolResult({ dir, toolCallId, access = {}, tighten = true, expec
         }
         const ancestorsBefore = snapshotAncestorChain(dir, dirBefore);
         if (tighten) {
+          if (process.platform === "win32" && pathDefinitelyAbsent2(file)) {
+            return { ok: false, reason: "missing-file", toolCallId, retryable: true };
+          }
           ensureShadowDir(dir, access);
           tightenShadow(file, "file", access);
           if (!pathDefinitelyAbsent2(`${file}.meta.json`)) {
@@ -4098,7 +4131,7 @@ function readRawToolResult({ dir, toolCallId, access = {}, tighten = true, expec
           }
         }
         if (higherAncestorTouched) {
-          if (attempt === 0) continue;
+          if (attempt + 1 < attempts && (!eventBound || result.ok && result.text === eventText2)) continue;
           throw Object.assign(new Error("spine: shadow ancestor changed during recovery read"), { code: "ESHADOWACCESS", step: "dir" });
         }
         return result;
@@ -4528,8 +4561,8 @@ function resolveTargetDirectory(options) {
 // src/upstream/source.json
 var source_default = {
   repository: "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
-  version: "1.3.2",
-  revision: "de9520734916f03d8d2290aec3f5c01775ed43a4",
+  version: "1.3.3",
+  revision: "d60a4397263a15908d719e482b54f7c16cdd9676",
   tokenMeter: {
     package: "@deepseek-ai/dsh-token-meter",
     version: "0.3.0-rc.5",
@@ -4538,33 +4571,36 @@ var source_default = {
   },
   files: {
     "adapter.js": "f374f077cd9f056e1d6f1e6719e5e85b7137ce0d",
-    "client.js": "869df8505078219ec337d147c399be5b57ddd42d",
+    "client.js": "09a034ca503d0f8e74813522687e07921fb65399",
     "cooldown.js": "bb1be04e1a0094cf078781a644b1eda830caa967",
-    "index.js": "3508deda5c00edb74ba343fe3e23c900903f67c8",
+    "gate.js": "64e2ee57552db7d68c5886da2654561267f27e44",
+    "index.js": "3a0584358ad21dd90bf3ecde4e7f5d27a061d5dc",
     "penro-controls.js": "ff3a739af185c94331f071ef941fee6feedbf2d0",
     "penro-dock.js": "2e2a25b26b0ca4193d23898228788f034da848eb",
     "penro-economics.js": "8e35483a1841fcefb2a75f2081527bc1b114d93c",
     "penro-estimators.js": "14465caaf1e77bdc9631209a85e9f43749757e21",
-    "penro-fold.js": "8a3ba45862627361403a9745d5afeee004bf840e",
-    "penro-history.js": "635802e66f97f6228fbf97b7e6090c078cf343ed",
-    "penro-host.js": "7037f24e73579981cdc774f6f0737952914e8ff9",
+    "penro-fold.js": "58d6a27baf6bc90d28e4bc969fd806e4d5d8ba39",
+    "penro-history.js": "a9b2045474c9bf06d7f001c7f34e7f49c96a5748",
+    "penro-host.js": "f77a121c6aa2aeb74fce0e37d55140012523311b",
     "penro-ids.js": "af6d61c5a2fadb5308a2a4e1c14838548c4b4160",
-    "penro-ingress-kind.js": "10c5ff9d5d168d6e9fcc602ff4479ab1aca656c1",
+    "penro-ingress-kind.js": "9b4f587ccb33c8222600cb975ce447c81802aecb",
     "penro-ingress.js": "cbb3f7e570a2944feac5d741e7a179a456202d47",
-    "penro-inheritance.js": "1b45a281f5baa9cecf79e513edd8a371b74b53fe",
+    "penro-inheritance.js": "7130dbc9362664e2c40b54ead4528bc6e200e35b",
     "penro-policy.js": "ef2aeb44f74186e932df78bcb8b6e23308562e13",
     "penro-presets.js": "c51a9d841e25b38595fe58dc5875fd629373056b",
     "penro-rates.js": "de041f6d8826405049d9ea82faa5e084adc4ad62",
     "penro-read-targets.js": "51b1e0c9f80035efa7623ddbe02cbd25bf7065a8",
     "penro-route.js": "1521022ccd7f410ccf43d1b8104b299a5972400f",
     "penro-structure-view.js": "598041b0ec68994a50fa8b4ccd625a5852e372b7",
-    "penro-vault.js": "8ca2774bc49630d7361e165bcc0b1abb90abeeb5",
+    "penro-tool-operation.js": "2980832397e12a7d75b639d6d9d3fbf23f5013d3",
+    "penro-vault.js": "6c3e1bb3f91fbc4a8c0a7ae54f23193e05e78698",
     "plan.js": "7937b638ab972c4c9b2bcbd1290f987cf52c3b52",
     "prune-marker.js": "4bcd6a63a7f19c547952c8cd25ed3117e47aa978",
-    "raw.js": "248b065ab31de9bc63bb2bd49498ffc8331424cf",
-    "settings.js": "6b44388d8e152c2d8794024891622293fd0ad0c7",
+    "raw.js": "682ddd3545658d3d8a19d82642720408218aa6e2",
+    "settings.js": "de573c7633594967f391755712fc016d26302a12",
     "shadow-search.js": "45894e444e4a2b53352f2527e1392d4d77d72929",
-    "shadow.js": "a27e4d6af735bdc283a3cd4646eb114116520615",
+    "shadow.js": "96bc4ee1ad3c3651c3cc95a2c9517c5e54ef4d2a",
+    "summary-profile.js": "20a7143a4f41e3841b43904c19c3ab7a15b25fc0",
     "thunder.js": "3932da0a09019d9d347379d6b3599d581d3a3bff"
   }
 };
@@ -4884,14 +4920,22 @@ function normalizeForkLineage(childId, value) {
     const g = entry;
     const ownerId = g.ownerId;
     const refId = g.refId;
+    const officialTarget = g.officialTarget;
     const sha2562 = g.sha256;
     const metaSha256 = g.metaSha256;
     const step = g.step;
-    if (!isValidForkSessionId(ownerId) || ownerId === childId || !isValidForkGrantRefId(refId) || typeof sha2562 !== "string" || !SHA256_HEX_RE.test(sha2562) || typeof metaSha256 !== "string" || !SHA256_HEX_RE.test(metaSha256) || typeof step !== "number" || !Number.isSafeInteger(step) || step < 0 || step >= boundary) return void 0;
+    if (!isValidForkSessionId(ownerId) || ownerId === childId || !isValidForkGrantRefId(refId) || officialTarget !== void 0 && (typeof officialTarget !== "string" || !/^official:\d+-[a-f0-9]{8}$/.test(officialTarget) || !refId.startsWith("cut:official_")) || typeof sha2562 !== "string" || !SHA256_HEX_RE.test(sha2562) || typeof metaSha256 !== "string" || !SHA256_HEX_RE.test(metaSha256) || typeof step !== "number" || !Number.isSafeInteger(step) || step < 0 || step >= boundary) return void 0;
     const toolKey = refId.replace(/^raw:/, "ingress:");
     if (seenRefs.has(toolKey)) return void 0;
     seenRefs.add(toolKey);
-    grants.push({ ownerId, refId, sha256: sha2562.toLowerCase(), metaSha256: metaSha256.toLowerCase(), step });
+    grants.push({
+      ownerId,
+      refId,
+      sha256: sha2562.toLowerCase(),
+      metaSha256: metaSha256.toLowerCase(),
+      step,
+      ...officialTarget !== void 0 && { officialTarget }
+    });
   }
   return { parentId, boundary, grants };
 }
@@ -4911,6 +4955,7 @@ function canonicalizeForkLineageInput(resolveCanonical2, rawChildId, value) {
     canonicalGrants.push({
       ownerId,
       refId: g.refId,
+      officialTarget: g.officialTarget,
       sha256: g.sha256,
       metaSha256: g.metaSha256,
       step: g.step
@@ -4924,8 +4969,11 @@ function canonicalizeForkLineageInput(resolveCanonical2, rawChildId, value) {
   return lineage ? { childId, lineage } : void 0;
 }
 function sameForkLineage(a, b) {
-  const keys = (l) => l.grants.map((g) => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}`).sort();
+  const keys = (l) => l.grants.map((g) => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}\0${g.officialTarget ?? ""}`).sort();
   return JSON.stringify([a.parentId, a.boundary, keys(a)]) === JSON.stringify([b.parentId, b.boundary, keys(b)]);
+}
+function canBackfillOfficial(existing, next) {
+  return next.grants.length > existing.grants.length && sameForkLineage(existing, { ...next, grants: next.grants.filter((grant) => !grant.officialTarget) });
 }
 function validateForkLineageAuthorization(childId, lineage, lookup3, isSelfCanonical) {
   if (!isSelfCanonical(childId) || lineage.parentId === childId || !isSelfCanonical(lineage.parentId)) return false;
@@ -4947,7 +4995,7 @@ function validateForkLineageAuthorization(childId, lineage, lookup3, isSelfCanon
     if (grant.ownerId !== lineage.parentId) {
       parentGrantsByRef ??= new Map((directParentLineage?.grants ?? []).map((g) => [g.refId, g]));
       const authorized = parentGrantsByRef.get(grant.refId);
-      if (!authorized || authorized.ownerId !== grant.ownerId || authorized.sha256 !== grant.sha256 || authorized.metaSha256 !== grant.metaSha256 || authorized.step !== grant.step) return false;
+      if (!authorized || authorized.ownerId !== grant.ownerId || authorized.officialTarget !== grant.officialTarget || authorized.sha256 !== grant.sha256 || authorized.metaSha256 !== grant.metaSha256 || authorized.step !== grant.step) return false;
     }
   }
   return true;
@@ -4957,6 +5005,7 @@ function verifiedForkGrantBlob(store, grant) {
   if (!blob || blob.conversationId !== grant.ownerId || blob.refId !== grant.refId) return void 0;
   if (blob.sha256 !== grant.sha256) return void 0;
   if (contentHash(blob.metaJson) !== grant.metaSha256) return void 0;
+  if (grant.officialTarget && (blob.toolName !== "native-compaction" || blob.kind !== "cut" || blob.refId !== "cut:official_" + blob.sha256.slice(0, 24) || JSON.parse(blob.metaJson).officialBackup !== true)) return void 0;
   if (grant.refId.startsWith("raw:") && !isForkRawOriginal(blob, grant.step)) return void 0;
   return blob;
 }
@@ -5494,7 +5543,7 @@ var SqliteSpineStore = class {
       return void 0;
     }
   }
-  saveForkLineage(childId, lineage) {
+  saveForkLineage(childId, lineage, backfillOfficial = false) {
     try {
       return this.inTransaction(() => {
         const canonicalizer = createForkCanonicalResolver(this);
@@ -5508,12 +5557,20 @@ var SqliteSpineStore = class {
             boundary: Number(existingRow.boundary),
             grants: JSON.parse(String(existingRow.grants_json))
           });
-          return Boolean(existing && sameForkLineage(existing, normalized));
+          if (!existing) return false;
+          if (sameForkLineage(existing, normalized)) return true;
+          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
+        } else if (backfillOfficial) {
+          return false;
         }
         const lookup3 = this.forkLineageLookup();
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup3, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if (!verifiedForkGrantBlob(this, grant)) return false;
+          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+        }
+        if (backfillOfficial) {
+          this.db.prepare("UPDATE session_fork_lineage SET grants_json = ? WHERE child_id = ?").run(JSON.stringify(normalized.grants), canonicalChild);
+          return true;
         }
         this.db.prepare(
           `INSERT INTO session_fork_lineage (child_id, parent_id, boundary, grants_json)
@@ -6630,7 +6687,7 @@ var FileSpineStore = class {
       return void 0;
     }
   }
-  saveForkLineage(childId, lineage) {
+  saveForkLineage(childId, lineage, backfillOfficial = false) {
     try {
       return this.withFileLock(() => {
         if (fs5.existsSync(this.dbPath)) {
@@ -6648,12 +6705,16 @@ var FileSpineStore = class {
         const state = this.readState();
         if (Object.prototype.hasOwnProperty.call(state.forkLineages, canonicalChild)) {
           const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
-          return Boolean(existing && sameForkLineage(existing, normalized));
+          if (!existing) return false;
+          if (sameForkLineage(existing, normalized)) return true;
+          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
+        } else if (backfillOfficial) {
+          return false;
         }
         const lookup3 = this.forkLineageLookupFromState(state.forkLineages);
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup3, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if (!verifiedForkGrantBlob(this, grant)) return false;
+          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
         state.forkLineages[canonicalChild] = normalized;
         this.writeState(state);
@@ -7396,6 +7457,16 @@ function summaryBlocksText(blocks) {
   if (!Array.isArray(blocks)) return "";
   return blocks.map((block) => typeof block === "string" ? block : typeof block?.text === "string" ? block.text : "").join("\n");
 }
+function officialIndexTarget(blocks) {
+  let footer, bare, ambiguous = false;
+  const pattern = /\[shadow:(official:\d+-[a-f0-9]{8})\](\r?\n\[Live Compact official backup:)?/g;
+  for (const [, id, attached] of summaryBlocksText(blocks).matchAll(pattern)) {
+    if (attached) footer = id;
+    if (bare && bare !== id) ambiguous = true;
+    bare = id;
+  }
+  return footer ?? (ambiguous ? void 0 : bare);
+}
 function visibleIndex(session) {
   const rows = [];
   const seenOfficial = /* @__PURE__ */ new Set();
@@ -7413,10 +7484,10 @@ function visibleIndex(session) {
       for (const refSeq of refs) {
         const ref = Number.isSafeInteger(refSeq) && refSeq >= 0 ? session.eventAt(refSeq) : null;
         if (ref?.type !== "compaction/summary") continue;
-        const match = /\[shadow:(official:\d+-[a-f0-9]{8})\]/.exec(summaryBlocksText(ref.data?.summary));
-        if (match && !seenOfficial.has(match[1])) {
-          seenOfficial.add(match[1]);
-          rows.push(`x${String(seq).padStart(6, "0")} Official compaction backup \u2192 ${match[1]}`);
+        const backup = officialIndexTarget(ref.data?.summary);
+        if (backup && !seenOfficial.has(backup)) {
+          seenOfficial.add(backup);
+          rows.push(`x${String(seq).padStart(6, "0")} Official compaction backup \u2192 ${backup}`);
         }
       }
       continue;
@@ -7523,7 +7594,8 @@ function lookup(session, target, resultSeq) {
     dir,
     toolCallId: id,
     expectedDirIdentity,
-    includeText: true
+    includeText: true,
+    eventText: original2
   });
   if (!raw.ok || raw.text !== original2) denied2();
   if (session[inheritedEvent] && original2.includes(`[shadow:${ingress}]
@@ -7623,1080 +7695,6 @@ function readUpstreamArchivePage(project, args, estimate = estimateTokens, onCon
     view2.addArchive(key, "", { catalog: rows.join("\n") });
     return withVaultStorage(get, () => readArchive(session, args, estimate), key);
   });
-}
-
-// src/host/dsh-shadow.ts
-import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
-var directories = new AsyncLocalStorage3();
-function withShadowDirectory(directory4, run2) {
-  return directories.run(directory4?.trim() ? directory4 : void 0, run2);
-}
-function shadowDirectory3() {
-  return directories.getStore() ?? resolveSpineHome();
-}
-
-// src/host/ingress-vault.ts
-function archive(engine2, _agent, target, text2, metadata) {
-  engine2.stage(target, text2, metadata.lengths, metadata);
-}
-
-// src/host/fold-vault.ts
-var vaultScope = new AsyncLocalStorage4();
-function runWithFoldVaultScope(scope, fn) {
-  const full = { ...scope, staged: [] };
-  const value = vaultScope.run(full, fn);
-  return { value, staged: full.staged };
-}
-function parseMetaJson(metaJson) {
-  try {
-    const value = JSON.parse(metaJson);
-    return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function readGroups(scope) {
-  try {
-    const raw = scope.store.getSessionState(scope.conversationId).surfaceGroupsJson;
-    if (!raw) return void 0;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function looksLikeIngressPreview(toolCallId, text2) {
-  return text2.includes(`[shadow:ingress:${toolCallId}]
-[Live Compact ingress preview:`) || text2.includes(`[shadow:${toolCallId}]
-[Live Compact ingress preview:`);
-}
-function getLineage(scope) {
-  if (typeof scope.store.getForkLineage !== "function") return void 0;
-  try {
-    const lineage = scope.store.getForkLineage(scope.conversationId);
-    if (!lineage || !Number.isSafeInteger(lineage.boundary) || lineage.boundary < 0 || !Array.isArray(lineage.grants)) {
-      return void 0;
-    }
-    return lineage;
-  } catch {
-    return void 0;
-  }
-}
-function exactGrant(lineage, refId) {
-  if (!lineage) return void 0;
-  const matches2 = lineage.grants.filter((grant2) => grant2.refId === refId);
-  if (matches2.length !== 1) return void 0;
-  const grant = matches2[0];
-  if (!Number.isSafeInteger(grant.step) || grant.step < 0 || grant.step >= lineage.boundary) return void 0;
-  return grant;
-}
-function loadVerifiedInherited(scope, refId, grant) {
-  if (typeof scope.store.getInheritedBlob !== "function") return void 0;
-  let blob;
-  try {
-    blob = scope.store.getInheritedBlob(scope.conversationId, refId);
-  } catch {
-    return void 0;
-  }
-  if (!blob || blob.refId !== refId) return void 0;
-  const expectedOwner = scope.store.resolveCanonicalSessionId ? scope.store.resolveCanonicalSessionId(grant.ownerId) : grant.ownerId;
-  if (blob.conversationId !== expectedOwner || blob.sha256 !== grant.sha256 || contentHash(blob.metaJson) !== grant.metaSha256) return void 0;
-  const meta = parseMetaJson(blob.metaJson);
-  if (!meta || meta.officialBackup === true) return void 0;
-  if (typeof meta.preview === "string" && meta.preview === blob.rawText) return void 0;
-  if (refId.startsWith("ingress:") && looksLikeIngressPreview(refId.slice(8), blob.rawText)) return void 0;
-  if (refId.startsWith("raw:") && !isForkRawOriginal(blob, grant.step)) return void 0;
-  return { blob, meta };
-}
-function backupOwner(record2, text2, fallback) {
-  const owner = typeof record2.sid === "string" && record2.sid ? record2.sid : fallback;
-  if (!text2.startsWith("# spine-session " + owner + "\n")) denied();
-  return owner;
-}
-function confirmedBackups(scope) {
-  const entries = scope.store.updateCheckpoint?.(scope.conversationId, (state) => state.officialBackups);
-  if (!Array.isArray(entries)) return [];
-  return entries.filter((entry) => entry && typeof entry.target === "string" && isOfficialTarget(entry.target) && typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256) && typeof entry.summarySha256 === "string" && /^[a-f0-9]{64}$/.test(entry.summarySha256));
-}
-function officialBackup(scope, entry, stored) {
-  if (entry.refId !== void 0 && entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) denied();
-  const refId = entry.refId ?? entry.target;
-  const blob = stored ?? scope.store.getScopedBlob(refId, scope.conversationId, false);
-  const owner = scope.store.resolveCanonicalSessionId?.(scope.conversationId) ?? scope.conversationId;
-  if (!blob || blob.refId !== refId || blob.kind !== "cut" || blob.conversationId !== owner || blob.sha256 !== entry.sha256 || entry.refId !== void 0 && blob.toolName !== "native-compaction") denied();
-  const meta = parseMetaJson(blob.metaJson);
-  if (!meta || meta.target !== refId || meta.sha256 !== entry.sha256) denied();
-  return { record: meta, text: blob.rawText, source: entry.target, owner: backupOwner(meta, blob.rawText, owner) };
-}
-function checkpointTarget(message) {
-  if (message?.role !== "user" || !message.hasBackup || message.isCheckpoint === false) return void 0;
-  if (message.foldId) {
-    if (message.foldId === "index" || !validArchiveId("fold", message.foldId)) return void 0;
-    return { refId: "fold:" + message.foldId, rowTarget: "fold:" + message.foldId + ":catalog" };
-  }
-  if (message.compactionId && validArchiveId("cut", message.compactionId)) {
-    return { refId: "cut:" + message.compactionId, rowTarget: "cut:" + message.compactionId };
-  }
-  return void 0;
-}
-function cutSource(key) {
-  return { kind: "spine-checkpoint", compactionId: key.slice(4), backupName: "cut-0-" + contentHash(key).slice(0, 8) + ".txt" };
-}
-function summaryEvent(target) {
-  return { summary: [{ type: "text", text: "[shadow:" + target + "]" }] };
-}
-function addCheckpoint(view2, group, target) {
-  const line = view2.surface.nodes.length + 1;
-  let seq = Number(group.id.slice(1));
-  if (!Number.isSafeInteger(seq) || seq < 0 || view2.events.has(seq)) seq = line;
-  while (view2.events.has(seq)) seq++;
-  const content2 = [{ type: "text", text: "" }, { type: "text", text: group.title }];
-  const key = target.replace(/:catalog$/, "");
-  if (group.id !== "x" + String(seq).padStart(6, "0") || key !== storageTarget(key)) {
-    view2.labels.set(line, { id: group.id, target });
-  }
-  if (key.startsWith("official:")) {
-    const ref = Number.MAX_SAFE_INTEGER - line;
-    view2.addEvent(ref, "compaction/summary", summaryEvent(key));
-    view2.addEvent(seq, "user/message", { content: content2 }, true, [ref]);
-    return;
-  }
-  const source = key.startsWith("fold:") ? { kind: "spine-fold", foldId: storageTarget(key).slice(5) } : cutSource(key);
-  view2.addEvent(seq, "user/message", { source, content: content2 }, true);
-}
-function readFoldIndex(scope) {
-  const groups = readGroups(scope);
-  if (!groups) throw Error("Checkpoint index unavailable: session history has not been projected");
-  const cards = new Set(scope.store.listCuts(scope.conversationId).map((c) => c.cardText));
-  const view2 = new VaultStorage(scope.conversationId);
-  const listed = /* @__PURE__ */ new Set();
-  const lineage = getLineage(scope);
-  let official;
-  for (const group of groups) {
-    if (group.kind !== "summary") continue;
-    const messages = group.messages ?? [];
-    for (let index = 0; index < messages.length; index++) {
-      const message = messages[index];
-      if (message?.role === "user" && message.isCheckpoint && !message.foldId && !message.compactionId && typeof message.text === "string" && message.text.includes("[shadow:official:")) {
-        official ??= confirmedBackups(scope);
-        const digest2 = contentHash(message.text);
-        const entry = official.find((item) => item.summarySha256 === digest2 && message.text.includes("[shadow:" + item.target + "]"));
-        if (!entry || listed.has(entry.target)) continue;
-        try {
-          officialBackup(scope, entry);
-        } catch {
-          continue;
-        }
-        listed.add(entry.target);
-        addCheckpoint(view2, group, entry.target);
-        continue;
-      }
-      const target = checkpointTarget(message);
-      if (!target || listed.has(target.refId)) continue;
-      const grant = exactGrant(lineage, target.refId);
-      const local = scope.store.getScopedBlob(target.refId, scope.conversationId, false);
-      if (local && (grant || index !== 0 || !cards.has(message.text))) continue;
-      const blob = local ?? (grant && loadVerifiedInherited(scope, target.refId, grant)?.blob);
-      if (!blob) continue;
-      const meta = parseMetaJson(blob.metaJson);
-      if (!meta || meta.officialBackup === true) continue;
-      try {
-        if (message.foldId) {
-          if (typeof meta.catalog !== "string") continue;
-        } else backupOwner(meta, blob.rawText, blob.conversationId);
-      } catch {
-        continue;
-      }
-      listed.add(target.refId);
-      addCheckpoint(view2, group, target.rowTarget);
-    }
-  }
-  return view2;
-}
-function projectedResults(scope, key) {
-  return (readGroups(scope) ?? []).flatMap((group) => group.messages ?? []).map((message, i) => ({ message, seq: i + 1 })).filter((entry) => entry.message.role === "tool" && entry.message.toolCallId === key);
-}
-function boundPreview(meta, results, selected) {
-  const { text: text2, resultOrdinal } = selected.message;
-  if (!meta || meta.preview !== text2) return false;
-  if (meta.previewSha256 !== void 0 && meta.previewSha256 !== contentHash(text2)) denied();
-  const ordinal = meta.resultOrdinal;
-  if (ordinal !== void 0) {
-    if (typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 0) denied();
-    return ordinal === (resultOrdinal ?? results.indexOf(selected));
-  }
-  if (meta.source === "bridge" && meta.resultFrom !== void 0) {
-    const from = meta.resultFrom;
-    if (typeof from !== "number" || !Number.isSafeInteger(from) || from < 0) denied();
-    if (results.length > 1) return results.find((result) => result.seq - 1 >= from) === selected;
-  }
-  return results.find((result) => result.message.text === text2) === selected;
-}
-function archivedStep(record2) {
-  if (record2.source === "bridge") return void 0;
-  const { stepIdx, resultFrom } = record2;
-  if (stepIdx !== void 0 && resultFrom !== void 0 && stepIdx !== resultFrom) return void 0;
-  const step = stepIdx === void 0 ? resultFrom : stepIdx;
-  return typeof step === "number" && Number.isSafeInteger(step) && step >= 0 ? step : void 0;
-}
-function archivedSequence(record2) {
-  if (record2.source !== "bridge") return archivedStep(record2);
-  const { resultSeq, resultFrom, resultOrdinal } = record2;
-  if (record2.stepIdx !== void 0 || typeof resultFrom !== "number" || !Number.isSafeInteger(resultFrom) || resultFrom < 0 || typeof resultOrdinal !== "number" || !Number.isSafeInteger(resultOrdinal) || resultOrdinal < 0) return;
-  return typeof resultSeq === "number" && Number.isSafeInteger(resultSeq) && resultSeq > 0 ? resultSeq : void 0;
-}
-function sameArchivedEvent(a, b) {
-  if (a.source === "bridge" && a.reason === "append-only-pressure" && b.source !== "bridge") {
-    return b.rawToolResult === true && a.hookStepIdx !== void 0 && a.hookStepIdx === b.stepIdx && a.hookStepIdx === archivedStep(b) && typeof a.rawCallBinding === "string" && /^[a-f0-9]{64}$/.test(a.rawCallBinding) && a.rawCallBinding === b.rawCallBinding;
-  }
-  if (a.source === "bridge" || b.source === "bridge") {
-    return a.source === "bridge" && b.source === "bridge" && typeof a.resultFrom === "number" && Number.isSafeInteger(a.resultFrom) && a.resultFrom >= 0 && typeof a.resultOrdinal === "number" && Number.isSafeInteger(a.resultOrdinal) && a.resultOrdinal >= 0 && a.resultFrom === b.resultFrom && a.resultOrdinal === b.resultOrdinal && (a.resultSeq === void 0 || b.resultSeq === void 0 || a.resultSeq === b.resultSeq);
-  }
-  const step = archivedStep(a);
-  return step !== void 0 && step === archivedStep(b);
-}
-function archivedParentSequence(records, grant, boundary) {
-  let position;
-  for (const blob of records) {
-    const meta = parseMetaJson(blob.metaJson);
-    if (!meta) denied();
-    if (meta.source !== "bridge") continue;
-    const childSeq = archivedSequence(meta);
-    const evidence = meta.inheritedResult;
-    const callId = grant.refId.slice(grant.refId.indexOf(":") + 1);
-    const bound = blob.refId === "ingress:" + callId ? blob.kind === "ingress" && typeof meta.preview === "string" && meta.previewSha256 === contentHash(meta.preview) : parseRawToolRef(blob.refId)?.resultSeq === childSeq;
-    if (childSeq === void 0 || !bound || !Number.isSafeInteger(meta.resultOrdinal) || meta.resultOrdinal === 0 || !evidence || typeof evidence !== "object" || Array.isArray(evidence)) denied();
-    const link = evidence;
-    const seq = link.resultSeq;
-    if (link.refId !== grant.refId || link.ownerId !== grant.ownerId || link.step !== grant.step || link.sha256 !== grant.sha256 || link.metaSha256 !== grant.metaSha256 || link.boundary !== boundary || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1 || seq >= childSeq || position !== void 0 && seq !== position) denied();
-    position = seq;
-  }
-  return position ?? grant.step;
-}
-function localOriginals(scope, key) {
-  const primary = scope.store.getScopedBlob(key, scope.conversationId, false);
-  const records = scope.store.listRawToolResults(scope.conversationId, key);
-  if (!primary && records.some((blob) => blob.refId === "raw:" + key)) denied();
-  if (primary?.refId === "ingress:" + key) records.unshift(primary);
-  return records;
-}
-function resolveUnprojectedTool(scope, spec, parent) {
-  const records = localOriginals(scope, spec.key);
-  const primary = records[0];
-  const parentSeq = parent && archivedParentSequence(records, parent.grant, parent.boundary);
-  if (parent) records.unshift(parent.blob);
-  const candidates = [];
-  for (const blob of records) {
-    const record2 = parseMetaJson(blob.metaJson);
-    if (!record2) denied();
-    const step = blob === parent?.blob ? parentSeq : archivedSequence(record2);
-    if (parent && blob !== parent.blob && record2.source !== "bridge" && (step === void 0 || step < parent.boundary || blob.refId.startsWith("raw:") && (record2.stepIdx !== step || !isForkRawOriginal(blob, step)))) denied();
-    const first = candidates[parent ? 1 : 0];
-    if (first && first.source === "ingress:" + spec.key && blob.refId.startsWith("raw:") && first.text === blob.rawText && sameArchivedEvent(first.record, record2)) {
-      if (step !== void 0) first.steps.add(step);
-      continue;
-    }
-    const steps = /* @__PURE__ */ new Set();
-    if (step !== void 0) steps.add(step);
-    candidates.push({ text: blob.rawText, source: blob.refId, record: record2, step, steps });
-  }
-  if (spec.resultSeq === void 0 && candidates.length > 1) {
-    const byStep = /* @__PURE__ */ new Map();
-    for (const { steps } of candidates) {
-      for (const step of steps) byStep.set(step, (byStep.get(step) ?? 0) + 1);
-    }
-    const targets = [...byStep.keys()].filter((step) => byStep.get(step) === 1).sort((a, b) => a - b).slice(-8).map((step) => spec.key + "#S" + step);
-    const hint2 = targets.length ? "select a result by sequence: " + targets.join(", ") : primary?.refId === "ingress:" + spec.key ? "no unique stored sequence; use ingress:" + spec.key + " for the ingress result" : "no unique stored sequence";
-    throw Error("Ambiguous tool call ID; " + hint2);
-  }
-  const matches2 = candidates.filter((entry) => spec.resultSeq === void 0 || entry.steps.has(spec.resultSeq));
-  if (matches2.length !== 1) denied();
-  const selected = matches2[0];
-  const source = selected.source.startsWith("raw:") && selected.step !== void 0 ? "raw:" + selected.step : selected.source;
-  return { text: selected.text, source, record: selected.record, seq: selected.step };
-}
-function resolveBareTool(scope, spec, results = projectedResults(scope, spec.key)) {
-  if (spec.resultSeq === void 0 && results.length > 1) {
-    const targets = results.slice(-8).map((r) => spec.key + "#S" + r.seq);
-    throw Error("Ambiguous tool call ID; select a result by sequence: " + targets.join(", "));
-  }
-  const selected = spec.resultSeq !== void 0 ? results.find((entry) => entry.seq === spec.resultSeq) : results.length === 1 ? results[0] : void 0;
-  if (results.length && !selected) denied();
-  const refId = "ingress:" + spec.key;
-  const rawId = "raw:" + spec.key;
-  const lineage = getLineage(scope);
-  const grant = exactGrant(lineage, refId);
-  const rawGrant = exactGrant(lineage, rawId);
-  if (grant && rawGrant) denied();
-  const inherited = grant ? loadVerifiedInherited(scope, refId, grant) : void 0;
-  if (grant && !inherited) denied();
-  const inheritedRaw = rawGrant ? loadVerifiedInherited(scope, rawId, rawGrant) : void 0;
-  if (rawGrant && !inheritedRaw) denied();
-  if (selected) {
-    const localBlob = scope.store.getScopedBlob(refId, scope.conversationId, false);
-    const localMeta = localBlob ? parseMetaJson(localBlob.metaJson) : void 0;
-    const text2 = selected.message.text;
-    if (inheritedRaw) {
-      const localRaw = scope.store.listRawToolResults(scope.conversationId, spec.key);
-      if (spec.resultSeq === void 0 && (localRaw.length || localBlob)) denied();
-      if (text2 === inheritedRaw.blob.rawText) {
-        if (results.filter((entry) => entry.message.text === text2).length !== 1 || localRaw.some((blob) => blob.rawText === text2) || localBlob?.rawText === text2 || localMeta?.preview === text2) denied();
-        return { text: text2, source: "raw:" + selected.seq };
-      }
-    }
-    const inheritedMatch = boundPreview(inherited?.meta, results, selected);
-    const localMatch = boundPreview(localMeta, results, selected);
-    if (localMeta?.preview === text2 && inherited?.meta.preview === text2) {
-      throw Error("Ambiguous tool result; select a distinct archived target");
-    }
-    if (inheritedMatch && inherited) {
-      return { text: inherited.blob.rawText, source: refId, record: inherited.meta };
-    }
-    if (localBlob && localMatch) {
-      return { text: localBlob.rawText, source: refId, record: localMeta };
-    }
-    if (results.length > 1) return { text: text2 };
-    if (looksLikeIngressPreview(spec.key, text2)) denied();
-    if (localBlob?.rawText === text2) return { text: text2, source: refId };
-    const raw = scope.store.listRawToolResults(scope.conversationId, spec.key);
-    if (!raw.some((blob) => blob.rawText === text2)) denied();
-    return { text: text2, source: "raw:" + selected.seq };
-  }
-  const original2 = inherited ?? inheritedRaw;
-  const origin = grant ?? rawGrant;
-  if (original2 && origin && lineage) {
-    return resolveUnprojectedTool(scope, spec, {
-      blob: original2.blob,
-      grant: origin,
-      boundary: lineage.boundary
-    });
-  }
-  return resolveUnprojectedTool(scope, spec);
-}
-function resolveRawReadTarget(store, conversationId, raw) {
-  const ref = parseRawToolRef(raw.refId);
-  if (!ref) return void 0;
-  const key = ref.id;
-  try {
-    const scope = { store, conversationId, staged: [] };
-    const results = projectedResults(scope, key);
-    const meta = parseMetaJson(raw.metaJson);
-    if (!meta) return;
-    let visible = results.filter((entry) => entry.message.text === raw.rawText);
-    if (visible.length > 1 && meta.source === "bridge" && archivedSequence(meta) !== void 0) {
-      visible = visible.filter((entry) => entry.message.resultOrdinal === meta.resultOrdinal);
-    }
-    if (results.length && visible.length !== 1) return void 0;
-    const owner = store.resolveCanonicalSessionId?.(conversationId) ?? conversationId;
-    const lineage = getLineage(scope);
-    const grant = exactGrant(lineage, "raw:" + key) ?? exactGrant(lineage, "ingress:" + key);
-    if (raw.conversationId !== owner) {
-      if (!grant || grant.refId !== raw.refId || grant.ownerId !== raw.conversationId || grant.sha256 !== raw.sha256) return void 0;
-    }
-    let target = key;
-    const forkCollision = grant && (store.getScopedBlob(key, conversationId, false) || store.listRawToolResults(conversationId, key).length);
-    if (results.length > 1 || results.length && forkCollision) {
-      target += "#S" + visible[0].seq;
-    } else if (!results.length && (forkCollision || ref.step !== void 0 || ref.resultSeq !== void 0 || store.getScopedBlob("ingress:" + key, conversationId, false) || store.listRawToolResults(conversationId, key).length > 1)) {
-      let step = archivedSequence(meta);
-      if (raw.conversationId !== owner && grant && lineage) {
-        step = archivedParentSequence(localOriginals(scope, key), grant, lineage.boundary);
-      }
-      if (step !== void 0) target += "#S" + step;
-    }
-    const result = resolveBareTool(scope, parseArchiveTargetSpec(target), results);
-    return result.text === raw.rawText ? target : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function archiveBatch(_engine, agent, items, verify) {
-  const scope = vaultScope.getStore();
-  if (!scope || scope.conversationId !== agent.session.id) denied();
-  const seen = /* @__PURE__ */ new Set();
-  const batch = items.map(({ target, text: text2, extra }) => {
-    if (!target || target.startsWith("official:") || target.startsWith("cut:official_") || target.endsWith(":catalog") || seen.has(target) || scope.staged.some((w) => w.refId === target)) denied();
-    seen.add(target);
-    if (typeof text2 !== "string" || !text2.isWellFormed() || text2.includes("\0")) denied();
-    if (!extra || typeof extra !== "object" || Array.isArray(extra)) denied();
-    const meta = {
-      ...extra,
-      sid: scope.conversationId,
-      target,
-      sha256: contentHash(text2),
-      bytes: Buffer.byteLength(text2)
-    };
-    return { refId: target, conversationId: scope.conversationId, rawText: text2, meta };
-  });
-  verify();
-  scope.staged.push(...batch);
-}
-function loadArchive2(session, target) {
-  const id = typeof session === "string" ? session : session.id;
-  const scope = vaultScope.getStore();
-  if (!scope || scope.conversationId !== id || target.trim().startsWith("official:")) denied();
-  return loadScopedArchive(scope, target);
-}
-function loadScopedArchive(scope, target) {
-  const pending = scope.staged.find((write) => write.refId === target);
-  if (pending) return verifyLoaded(pending.meta, pending.rawText, pending.refId);
-  const blob = scope.store.getScopedBlob(target, scope.conversationId, false);
-  if (!blob) denied();
-  const record2 = parseMetaJson(blob.metaJson);
-  if (!record2) denied();
-  if (record2.officialBackup === true) {
-    const entry = confirmedBackups(scope).find((item) => item.refId === blob.refId && item.sha256 === blob.sha256);
-    if (!entry) denied();
-    return officialBackup(scope, entry, blob);
-  }
-  return verifyLoaded(record2, blob.rawText, blob.refId);
-}
-function verifyLoaded(record2, text2, source) {
-  if (typeof record2.sha256 === "string" && record2.sha256 !== contentHash(text2)) denied();
-  if (typeof record2.bytes === "number" && record2.bytes !== Buffer.byteLength(text2)) denied();
-  return { record: record2, text: text2, source };
-}
-function projectTool(scope, spec) {
-  const view2 = new VaultStorage(scope.conversationId);
-  const results = projectedResults(scope, spec.key);
-  const add2 = (seq2, text2) => view2.addEvent(seq2, "tool/result", {
-    message: { toolCallId: spec.key, content: [{ type: "text", text: text2 }] }
-  }, true);
-  for (const { seq: seq2, message } of results) add2(seq2, message.text);
-  const selected = spec.resultSeq === void 0 ? results[0] : results.find((r) => r.seq === spec.resultSeq);
-  if (results.length && (!selected || results.length > 1 && spec.resultSeq === void 0)) return view2;
-  const result = resolveBareTool(scope, spec, results);
-  const seq = selected?.seq ?? spec.resultSeq ?? result.seq ?? 0;
-  const original2 = selected?.message.text ?? (typeof result.record?.preview === "string" ? result.record.preview : result.text);
-  if (!selected) add2(seq, original2);
-  if (result.source?.startsWith("ingress:")) {
-    view2.addArchive(result.source, result.text, {
-      ...result.record,
-      resultFrom: seq,
-      previewSha256: result.record?.previewSha256 ?? contentHash(original2)
-    });
-  } else if (result.source) {
-    view2.raw = { toolCallId: spec.key, text: result.text };
-    view2.source = result.source;
-    if (results.length > 1) view2.surface.nodes.length = 0;
-  }
-  return view2;
-}
-function resolveArchive(scope, spec) {
-  const { key, catalog } = spec;
-  if (key === "fold:index") {
-    if (catalog) denied();
-    return readFoldIndex(scope);
-  }
-  if (!key.includes(":")) return projectTool(scope, spec);
-  if (key.startsWith("official:")) {
-    const entry = confirmedBackups(scope).find((item) => item.target === key);
-    if (!entry) denied();
-    const backup = officialBackup(scope, entry);
-    const view3 = new VaultStorage(backup.owner);
-    view3.addEvent(0, "compaction/summary", summaryEvent(entry.target));
-    view3.addBackup("official-" + key.slice(9) + ".txt", backup.owner, backup.text);
-    return view3;
-  }
-  const grant = exactGrant(getLineage(scope), key);
-  const inherited = grant && loadVerifiedInherited(scope, key, grant);
-  if (grant && !inherited) denied();
-  if (inherited && scope.store.getScopedBlob(key, scope.conversationId, false)) {
-    throw Error("Ambiguous archive target in the current and inherited history");
-  }
-  const data = inherited ? { record: inherited.meta, text: inherited.blob.rawText, source: key } : loadScopedArchive(scope, key);
-  const owner = inherited?.blob.conversationId ?? scope.conversationId;
-  if (key.startsWith("cut:")) {
-    const sid = backupOwner(data.record, data.text, owner);
-    const view3 = new VaultStorage(sid);
-    const source = cutSource(key);
-    view3.addEvent(0, "user/message", { source });
-    view3.addBackup(source.backupName, sid, data.text);
-    view3.source = data.source;
-    return view3;
-  }
-  if (catalog && typeof data.record.catalog !== "string") denied();
-  const view2 = new VaultStorage(owner);
-  view2.addArchive(key, data.text, data.record);
-  view2.source = data.source;
-  return view2;
-}
-function readArchive2(session, args, estimate, _origin, onContent) {
-  const scope = vaultScope.getStore();
-  if (!scope || scope.conversationId !== session.id) denied();
-  const spec = parseArchiveTargetSpec(args.target);
-  return readUpstreamArchivePage(() => resolveArchive(scope, spec), { ...args, target: spec.normalized }, estimate, onContent);
-}
-function recordHybridStats() {
-}
-
-// src/upstream/penro-fold.js
-import { randomUUID as randomUUID4 } from "node:crypto";
-
-// src/upstream/penro-inheritance.js
-import { isDeepStrictEqual } from "node:util";
-function unavailable(missing = false) {
-  const error = Error("Inherited archive unavailable: could not verify an original result or checkpoint in the fork prefix");
-  if (missing) error.code = "ENOENT";
-  throw error;
-}
-function matches(event, kind, id) {
-  if (kind === "cut" || kind === "fold") {
-    if (event.type !== "user/message") return false;
-    const source = event.data.source;
-    return kind === "fold" ? source?.kind === "spine-fold" && source.foldId === id : source?.kind === "spine-checkpoint" && source.compactionId === id;
-  }
-  return event.type === "tool/result" && event.data.message.toolCallId === id;
-}
-async function sameEvent(source, event) {
-  if (!source?.readEvents || source.header?.origin === "subagent" || source.seq <= event.seq) return false;
-  const [original2] = await source.readEvents(event.seq, event.seq + 1);
-  return isDeepStrictEqual(original2, event);
-}
-async function originalOwner(engine2, child, event, signal) {
-  const sessions = engine2.hostService("sessions");
-  const visited = /* @__PURE__ */ new Set([child.id]);
-  let current3 = child;
-  while (event.seq < current3.inheritedEventCount) {
-    signal?.throwIfAborted();
-    if (!current3.header?.isSeeded || current3.header.origin === "subagent") unavailable();
-    const parent = current3.header.parentSession;
-    if (parent === void 0) {
-      let owner;
-      for (const candidate of sessions?.list?.() ?? []) {
-        signal?.throwIfAborted();
-        if (visited.has(candidate.id) || candidate.header?.cwd !== child.header.cwd || !Number.isSafeInteger(candidate.inheritedEventCount) || candidate.inheritedEventCount > event.seq) continue;
-        if (await sameEvent(candidate, event)) {
-          if (owner) unavailable();
-          owner = candidate;
-        }
-      }
-      if (!owner) unavailable(true);
-      current3 = owner;
-      break;
-    }
-    if (!validId2(parent) || parent === "." || visited.has(parent)) unavailable();
-    visited.add(parent);
-    current3 = sessions?.get?.(parent) ?? await engine2.hostService("sessionData")?.open?.(parent, { mode: "read", signal });
-    if (!current3) unavailable(true);
-    if (current3.header?.id !== parent || !Number.isSafeInteger(current3.inheritedEventCount) || !await sameEvent(current3, event)) unavailable();
-  }
-  const id = current3.header.id;
-  if (!validId2(id) || id === child.id || id === ".") unavailable();
-  return id;
-}
-async function inheritedSource(engine2, session, target, signal) {
-  const limit = session.inheritedEventCount;
-  const { key, resultSeq } = archiveTarget(target) ?? {};
-  if (!limit || !key) return;
-  const match = /^(?:(ingress|cut|fold):)?([^:#]+)(:catalog)?$/.exec(key);
-  if (!match) return;
-  const [, kind, id, catalog] = match;
-  if (!validArchiveId(kind ?? "ingress", id) || catalog && kind !== "fold") return;
-  if (kind === "fold" && id === "index") return;
-  if (!session.header?.isSeeded || !Number.isSafeInteger(limit) || limit < 1 || limit >= session.seq) unavailable();
-  const revision = session.seq;
-  const events = await session.readEvents(0, revision);
-  const candidates = events.filter((e) => matches(e, kind, id));
-  const inherited = candidates.filter((e) => e.seq < limit);
-  if (!inherited.length) return;
-  if (resultSeq !== void 0 && candidates.some((e) => e.seq === resultSeq && e.seq >= limit)) return;
-  const [event] = inherited;
-  if (inherited.length !== 1 || (resultSeq === void 0 ? candidates.length !== 1 : event.seq !== resultSeq))
-    unavailable();
-  if (events[limit]?.type !== "session/end-seed" || !events[limit].data.inherited) unavailable();
-  const message = event.type === "tool/result" ? event.data.message : event.data;
-  if (!message.id || events[event.seq] !== event) unavailable();
-  if (event.type === "user/message") {
-    const price = events[event.seq - 1];
-    const refs = event.sourceEventSeqs;
-    const seqs = price?.data?.shadowedSeqs;
-    if (event.surfaceOp?.op !== "replace" || !Array.isArray(refs) || !Array.isArray(seqs) || !seqs.length || !["compaction/prune", "compaction/summary"].includes(price.type) || refs.at(-seqs.length - 1) !== price.seq || !seqs.every((seq, i) => Number.isSafeInteger(seq) && seq >= 0 && seq < price.seq && seq === refs.at(i - seqs.length)))
-      unavailable();
-  }
-  try {
-    const id2 = await originalOwner(engine2, session, event, signal);
-    signal?.throwIfAborted();
-    if (session.seq !== revision || engine2.disposed || engine2.standDown()) unavailable();
-    return { id: id2, event, target };
-  } catch (error) {
-    signal?.throwIfAborted();
-    unavailable(error.code === "ENOENT");
-  }
-}
-
-// src/upstream/penro-presets.js
-var DEFAULT_ACTIVE_WORK_HYSTERESIS = 2;
-var fidelityContract = [
-  "Preserve the latest request and all binding constraints.",
-  "Keep exact names, numbers, units and source references.",
-  "Distinguish observations from assumptions and proposals.",
-  "Record unresolved questions, failures and next actions.",
-  "Check original evidence before correcting a fact."
-].join("\n");
-function resolvePreset(value = process.env.PENRO_PRESET ?? "latest") {
-  if (value === "vnext") return "latest";
-  if (value === "latest" || value === "paper-v1" || value === "experimental") return value;
-  throw Error("Unknown preset. Choose latest, vnext, experimental or paper-v1.");
-}
-function policySettings(options = {}, defaultLambda = 1) {
-  const preset = resolvePreset(options.preset);
-  if (preset === "paper-v1")
-    return { preset, lambda: 1, activeWorkHysteresis: DEFAULT_ACTIVE_WORK_HYSTERESIS, rentCost: void 0 };
-  const { lambda, conservatism, rentCost, activeWorkHysteresis = DEFAULT_ACTIVE_WORK_HYSTERESIS } = options;
-  if (!Number.isFinite(activeWorkHysteresis) || activeWorkHysteresis <= 0)
-    throw Error("Invalid activeWorkHysteresis: expected a positive finite number");
-  if (lambda !== void 0 && conservatism !== void 0 && lambda !== conservatism)
-    throw Error("Conflicting conservatism and lambda");
-  const multiplier = conservatism ?? lambda ?? defaultLambda;
-  if (!Number.isFinite(multiplier) || multiplier <= 0) throw Error("Invalid conservatism");
-  if (rentCost !== void 0 && typeof rentCost !== "function") throw Error("Invalid rentCost");
-  return { preset, lambda: multiplier, activeWorkHysteresis, rentCost };
-}
-
-// src/upstream/penro-read-targets.js
-import { posix } from "node:path";
-var toPosix = (path20) => path20.replaceAll("\\", "/");
-var basename3 = (path20) => posix.basename(toPosix(path20));
-function normalizeReadPath(path20) {
-  const value = toPosix(path20.replace(/^@/, ""));
-  const full = posix.normalize(value);
-  return value.startsWith("//") && !full.startsWith("//") ? "/" + full : full;
-}
-function failedCalls(messages) {
-  const failed = /* @__PURE__ */ new Set();
-  for (const entry of messages ?? []) {
-    const data = entry?.data ?? entry;
-    const message = data?.message ?? data;
-    if (!message || typeof message !== "object") continue;
-    if (message.isError || data?.isError || data?.error) {
-      for (const id of [message.resultFor, message.toolCallId, data?.subCallId, data?.callId])
-        if (typeof id === "string" && id) failed.add(id);
-      for (const id of Object.keys(message.resultContents ?? {})) failed.add(id);
-    }
-    for (const [id, error] of Object.entries(message.resultErrors ?? {}))
-      if (error) failed.add(id);
-    for (const block of Array.isArray(message.content) ? message.content : []) {
-      if (block?.type !== "tool-result" || !(block.isError || block.error)) continue;
-      const id = block.toolCallId ?? block.callId ?? block.id;
-      if (typeof id === "string" && id) failed.add(id);
-    }
-  }
-  return failed;
-}
-function ptcDispatches(session, callId) {
-  if (typeof callId !== "string" || !callId) return [];
-  const scan = (count2, at) => {
-    const result = [];
-    for (let i = count2 - 1; i >= 0; i--) {
-      const event = at(i), data = event?.data;
-      if (!event) return;
-      if (event.type === "tool/call" && data?.callId === callId || event.type === "assistant/message" && Array.isArray(data?.message?.content) && data.message.content.some(
-        (block) => block.type === "tool-call" && block.id === callId
-      )) break;
-      if ((event.type === "tool/ptc-dispatch-start" || event.type === "tool/ptc-dispatch") && data && (data.rootCallId ?? data.callId) === callId) result.push(event);
-    }
-    return result.reverse();
-  };
-  if (typeof session?.eventAt === "function" && Number.isSafeInteger(session.seq) && session.seq >= 0) {
-    try {
-      const result = scan(session.seq, (seq) => session.eventAt(seq));
-      if (result) return result;
-    } catch {
-    }
-  }
-  if (typeof session?.snapshotEvents !== "function") return [];
-  const events = session.snapshotEvents();
-  return scan(events.length, (index) => events[index]) ?? [];
-}
-var nonReadTools = /* @__PURE__ */ new Set([
-  "write",
-  "write_file",
-  "edit",
-  "edit_file",
-  "replace_file",
-  "delete",
-  "delete_file",
-  "remove",
-  "rm",
-  "mv",
-  "move",
-  "mkdir"
-]);
-var shells = /* @__PURE__ */ new Set(["bash", "sh", "shell", "zsh", "exec", "exec_command", "run_command"]);
-var nonReadCommands = /* @__PURE__ */ new Set([
-  ":",
-  "echo",
-  "printf",
-  "tee",
-  "ls",
-  "ll",
-  "la",
-  "dir",
-  "rm",
-  "rmdir",
-  "mv",
-  "cp",
-  "touch",
-  "stat",
-  "mkdir",
-  "chmod",
-  "chown",
-  "ln",
-  "test",
-  "[",
-  "[[",
-  "true",
-  "false",
-  "cd",
-  "pwd",
-  "export",
-  "unset",
-  "basename",
-  "dirname",
-  "realpath",
-  "readlink",
-  "find",
-  "git"
-]);
-var optionValues = {
-  head: ["-n", "-c", "--lines", "--bytes"],
-  tail: ["-n", "-c", "--lines", "--bytes"],
-  cut: ["-d", "-f", "-b", "-c", "--delimiter", "--fields", "--bytes", "--characters"],
-  grep: ["-A", "-B", "-C", "-m", "--include", "--exclude"],
-  rg: ["-A", "-B", "-C", "-m", "-g", "--glob", "-t", "--type"],
-  awk: ["-F", "-v"],
-  jq: ["-L"]
-};
-function inputs([command, ...args]) {
-  if (!command) return [];
-  const tool = basename3(command);
-  if (nonReadCommands.has(tool) || tool.includes("=")) return [];
-  const takesProgram = ["grep", "rg", "sed", "awk", "jq"].includes(tool);
-  let needsProgram = takesProgram;
-  let options = true;
-  const files = [];
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (options && arg === "--") {
-      options = false;
-    } else if (options && arg.startsWith("-") && arg !== "-") {
-      if (tool === "sed" && (/^-[^-]*i/.test(arg) || arg.startsWith("--in-place"))) return [];
-      if (tool === "rg" && (arg === "--files" || arg === "--type-list")) return [];
-      if (takesProgram && /^(-[ef]|--(regexp|expression|file)(=|$))/.test(arg)) {
-        if (/^(-[ef]|--(regexp|expression|file))$/.test(arg)) i++;
-        needsProgram = false;
-      } else if (tool === "jq" && ["--arg", "--argjson"].includes(arg)) i += 2;
-      else if (Object.hasOwn(optionValues, tool) && optionValues[tool].includes(arg)) i++;
-      else if (!takesProgram && arg.includes("=")) files.push(arg.slice(arg.indexOf("=") + 1));
-    } else if (needsProgram) needsProgram = false;
-    else files.push(arg);
-  }
-  return files;
-}
-function commandArgs(words) {
-  const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
-  let start2 = 0;
-  while (start2 < words.length) {
-    while (assignment.test(words[start2])) start2++;
-    const name = words[start2] ? basename3(words[start2]) : "";
-    if (name === "env") {
-      start2++;
-      while (words[start2] && words[start2].startsWith("-")) start2++;
-      continue;
-    }
-    if (name === "command") {
-      start2++;
-      while (words[start2] && words[start2].startsWith("-")) {
-        if (words[start2] === "--") {
-          start2++;
-          break;
-        }
-        start2++;
-      }
-      continue;
-    }
-    break;
-  }
-  return words.slice(start2);
-}
-function heredoc(command, start2, delimiter, stripTabs) {
-  let line = start2;
-  while (line < command.length) {
-    const newline = command.indexOf("\n", line);
-    const end = newline < 0 ? command.length : newline;
-    const text2 = command.slice(line, end);
-    if ((stripTabs ? text2.replace(/^\t+/, "") : text2) === delimiter)
-      return { body: command.slice(start2, line), end };
-    line = end + 1;
-  }
-  return { body: command.slice(start2), end: command.length };
-}
-function shellInputs(command) {
-  const files = [];
-  let args = [];
-  let redirected;
-  let heredocEnd = -1;
-  let word;
-  let quotedWord = false;
-  let quote2 = "";
-  let redirect = "";
-  let i = 0;
-  const finishWord = () => {
-    if (word !== void 0 && (redirect === "<<" || redirect === "<<-")) {
-      const start2 = (heredocEnd >= 0 ? heredocEnd : command.indexOf("\n", i)) + 1;
-      if (start2 > 0) {
-        const doc = heredoc(command, start2, word, redirect === "<<-");
-        redirected = doc.body;
-        heredocEnd = doc.end;
-      }
-    }
-    if (word !== void 0 && !redirect) args.push(word);
-    if (word !== void 0 && redirect === "<") redirected = word;
-    if (word !== void 0) redirect = "";
-    word = void 0;
-    quotedWord = false;
-  };
-  let skip = false;
-  let success;
-  const finishCommand = (operator) => {
-    finishWord();
-    if (operator === "\n" && heredocEnd >= 0) {
-      i = heredocEnd;
-      heredocEnd = -1;
-    }
-    if (redirected) args.push("--", redirected);
-    if (!skip) {
-      const resolved = commandArgs(args);
-      files.push(...inputs(resolved));
-      success = resolved[0] === "false" ? false : ["true", ":", "echo"].includes(resolved[0]) ? true : void 0;
-    }
-    skip = operator === "&&" && success === false || operator === "||" && success === true;
-    args = [];
-    redirected = void 0;
-    redirect = "";
-  };
-  for (; i <= command.length; i++) {
-    const c = command[i] ?? "\n";
-    if (c === "\\" && quote2 !== "'") {
-      const next = command[i + 1];
-      const isUncLead = !word && next === "\\" && /[\p{L}\p{N}_.-]/u.test(command[i + 2] ?? "");
-      const isPathChar = Boolean(next && /[\p{L}\p{N}_.-]/u.test(next));
-      const separator = quote2 === '"' ? Boolean(next && !'"\\$`\n'.includes(next)) : Boolean(
-        isUncLead || isPathChar && (word ? true : /^\\[^\s"';&|<>]*\\/.test(command.slice(i)))
-      );
-      if (separator) {
-        word = (word ?? "") + c;
-        continue;
-      }
-      if (++i >= command.length) return files;
-      if (command[i] !== "\n") {
-        quotedWord = true;
-        word = (word ?? "") + command[i];
-      }
-    } else if (quote2) {
-      if (c === quote2) quote2 = "";
-      else word = (word ?? "") + c;
-    } else if (c === '"' || c === "'") {
-      quote2 = c;
-      quotedWord = true;
-      word ??= "";
-    } else if (c === "#" && word === void 0) {
-      while (i < command.length && command[i] !== "\n") i++;
-      finishCommand("\n");
-    } else if (c === "&" && command[i + 1] === ">") {
-      finishWord();
-      redirect = ">";
-      i += command[i + 2] === ">" ? 2 : 1;
-    } else if (c === ">" || c === "<") {
-      if (!quotedWord && word && /^\d+$/.test(word)) word = void 0;
-      finishWord();
-      if (c === "<" && command[i + 1] === "<") {
-        redirect = command[i + 2] === "<" ? "<<<" : command[i + 2] === "-" ? "<<-" : "<<";
-        i += redirect.length - 1;
-      } else if (command[i + 1] === "&") {
-        redirect = c + "&";
-        i++;
-      } else redirect = c;
-    } else if (";&|\n".includes(c)) {
-      const double = (c === "&" || c === "|") && command[i + 1] === c;
-      finishCommand(double ? c + c : c);
-      if (double) i++;
-    } else if (/\s/.test(c)) finishWord();
-    else word = (word ?? "") + c;
-  }
-  return files;
-}
-var contextTools = /* @__PURE__ */ new Set(["live_compact_context", "penro_context"]);
-var searchTools = /* @__PURE__ */ new Set(["search", "grep", "rg"]);
-var pathFields = /* @__PURE__ */ new Set(["path", "paths", "file", "files", "file_path", "filePath", "filename", "directory", "directories", "target", "uri"]);
-var splitInputs = /[\s"'\x60()[\]{},;=<>|&]+/;
-function argumentsOf(raw) {
-  try {
-    const args = typeof raw === "string" ? JSON.parse(raw) : raw;
-    return args && typeof args === "object" && !Array.isArray(args) ? args : void 0;
-  } catch {
-    return;
-  }
-}
-function readInputs(tool, args) {
-  if (!args || nonReadTools.has(tool) || contextTools.has(tool) || tool === "run_code") return [];
-  if (tool === "str_replace_editor" && args.command !== "view") return [];
-  if (shells.has(tool) || tool === "pwsh" || tool === "powershell") {
-    const command = args.command ?? args.cmd;
-    return typeof command === "string" ? shellInputs(command).map((text2) => ({ text: text2, literal: true, shell: true })) : [];
-  }
-  const result = [];
-  const seen = /* @__PURE__ */ new Set();
-  const visit = (value, key, literal = false) => {
-    if (searchTools.has(tool) && ["query", "pattern", "regexp"].includes(key)) return;
-    literal ||= pathFields.has(key);
-    if (typeof value === "string") result.push({ text: value, literal });
-    else if (value && typeof value === "object" && !seen.has(value)) {
-      seen.add(value);
-      for (const [name, child] of Object.entries(value)) visit(child, name, literal);
-    }
-  };
-  for (const [key, value] of Object.entries(args)) visit(value, key);
-  return result;
-}
-function inputTokens({ text: text2, literal, shell }) {
-  return literal && (!shell || !/["'`\r\n()[\]{},;]/.test(text2)) ? [text2] : text2.split(splitInputs);
-}
-function contextTarget(args) {
-  if (args?.action !== "read") return;
-  const parsed = archiveTarget(args.target);
-  if (!parsed) return;
-  const key = parsed.key;
-  if (key === "fold:index") return key;
-  const match = /^(ingress|fold|cut):(.+?)(:catalog)?$/.exec(key);
-  if (match) {
-    const [, kind, id, catalog] = match;
-    if (!validArchiveId(kind, id) || catalog && kind !== "fold") return;
-    return `${kind}:${id}${catalog ?? ""}`;
-  }
-  if (validArchiveId("ingress", key)) return "ingress:" + key;
-}
-function collectReadTargets(tool, raw, root2) {
-  const args = argumentsOf(raw);
-  if (!args) return [];
-  if (tool === "live_compact_context") {
-    const target = contextTarget(args);
-    return target ? [target] : [];
-  }
-  if (tool === "penro_context") return args.action === "read" ? ["history.txt"] : [];
-  const targets = /* @__PURE__ */ new Set();
-  for (const input of readInputs(tool, args)) {
-    for (const value of inputTokens(input)) {
-      if (!value || value === "-" || value.length > 4096) continue;
-      if (!input.literal && !/[\\/]|\.[\p{L}\p{N}_-]+$/u.test(value)) continue;
-      targets.add(normalizeReadPath(value));
-    }
-  }
-  return [...targets];
-}
-function inRoot(path20, root2) {
-  const windows = /^[A-Za-z]:|^\/\//.test(root2);
-  const target = windows ? path20.toLowerCase() : path20;
-  const base = windows ? root2.toLowerCase() : root2;
-  return target === base || target.startsWith(base + "/");
-}
-function readTargets(tool, raw, root2) {
-  const args = argumentsOf(raw);
-  if (!args) return [];
-  if (contextTools.has(tool)) return collectReadTargets(tool, args, root2);
-  const normRoot = root2 ? normalizeReadPath(root2).replace(/\/$/, "") : void 0;
-  const ownSession = normRoot ? posix.basename(normRoot) : void 0;
-  const targets = /* @__PURE__ */ new Set();
-  for (const input of readInputs(tool, args)) {
-    for (const rawToken of inputTokens(input)) {
-      if (!rawToken) continue;
-      let full = normalizeReadPath(rawToken);
-      const inside = normRoot && inRoot(full, normRoot);
-      if (inside) full = ".penro/" + full.slice(normRoot.length).replace(/^\//, "");
-      let offload2;
-      if (normRoot) {
-        offload2 = full.match(/^(?:\.penro\/)?(tool-out\/[^/]+)$/);
-        if (!offload2 && ownSession) {
-          const prefix = `.penro/${ownSession}/`;
-          if (full.startsWith(prefix)) offload2 = full.slice(prefix.length).match(/^(tool-out\/[^/]+)$/);
-        }
-      } else offload2 = full.match(/(?:^|\/)(tool-out\/[^/]+)$/);
-      const archive2 = full.match(/(?:^|\/)\.penro\/(?:[^/]+\/)?(history\.txt|catalog(?:\/.*)?)$/);
-      if (offload2) targets.add(offload2[1]);
-      else if (archive2) targets.add(archive2[1]);
-      else if (inside) targets.add("shadow:" + full.slice(".penro/".length));
-      else if (/(?:^|\/)(?:compaction-spine\/shadow|spine-shadow)(?:\/|$)/i.test(full))
-        targets.add("shadow:" + full);
-    }
-  }
-  return [...targets];
-}
-
-// src/upstream/penro-structure-view.js
-var lex = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
-function pretty(text2) {
-  if (/^@@(?:json-layout|literal-body) /.test(text2)) return `@@literal-body ${JSON.stringify(text2)}`;
-  if (!/^\s*[\[{]/.test(text2)) return text2;
-  try {
-    JSON.parse(text2);
-  } catch {
-    return text2;
-  }
-  const terms = Array.from(text2.matchAll(lex));
-  let depth = 0, previous = "", formatted = "", offset = 0;
-  const gaps = [];
-  for (const [index, term] of terms.entries()) {
-    if (term.index > offset) gaps.push([index, text2.slice(offset, term.index)]);
-    offset = term.index + term[0].length;
-    const token = term[0], closing = token === "]" || token === "}";
-    if (closing) depth--;
-    const newline = closing && !["{", "["].includes(previous) || !closing && ["{", "[", ","].includes(previous);
-    formatted += (newline ? "\n" + "  ".repeat(depth) : previous === ":" ? " " : "") + token;
-    if (token === "{" || token === "[") depth++;
-    previous = token;
-  }
-  if (offset < text2.length) gaps.push([terms.length, text2.slice(offset)]);
-  if (formatted === text2) return text2;
-  return `@@json-layout ${JSON.stringify(gaps)}
-` + formatted;
-}
-function render(content2) {
-  if (Array.isArray(content2)) return content2.map((block) => {
-    if (block.type === "text") return pretty(String(block.text ?? ""));
-    if (block.type === "tool-call" || block.type === "tool_call") {
-      const body = typeof block.arguments === "string" ? pretty(block.arguments) : JSON.stringify(block.arguments, null, 2);
-      return `tool: ${block.name}
-${body}`;
-    }
-    return JSON.stringify(block, null, 2);
-  }).join("\n");
-  return pretty(String(content2 ?? ""));
-}
-function readable(content2, tokens = (text2) => Math.ceil(Buffer.byteLength(text2) / 3)) {
-  return render(content2).split("\n").map((line) => {
-    if (Buffer.byteLength(line) < 3e3 && tokens(line + "\n") <= 2048 && !/^@@ (?:r|x)\d+ revision=/.test(line) && !line.startsWith("@@continued ")) return line;
-    const parts = [];
-    let part = "";
-    for (const char of line) {
-      part += char;
-      if (Buffer.byteLength(part) >= 1e3) {
-        parts.push(part);
-        part = "";
-      }
-    }
-    if (part) parts.push(part);
-    for (let i = 0; i < parts.length; i++) {
-      if (tokens(JSON.stringify(parts[i]) + "\n") <= 2048) continue;
-      const chars = Array.from(parts[i]);
-      if (chars.length === 1) throw Error("Token estimator exceeds archive line budget");
-      const mid = Math.floor(chars.length / 2);
-      parts.splice(i, 1, chars.slice(0, mid).join(""), chars.slice(mid).join(""));
-      i--;
-    }
-    return `@@continued ${parts.length}
-` + parts.map((value) => JSON.stringify(value)).join("\n");
-  }).join("\n");
 }
 
 // src/upstream/plan.js
@@ -9956,6 +8954,1677 @@ ${source.text.replace(/\r\n/g, "\n").trim()}
   };
 }
 
+// src/cutter/gemini-surface-session.ts
+function pairToolResponses(contents) {
+  const callIdByPart = /* @__PURE__ */ new Map();
+  const responseCallByPart = /* @__PURE__ */ new Map();
+  const unpairedIdByPart = /* @__PURE__ */ new Map();
+  const open = /* @__PURE__ */ new Map();
+  const reserved = /* @__PURE__ */ new Set();
+  for (const msg of contents) {
+    for (const part of msg.parts ?? []) {
+      if (part.functionCall?.id) reserved.add(part.functionCall.id.trim());
+      if (part.functionResponse?.id) reserved.add(part.functionResponse.id.trim());
+    }
+  }
+  function syntheticId(id) {
+    while (reserved.has(id)) id += "_";
+    return id;
+  }
+  for (let index = 0; index < contents.length; index++) {
+    const msg = contents[index];
+    const parts = msg.parts ?? [];
+    for (const exact of [true, false]) {
+      for (const [partIndex, part] of parts.entries()) {
+        const response = part.functionResponse;
+        if (!response) continue;
+        const id = response.id?.trim();
+        if (Boolean(id) !== exact) continue;
+        const name = canonicalToolName(response.name);
+        const candidates = id ? open.get(id) : [...open.values()].flat().filter((entry) => entry.name === name);
+        const item = candidates?.length === 1 ? candidates[0] : void 0;
+        const key = index + ":" + partIndex;
+        if (item && item.name === name && open.get(item.id)?.length === 1) {
+          open.delete(item.id);
+          responseCallByPart.set(key, item);
+        } else {
+          unpairedIdByPart.set(key, syntheticId("unpaired_" + index + "_" + partIndex));
+        }
+      }
+    }
+    if (msg.role !== "model") continue;
+    for (const [partIndex, part] of parts.entries()) {
+      const call = part.functionCall;
+      if (!call) continue;
+      const originalId = call.id?.trim();
+      const id = originalId || syntheticId("transcript_" + index + "_" + partIndex);
+      callIdByPart.set(index + ":" + partIndex, id);
+      const item = {
+        index,
+        id,
+        name: canonicalToolName(call.name),
+        ...originalId ? { originalId } : {}
+      };
+      const queue = open.get(id) ?? [];
+      queue.push(item);
+      open.set(id, queue);
+    }
+  }
+  return { callIdByPart, responseCallByPart, unpairedIdByPart };
+}
+function isPluginNotice(msg) {
+  if (msg.role !== "user" || msg.parts.length !== 1) return false;
+  const part = msg.parts[0];
+  if (part.thought || part.functionResponse || part.functionCall || typeof part.text !== "string") return false;
+  const raw = part.text.trim();
+  return raw.startsWith("<live_compact_notice>") && raw.endsWith("</live_compact_notice>");
+}
+function canonicalToolName(name) {
+  if (/^(?:todo_write|task_boundary|update_todo)$/i.test(name)) return "todo_write";
+  switch (name) {
+    case "read_file":
+    case "view_file":
+    case "view_content_chunk":
+      return "read";
+    case "execute_bash":
+    case "run_command":
+    case "execute_command":
+      return "bash";
+    case "edit_file":
+    case "replace_file_content":
+    case "multi_replace_file_content":
+      return "edit";
+    case "write_to_file":
+    case "write_file":
+      return "write";
+    default:
+      return name;
+  }
+}
+function canonicalToolArgs(args) {
+  if (!args) return {};
+  const out = { ...args };
+  const path20 = args.file_path ?? args.path ?? args.filePath ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.FilePath ?? args.absolutePath ?? args.targetFile;
+  const command = args.command ?? args.CommandLine ?? args.commandLine ?? args.cmd;
+  if (out.file_path === void 0 && path20 !== void 0) out.file_path = path20;
+  if (out.path === void 0 && path20 !== void 0) out.path = path20;
+  if (out.command === void 0 && command !== void 0) out.command = command;
+  return out;
+}
+function asRecord(value) {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+}
+function shellStatus(response) {
+  const value = asRecord(response.value);
+  const exitCode = value?.exitCode ?? value?.exit_code ?? response.exitCode ?? response.exit_code;
+  const kind = value?.kind ?? response.kind ?? (typeof exitCode === "number" ? "foreground" : void 0);
+  const timedOut = value?.timedOut ?? value?.timed_out ?? response.timedOut ?? response.timed_out;
+  const stopped = value?.stopped ?? response.stopped;
+  const aborted = value?.aborted ?? response.aborted;
+  const signal = value?.signal ?? response.signal;
+  const denied3 = asRecord(value?.sandbox)?.denied ?? asRecord(response.sandbox)?.denied;
+  if (kind === void 0 && !timedOut && stopped == null && !aborted && !signal && !denied3) return;
+  return { kind, exitCode, timedOut, stopped, aborted, signal, sandbox: { denied: denied3 } };
+}
+function isGeminiToolError(response) {
+  if (!response) return false;
+  if (response.isError || response.is_error || response.error || response.interrupted === true) return true;
+  const value = shellStatus(response);
+  if (!value) return false;
+  return Boolean(value.timedOut || value.stopped != null || value.aborted || value.signal || asRecord(value.sandbox)?.denied || value.kind === "foreground" && typeof value.exitCode === "number" && value.exitCode !== 0);
+}
+function formatGeminiToolResponseText(respObj, forSurface = false) {
+  if (typeof respObj.output === "string") return respObj.output;
+  if (typeof respObj.content === "string") return respObj.content;
+  if (typeof respObj.result === "string") return respObj.result;
+  if ((typeof respObj.stdout === "string" || typeof respObj.stderr === "string") && Object.keys(respObj).every((key) => (key === "stdout" || key === "stderr") && typeof respObj[key] === "string")) {
+    const parts = [];
+    if (typeof respObj.stdout === "string" && respObj.stdout) parts.push(respObj.stdout);
+    if (typeof respObj.stderr === "string" && respObj.stderr) parts.push("[stderr]\n" + respObj.stderr);
+    return parts.join("\n") || JSON.stringify(respObj);
+  }
+  if (forSurface && (typeof respObj.stdout === "string" || typeof respObj.stderr === "string")) {
+    const body = { ...respObj };
+    if (typeof body.stdout === "string") body.stdout = { text: body.stdout };
+    if (typeof body.stderr === "string") body.stderr = { text: body.stderr };
+    return JSON.stringify(body);
+  }
+  return JSON.stringify(respObj);
+}
+function hasNonResultContent(part) {
+  return !part.functionResponse || typeof part.text === "string" || part.inlineData !== void 0 || part.fileData !== void 0 || Boolean(part.functionCall);
+}
+function contentBlocksForGemini(msg, index, pairing) {
+  const blocks = [];
+  for (const [partIndex, p] of msg.parts.entries()) {
+    if (!hasNonResultContent(p)) continue;
+    if (typeof p.text === "string") {
+      blocks.push({ type: p.thought ? "reasoning" : "text", text: p.text });
+    } else if (p.functionCall) {
+      blocks.push({
+        type: "tool-call",
+        id: pairing?.callIdByPart.get(index + ":" + partIndex) || p.functionCall.id?.trim() || "transcript_" + index + "_" + partIndex,
+        name: canonicalToolName(p.functionCall.name),
+        arguments: JSON.stringify(canonicalToolArgs(p.functionCall.args))
+      });
+    } else {
+      const { functionResponse: _response, ...attachment } = p;
+      blocks.push({ type: "attachment", ...attachment });
+    }
+  }
+  return blocks;
+}
+function hasFunctionResponse(msg) {
+  return (msg.parts ?? []).some((p) => Boolean(p.functionResponse));
+}
+function isMixedToolResponse(msg) {
+  return hasFunctionResponse(msg) && msg.parts.some(hasNonResultContent);
+}
+function visibleGeminiText(msg) {
+  return (msg.parts ?? []).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
+}
+function estimateDshSurfaceMessage(message) {
+  if (!message || typeof message !== "object" || !("content" in message)) return 0;
+  const role = "role" in message ? String(message.role) : "user";
+  const content2 = Array.isArray(message.content) ? message.content : [{ type: "text", text: String(message.content ?? "") }];
+  return estimateMessage({ role, content: content2 });
+}
+function estimateContentTokens(msg) {
+  const content2 = contentBlocksForGemini(msg, 0);
+  let tokens = 0;
+  let hasResult = false;
+  for (const part of msg.parts) {
+    if (!part.functionResponse) continue;
+    hasResult = true;
+    const text2 = formatGeminiToolResponseText(part.functionResponse.response ?? {}, true);
+    tokens += estimateMessage({ role: "tool", content: [{ type: "text", text: text2 }] });
+  }
+  if (hasResult && !content2.length) return tokens;
+  return tokens + estimateMessage({ role: msg.role === "model" ? "assistant" : "user", content: content2 });
+}
+function createGeminiDshSession(working, conversationKey, systemMessage) {
+  const events = [];
+  const seqToEvent = /* @__PURE__ */ new Map();
+  let currentTurn = 0;
+  const pairing = pairToolResponses(working);
+  const push = (workingIndex, type, data, turn) => {
+    const seq = events.length + (systemMessage ? 0 : 1);
+    const ev = { seq, workingIndex, type, data, turn };
+    events.push(ev);
+    seqToEvent.set(seq, ev);
+  };
+  if (systemMessage) push(-1, "system/message", systemMessage, 0);
+  for (let i = 0; i < working.length; i++) {
+    const msg = working[i];
+    const cp = isCheckpointMessage(msg);
+    if (isHostSystemEnvelopeOnly(msg) || isPluginNotice(msg)) {
+      push(i, "user/message", {
+        turn: Math.max(1, currentTurn),
+        content: [{ type: "text", text: visibleGeminiText(msg) }],
+        source: { kind: "runtime-context" }
+      }, Math.max(1, currentTurn));
+      continue;
+    }
+    if (cp.isCheckpoint) {
+      push(i, "user/message", {
+        turn: Math.max(1, currentTurn),
+        content: [{ type: "text", text: visibleGeminiText(msg) }],
+        source: { kind: cp.native ? "compact-checkpoint" : "spine-checkpoint", compactionId: cp.compactionId || "cp-" + i }
+      }, Math.max(1, currentTurn));
+      continue;
+    }
+    if (hasFunctionResponse(msg)) {
+      for (const [partIdx, part] of (msg.parts ?? []).entries()) {
+        const response = part.functionResponse;
+        if (!response) continue;
+        const key = i + ":" + partIdx;
+        const id = pairing.responseCallByPart.get(key)?.id ?? pairing.unpairedIdByPart.get(key);
+        const text2 = formatGeminiToolResponseText(response.response ?? {}, true);
+        const isErr = isGeminiToolError(response.response);
+        push(i, "tool/result", {
+          turn: Math.max(1, currentTurn),
+          resultPartIndex: partIdx,
+          isError: isErr,
+          message: {
+            role: "tool",
+            toolCallId: id,
+            isError: isErr,
+            content: [{ type: "text", text: text2 }]
+          }
+        }, Math.max(1, currentTurn));
+      }
+      if (!isMixedToolResponse(msg)) continue;
+    }
+    if (msg.role === "model") {
+      currentTurn = Math.max(1, currentTurn);
+      const blocks = contentBlocksForGemini(msg, i, pairing);
+      push(i, "assistant/message", {
+        turn: currentTurn,
+        ...msg.interrupted === true ? { interrupted: true } : {},
+        message: { role: "assistant", content: blocks }
+      }, currentTurn);
+      continue;
+    }
+    currentTurn++;
+    push(i, "user/message", {
+      turn: currentTurn,
+      content: contentBlocksForGemini(msg, i)
+    }, currentTurn);
+  }
+  const indexBefore = /* @__PURE__ */ new Map();
+  const indexAfter = /* @__PURE__ */ new Map();
+  const pendingIds = /* @__PURE__ */ new Set();
+  let orphaned = false;
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i];
+    indexBefore.set(event.seq, !orphaned && pendingIds.size === 0 && events[i - 1]?.workingIndex !== event.workingIndex);
+    const callsInEvent = event.type === "assistant/message" ? (event.data.message?.content || []).filter((block) => block.type === "tool-call") : [];
+    const id = event.type === "tool/result" ? String(event.data.message.toolCallId || "") : "";
+    if (event.type === "tool/result") {
+      if (!pendingIds.delete(id)) orphaned = true;
+    }
+    for (const block of callsInEvent) {
+      if (!block.id || pendingIds.has(block.id)) orphaned = true;
+      else pendingIds.add(block.id);
+    }
+    indexAfter.set(event.seq, !orphaned && pendingIds.size === 0 && events[i + 1]?.workingIndex !== event.workingIndex);
+  }
+  const session = {
+    id: conversationKey,
+    surface: { nodes: events.map((e) => e.seq) },
+    eventAt: (seq) => seqToEvent.get(seq),
+    deriveEventMessage: (event) => {
+      if (!event) return null;
+      if (event.type === "assistant/message" || event.type === "tool/result") {
+        return event.data.message;
+      }
+      return { role: event.type === "system/message" ? "system" : "user", content: event.data.content };
+    },
+    _indexEventBeforeUnbalanced: (seq) => !indexBefore.get(seq),
+    _indexEventAfterUnbalanced: (seq) => !indexAfter.get(seq)
+  };
+  const calls2 = indexToolCalls(events);
+  const priced = events.map((event) => estimateDshSurfaceMessage(session.deriveEventMessage(event)));
+  const totalTokens = priced.reduce((s, n) => s + n, 0);
+  return {
+    session,
+    pairing,
+    events,
+    calls: calls2,
+    estimateMessage: estimateDshSurfaceMessage,
+    measurement: { totalTokens, nodes: events.map((e, i) => ({ seq: e.seq, tokens: priced[i] || 0 })) },
+    workingIndexOfSeq(seq) {
+      return seqToEvent.get(seq)?.workingIndex ?? -1;
+    }
+  };
+}
+
+// src/types.ts
+var RESULT_ORDINAL = Symbol("resultOrdinal");
+
+// src/economics/penro-fold.ts
+function hasFunctionResponse2(msg) {
+  return (msg.parts ?? []).some((p) => Boolean(p.functionResponse));
+}
+function isCodeAssistReminder(msg) {
+  if (msg.role !== "user" || msg.parts.length !== 1 || msg.parts[0]?.functionResponse) return false;
+  const text2 = msg.parts[0]?.text?.trim();
+  return Boolean(text2?.startsWith("The following is a <SYSTEM_MESSAGE> not actually sent by the user.") && /\r?\n\s*<SYSTEM_MESSAGE>[\s\S]+<\/SYSTEM_MESSAGE>$/.test(text2) && !text2.includes("<USER_REQUEST>"));
+}
+function isHostSystemEnvelopeOnly(msg) {
+  if (msg.role !== "user" || msg.parts.some((p) => typeof p.text !== "string" || p.functionResponse)) return false;
+  const texts = (msg.parts ?? []).filter((p) => typeof p.text === "string").map((p) => String(p.text));
+  if (!texts.length) return false;
+  const t = texts.join("\n").trim();
+  if (!t) return true;
+  if (t.includes("<USER_REQUEST>")) return false;
+  return isCodeAssistReminder(msg) || t.startsWith("<SYSTEM_MESSAGE>") && t.endsWith("</SYSTEM_MESSAGE>") || t.startsWith("<EPHEMERAL_MESSAGE>") && t.endsWith("</EPHEMERAL_MESSAGE>") || t.startsWith("<ADDITIONAL_METADATA>") && t.endsWith("</ADDITIONAL_METADATA>");
+}
+function isCheckpointMessage(msg) {
+  const raw = (msg.parts ?? []).filter((p) => typeof p.text === "string").map((p) => String(p.text)).join("\n");
+  const deletedHit = msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse2(msg) ? /^<live_compact_deleted\/>\s*\[shadow:fold:([a-f0-9-]{36}|[A-Za-z0-9_@.-]+)\]$/.exec(raw.trim()) : null;
+  if (deletedHit) {
+    return {
+      isCheckpoint: true,
+      foldId: deletedHit[1],
+      compactionId: deletedHit[1],
+      hasBackup: true,
+      isDeleted: true
+    };
+  }
+  if (msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse2(msg) && /^(?:# Resuming from a compaction(?:\r?\n|$)|<compacted-summary>|<CONTEXT_SUMMARY>[\s\S]+<\/CONTEXT_SUMMARY>$)/.test(raw.trim())) {
+    return { isCheckpoint: true, native: true };
+  }
+  if (msg.role !== "user" || hasFunctionResponse2(msg) || !raw.startsWith(CHECKPOINT_PREAMBLE) && !raw.startsWith(MARK2 + "\n") && !raw.startsWith(MARK2 + " Archived ")) {
+    return { isCheckpoint: false };
+  }
+  const cutOwner = /(?:^|\n)\[shadow:cut:([A-Za-z0-9_@.-]+)\](?:\r?\n(?:\[shadow:ingress:|无完整备份 \[)[^\]\r\n]+\])*\s*$/.exec(raw)?.[1];
+  if (cutOwner) return { isCheckpoint: true, compactionId: cutOwner, hasBackup: true };
+  const foldOwner = /(?:^|\n)\[shadow:fold:([A-Za-z0-9_@.-]+)\]\r?\n<penro_directory>/.exec(raw)?.[1] ?? /<penro_directory\s+id="fold:([^"]+)"/.exec(raw)?.[1];
+  if (foldOwner) return { isCheckpoint: true, foldId: foldOwner, compactionId: foldOwner, hasBackup: true };
+  const foldHit = /\[shadow:fold:([A-Za-z0-9_@.-]+)\]/.exec(raw);
+  const cutHit = /\[shadow:cut:([A-Za-z0-9_@.-]+)\]/.exec(raw);
+  return {
+    isCheckpoint: true,
+    foldId: foldHit?.[1],
+    compactionId: cutHit?.[1] ?? foldHit?.[1],
+    hasBackup: Boolean(cutHit || foldHit)
+  };
+}
+function serializeGeminiEvent(msg, event, pairing) {
+  if (event.type === "tool/result") {
+    const partIndex = Number(event.data.resultPartIndex);
+    const part = msg.parts[partIndex];
+    const response = part.functionResponse;
+    const call = pairing.responseCallByPart.get(event.workingIndex + ":" + partIndex);
+    return {
+      role: "tool",
+      isError: Boolean(event.data.isError),
+      toolCallId: call?.originalId || response.id?.trim() || response.name,
+      text: formatGeminiToolResponseText(response.response ?? {}),
+      ...part[RESULT_ORDINAL] !== void 0 ? { resultOrdinal: part[RESULT_ORDINAL] } : {}
+    };
+  }
+  const cp = isCheckpointMessage(msg);
+  if (cp.isCheckpoint) {
+    const raw = (msg.parts ?? []).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
+    return {
+      role: msg.role === "model" ? "assistant" : "user",
+      text: raw,
+      isCheckpoint: true,
+      foldId: cp.foldId,
+      compactionId: cp.compactionId,
+      hasBackup: cp.hasBackup,
+      ...cp.isDeleted ? { isDeleted: true } : {}
+    };
+  }
+  let text2 = "";
+  const calls2 = [];
+  const callOffsets = [];
+  for (const p of msg.parts ?? []) {
+    if (p.functionCall) {
+      const call = p.functionCall;
+      calls2.push({ id: call.id?.trim() || call.name, name: call.name, arguments: JSON.stringify(call.args ?? {}) });
+      callOffsets.push(text2.length);
+    } else if (!p.thought && p.text) {
+      if (text2 && callOffsets.at(-1) !== text2.length) text2 += "\n";
+      text2 += p.text;
+    }
+  }
+  return {
+    role: msg.role === "model" ? "assistant" : "user",
+    text: text2,
+    calls: calls2,
+    ...calls2.length && text2 ? { callOffsets } : {}
+  };
+}
+function buildSurfaceGroups(working, fingerprintFn, estimateMsgFn) {
+  const projection = createGeminiDshSession(working, "fold");
+  const { events, pairing, workingIndexOfSeq } = projection;
+  for (const event of events) {
+    const row = working[event.workingIndex];
+    if (isHostSystemEnvelopeOnly(row) && !isCodeAssistReminder(row)) event.type = "system/message";
+  }
+  const session = {
+    ...projection.session,
+    deriveEventMessage(event) {
+      const message = projection.session.deriveEventMessage(event);
+      return event.data.source ? { ...message, source: event.data.source } : message;
+    }
+  };
+  const meter = {
+    estimateMessage: projection.estimateMessage,
+    measure: () => estimateMsgFn === estimateContentTokens ? projection.measurement : {
+      nodes: events.map(({ seq, workingIndex }, i) => ({
+        seq,
+        tokens: events[i + 1]?.workingIndex === workingIndex ? 0 : estimateMsgFn(working[workingIndex])
+      }))
+    }
+  };
+  const groups = groupsOf({ ctx: { tokenMeter: meter } }, session, {
+    before: toolPairingBalancedBefore,
+    after: toolPairingBalancedAfter,
+    visibleTodoUpdates,
+    genuineUser: (_session, seq) => classifyUserEvent(session, seq).isGenuineUserBoundary
+  });
+  const result = [];
+  for (const group of groups) {
+    const startIdx = workingIndexOfSeq(group.start);
+    let endIdx = workingIndexOfSeq(group.end);
+    if (workingIndexOfSeq(group.end + 1) === endIdx) endIdx--;
+    const fps = working.slice(startIdx, endIdx + 1).map(fingerprintFn);
+    const members = group.seqs.map((seq) => session.eventAt(seq));
+    const messages = members.map((event) => serializeGeminiEvent(working[event.workingIndex], event, pairing));
+    const eventFps = members.length > fps.length ? members.map((event) => {
+      const row = working[event.workingIndex];
+      return event.type === "tool/result" ? fingerprintFn({ role: row.role, parts: [row.parts[Number(event.data.resultPartIndex)]] }) : fingerprintFn(row);
+    }) : void 0;
+    const id = group.kind === "user" ? "u" + group.id.slice(1) : group.id;
+    const startMsgFp = fps[0] ?? fingerprintFn(working[startIdx]);
+    result.push({
+      id,
+      kind: group.kind,
+      complete: group.complete,
+      tokens: group.tokens,
+      ...group.genuineUser === false && { genuineUser: false },
+      startIdx,
+      endIdx: Math.max(startIdx, endIdx),
+      startMsgFp,
+      endMsgFp: fps.at(-1) ?? startMsgFp,
+      msgFps: fps,
+      ...eventFps && { eventFps },
+      title: rangeTitle(group),
+      tool: group.tool,
+      toolCallCount: messages[0]?.calls?.length ?? 0,
+      messages
+    });
+  }
+  return result;
+}
+function buildHookOnlyPenroFoldArtifact(foldId, conversationId, stageTitle, summary, sections) {
+  const target = `fold:${foldId}`;
+  const blocks = [
+    `# Penro Stage Fold (${target})`,
+    `Session: ${conversationId}`,
+    `Stage: ${stageTitle}`,
+    `Summary: ${summary}`,
+    ""
+  ].join("\n").split("\n");
+  const catalogEntries = [];
+  const entries = sections.length ? sections : [{ title: stageTitle, summary }];
+  for (const section of entries) {
+    const lineStart = blocks.length + 1;
+    const body = section.rawNotes?.trim() ? `${section.summary}
+${section.rawNotes}` : section.summary;
+    blocks.push(...`## ${section.title}
+${body}`.split("\n"));
+    if (sections.length) blocks.push("");
+    catalogEntries.push(`- ${cue(section.title)} [${estimateTokens(body)} tok] \u2192 ${target}#L${lineStart}-L${blocks.length}`);
+  }
+  const catalogText = catalogEntries.join("\n");
+  return {
+    fullArchiveText: blocks.join("\n"),
+    catalogText,
+    directoryXml: `<penro_directory>
+${catalogText}
+</penro_directory>`
+  };
+}
+
+// src/host/official-backup.ts
+function officialTargetFor(blob, responseSha256) {
+  return "official:" + blob.createdAt + "-" + contentHash(blob.sha256 + responseSha256).slice(0, 8);
+}
+function officialEntries(store, sessionId) {
+  const own = store.updateCheckpoint?.(sessionId, (state) => state.officialBackups);
+  const entries = Array.isArray(own) ? own.filter((row) => row && typeof row === "object" && !("inheritedFrom" in row)) : [];
+  for (const grant of store.getForkLineage?.(sessionId)?.grants ?? []) {
+    if (!grant.officialTarget) continue;
+    const entry = store.updateCheckpoint?.(grant.ownerId, (state) => state.officialBackups?.find((row) => row.target === grant.officialTarget && row.refId === grant.refId && row.sha256 === grant.sha256));
+    if (entry?.responseSha256) entries.push({ ...entry, inheritedFrom: grant.ownerId });
+  }
+  return entries;
+}
+function officialBlob(store, sessionId, entry) {
+  const refId = entry.refId ?? entry.target;
+  if (!entry.inheritedFrom) return store.getScopedBlob(refId, sessionId, false);
+  if (!entry.responseSha256 || store.getScopedBlob(refId, sessionId, false)) return;
+  const blob = store.getInheritedBlob?.(sessionId, refId);
+  if (blob?.conversationId === entry.inheritedFrom && entry.target === officialTargetFor(blob, entry.responseSha256)) return blob;
+}
+function confirmOfficialBackup(store, sessionId, refId, summary) {
+  const blob = store.getScopedBlob(refId, sessionId, false);
+  if (!blob || blob.kind !== "cut" || blob.toolName !== "native-compaction" || refId !== "cut:official_" + blob.sha256.slice(0, 24)) return;
+  const responseSha256 = contentHash(summary.trim());
+  const target = officialTargetFor(blob, responseSha256);
+  store.updateCheckpoint(sessionId, (state) => {
+    const entries = state.officialBackups ??= [];
+    if (entries.some((entry) => entry.target === target)) return;
+    entries.push({ target, refId, sha256: blob.sha256, responseSha256, summarySha256: responseSha256 });
+  });
+}
+function summaryBody(text2) {
+  if (text2.trimStart().startsWith("# Resuming from a compaction")) {
+    const bodies = [...text2.matchAll(/<summary>([\s\S]*?)<\/summary>/g)];
+    if (bodies.length === 1) return bodies[0][1].trim();
+  }
+  return text2.trim().replace(/^(?:<CONTEXT_SUMMARY>|<compacted-summary>|# Resuming from a compaction\r?\n)/, "").replace(/(?:<\/CONTEXT_SUMMARY>|<\/compacted-summary>)$/, "").trim().replace(/^<summary>([\s\S]*)<\/summary>$/, "$1").trim();
+}
+function matchesOfficialSummary(entry, text2) {
+  if (entry.summarySha256 === contentHash(text2)) return true;
+  if (!entry.inheritedFrom || !entry.responseSha256) return false;
+  const tagged = tagOfficialSummary({ summary: [""] }, "official-" + entry.target.slice(9) + ".txt");
+  const pointer = tagged.summary[1];
+  if (!pointer || typeof pointer === "string") return false;
+  const footer = "\n" + pointer.text + "\n";
+  const end = text2.lastIndexOf(footer);
+  if (end < 0 || !/^(?:<\/CONTEXT_SUMMARY>|<\/compacted-summary>)?\s*$/.test(text2.slice(end + footer.length))) return false;
+  return contentHash(summaryBody(text2.slice(0, end) + text2.slice(end + footer.length))) === entry.responseSha256;
+}
+function projectOfficialBackups(store, sessionId, contents) {
+  const checkpoints = contents.filter((message) => isCheckpointMessage(message).native);
+  if (!checkpoints.length) return false;
+  const entries = officialEntries(store, sessionId);
+  if (!entries?.length) return false;
+  let changed = false;
+  for (const message of checkpoints) {
+    const part = message.parts[0];
+    if (!part.text || part.thought || part.thoughtSignature) continue;
+    const hash = contentHash(summaryBody(part.text));
+    const matching = entries.filter((row) => row.responseSha256 === hash);
+    if (matching.length > 1 && matching.some((row) => row.inheritedFrom)) continue;
+    const entry = matching.at(-1);
+    if (!entry?.refId || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) continue;
+    const blob = officialBlob(store, sessionId, entry);
+    if (!blob || blob.sha256 !== entry.sha256 || blob.toolName !== "native-compaction") continue;
+    const tagged = tagOfficialSummary({ summary: [part.text] }, "official-" + entry.target.slice(9) + ".txt");
+    const pointer = tagged.summary[1];
+    if (!pointer || typeof pointer === "string") continue;
+    const closing = /(?:<\/CONTEXT_SUMMARY>|<\/compacted-summary>)\s*$/.exec(part.text);
+    const end = closing?.index ?? part.text.length;
+    part.text = part.text.slice(0, end) + "\n" + pointer.text + "\n" + part.text.slice(end);
+    changed = true;
+    const summarySha256 = contentHash(part.text);
+    if (!entry.inheritedFrom && entry.summarySha256 !== summarySha256) {
+      store.updateCheckpoint(sessionId, (state) => {
+        const current3 = state.officialBackups?.find((row) => row.target === entry.target && row.sha256 === entry.sha256);
+        if (current3) current3.summarySha256 = summarySha256;
+      });
+    }
+  }
+  return changed;
+}
+
+// src/host/dsh-shadow.ts
+import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
+var directories = new AsyncLocalStorage3();
+function withShadowDirectory(directory4, run2) {
+  return directories.run(directory4?.trim() ? directory4 : void 0, run2);
+}
+function shadowDirectory3() {
+  return directories.getStore() ?? resolveSpineHome();
+}
+
+// src/host/ingress-vault.ts
+function archive(engine2, _agent, target, text2, metadata) {
+  engine2.stage(target, text2, metadata.lengths, metadata);
+}
+
+// src/host/fold-vault.ts
+var vaultScope = new AsyncLocalStorage4();
+function runWithFoldVaultScope(scope, fn) {
+  const full = { ...scope, staged: [] };
+  const value = vaultScope.run(full, fn);
+  return { value, staged: full.staged };
+}
+function parseMetaJson(metaJson) {
+  try {
+    const value = JSON.parse(metaJson);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readGroups(scope) {
+  try {
+    const raw = scope.store.getSessionState(scope.conversationId).surfaceGroupsJson;
+    if (!raw) return void 0;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function looksLikeIngressPreview(toolCallId, text2) {
+  return text2.includes(`[shadow:ingress:${toolCallId}]
+[Live Compact ingress preview:`) || text2.includes(`[shadow:${toolCallId}]
+[Live Compact ingress preview:`);
+}
+function getLineage(scope) {
+  if (typeof scope.store.getForkLineage !== "function") return void 0;
+  try {
+    const lineage = scope.store.getForkLineage(scope.conversationId);
+    if (!lineage || !Number.isSafeInteger(lineage.boundary) || lineage.boundary < 0 || !Array.isArray(lineage.grants)) {
+      return void 0;
+    }
+    return lineage;
+  } catch {
+    return void 0;
+  }
+}
+function exactGrant(lineage, refId) {
+  if (!lineage) return void 0;
+  const matches2 = lineage.grants.filter((grant2) => grant2.refId === refId);
+  if (matches2.length !== 1) return void 0;
+  const grant = matches2[0];
+  if (!Number.isSafeInteger(grant.step) || grant.step < 0 || grant.step >= lineage.boundary) return void 0;
+  return grant;
+}
+function loadVerifiedInherited(scope, refId, grant) {
+  if (typeof scope.store.getInheritedBlob !== "function") return void 0;
+  let blob;
+  try {
+    blob = scope.store.getInheritedBlob(scope.conversationId, refId);
+  } catch {
+    return void 0;
+  }
+  if (!blob || blob.refId !== refId) return void 0;
+  const expectedOwner = scope.store.resolveCanonicalSessionId ? scope.store.resolveCanonicalSessionId(grant.ownerId) : grant.ownerId;
+  if (blob.conversationId !== expectedOwner || blob.sha256 !== grant.sha256 || contentHash(blob.metaJson) !== grant.metaSha256) return void 0;
+  const meta = parseMetaJson(blob.metaJson);
+  if (!meta || meta.officialBackup === true) return void 0;
+  if (typeof meta.preview === "string" && meta.preview === blob.rawText) return void 0;
+  if (refId.startsWith("ingress:") && looksLikeIngressPreview(refId.slice(8), blob.rawText)) return void 0;
+  if (refId.startsWith("raw:") && !isForkRawOriginal(blob, grant.step)) return void 0;
+  return { blob, meta };
+}
+function backupOwner(record2, text2, fallback) {
+  const owner = typeof record2.sid === "string" && record2.sid ? record2.sid : fallback;
+  if (!text2.startsWith("# spine-session " + owner + "\n")) denied();
+  return owner;
+}
+function confirmedBackups(scope) {
+  const entries = officialEntries(scope.store, scope.conversationId);
+  return entries.filter((entry) => entry && typeof entry.target === "string" && isOfficialTarget(entry.target) && typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256) && typeof entry.summarySha256 === "string" && /^[a-f0-9]{64}$/.test(entry.summarySha256));
+}
+function officialBackup(scope, entry, stored) {
+  if (entry.refId !== void 0 && entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) denied();
+  const refId = entry.refId ?? entry.target;
+  const blob = stored ?? officialBlob(scope.store, scope.conversationId, entry);
+  const owner = entry.inheritedFrom ?? scope.store.resolveCanonicalSessionId?.(scope.conversationId) ?? scope.conversationId;
+  if (!blob || blob.refId !== refId || blob.kind !== "cut" || blob.conversationId !== owner || blob.sha256 !== entry.sha256 || entry.refId !== void 0 && blob.toolName !== "native-compaction") denied();
+  const meta = parseMetaJson(blob.metaJson);
+  if (!meta || meta.target !== refId || meta.sha256 !== entry.sha256) denied();
+  return { record: meta, text: blob.rawText, source: entry.target, owner: backupOwner(meta, blob.rawText, owner) };
+}
+function checkpointTarget(message) {
+  if (message?.role !== "user" || !message.hasBackup || message.isCheckpoint === false) return void 0;
+  if (message.foldId) {
+    if (message.foldId === "index" || !validArchiveId("fold", message.foldId)) return void 0;
+    return { refId: "fold:" + message.foldId, rowTarget: "fold:" + message.foldId + ":catalog" };
+  }
+  if (message.compactionId && validArchiveId("cut", message.compactionId)) {
+    return { refId: "cut:" + message.compactionId, rowTarget: "cut:" + message.compactionId };
+  }
+  return void 0;
+}
+function cutSource(key) {
+  return { kind: "spine-checkpoint", compactionId: key.slice(4), backupName: "cut-0-" + contentHash(key).slice(0, 8) + ".txt" };
+}
+function summaryEvent(target) {
+  return { summary: [{ type: "text", text: "[shadow:" + target + "]" }] };
+}
+function addCheckpoint(view2, group, target) {
+  const line = view2.surface.nodes.length + 1;
+  let seq = Number(group.id.slice(1));
+  if (!Number.isSafeInteger(seq) || seq < 0 || view2.events.has(seq)) seq = line;
+  while (view2.events.has(seq)) seq++;
+  const content2 = [{ type: "text", text: "" }, { type: "text", text: group.title }];
+  const key = target.replace(/:catalog$/, "");
+  if (group.id !== "x" + String(seq).padStart(6, "0") || key !== storageTarget(key)) {
+    view2.labels.set(line, { id: group.id, target });
+  }
+  if (key.startsWith("official:")) {
+    const ref = Number.MAX_SAFE_INTEGER - line;
+    view2.addEvent(ref, "compaction/summary", summaryEvent(key));
+    view2.addEvent(seq, "user/message", { content: content2 }, true, [ref]);
+    return;
+  }
+  const source = key.startsWith("fold:") ? { kind: "spine-fold", foldId: storageTarget(key).slice(5) } : cutSource(key);
+  view2.addEvent(seq, "user/message", { source, content: content2 }, true);
+}
+function readFoldIndex(scope) {
+  const groups = readGroups(scope);
+  if (!groups) throw Error("Checkpoint index unavailable: session history has not been projected");
+  const cards = new Set(scope.store.listCuts(scope.conversationId).map((c) => c.cardText));
+  const view2 = new VaultStorage(scope.conversationId);
+  const listed = /* @__PURE__ */ new Set();
+  const lineage = getLineage(scope);
+  let official;
+  for (const group of groups) {
+    if (group.kind !== "summary") continue;
+    const messages = group.messages ?? [];
+    for (let index = 0; index < messages.length; index++) {
+      const message = messages[index];
+      if (message?.role === "user" && message.isCheckpoint && !message.foldId && !message.compactionId && typeof message.text === "string" && message.text.includes("[shadow:official:")) {
+        official ??= confirmedBackups(scope);
+        const target2 = officialIndexTarget([message.text]);
+        const entry = official.find((item) => item.target === target2 && matchesOfficialSummary(item, message.text));
+        if (!entry || listed.has(entry.target)) continue;
+        try {
+          officialBackup(scope, entry);
+        } catch {
+          continue;
+        }
+        listed.add(entry.target);
+        addCheckpoint(view2, group, entry.target);
+        continue;
+      }
+      const target = checkpointTarget(message);
+      if (!target || listed.has(target.refId)) continue;
+      const grant = exactGrant(lineage, target.refId);
+      const local = scope.store.getScopedBlob(target.refId, scope.conversationId, false);
+      if (local && (grant || index !== 0 || !cards.has(message.text))) continue;
+      const blob = local ?? (grant && loadVerifiedInherited(scope, target.refId, grant)?.blob);
+      if (!blob) continue;
+      const meta = parseMetaJson(blob.metaJson);
+      if (!meta || meta.officialBackup === true) continue;
+      try {
+        if (message.foldId) {
+          if (typeof meta.catalog !== "string") continue;
+        } else backupOwner(meta, blob.rawText, blob.conversationId);
+      } catch {
+        continue;
+      }
+      listed.add(target.refId);
+      addCheckpoint(view2, group, target.rowTarget);
+    }
+  }
+  return view2;
+}
+function projectedResults(scope, key) {
+  return (readGroups(scope) ?? []).flatMap((group) => group.messages ?? []).map((message, i) => ({ message, seq: i + 1 })).filter((entry) => entry.message.role === "tool" && entry.message.toolCallId === key);
+}
+function boundPreview(meta, results, selected) {
+  const { text: text2, resultOrdinal } = selected.message;
+  if (!meta || meta.preview !== text2) return false;
+  if (meta.previewSha256 !== void 0 && meta.previewSha256 !== contentHash(text2)) denied();
+  const ordinal = meta.resultOrdinal;
+  if (ordinal !== void 0) {
+    if (typeof ordinal !== "number" || !Number.isSafeInteger(ordinal) || ordinal < 0) denied();
+    return ordinal === (resultOrdinal ?? results.indexOf(selected));
+  }
+  if (meta.source === "bridge" && meta.resultFrom !== void 0) {
+    const from = meta.resultFrom;
+    if (typeof from !== "number" || !Number.isSafeInteger(from) || from < 0) denied();
+    if (results.length > 1) return results.find((result) => result.seq - 1 >= from) === selected;
+  }
+  return results.find((result) => result.message.text === text2) === selected;
+}
+function archivedStep(record2) {
+  if (record2.source === "bridge") return void 0;
+  const { stepIdx, resultFrom } = record2;
+  if (stepIdx !== void 0 && resultFrom !== void 0 && stepIdx !== resultFrom) return void 0;
+  const step = stepIdx === void 0 ? resultFrom : stepIdx;
+  return typeof step === "number" && Number.isSafeInteger(step) && step >= 0 ? step : void 0;
+}
+function archivedSequence(record2) {
+  if (record2.source !== "bridge") return archivedStep(record2);
+  const { resultSeq, resultFrom, resultOrdinal } = record2;
+  if (record2.stepIdx !== void 0 || typeof resultFrom !== "number" || !Number.isSafeInteger(resultFrom) || resultFrom < 0 || typeof resultOrdinal !== "number" || !Number.isSafeInteger(resultOrdinal) || resultOrdinal < 0) return;
+  return typeof resultSeq === "number" && Number.isSafeInteger(resultSeq) && resultSeq > 0 ? resultSeq : void 0;
+}
+function sameArchivedEvent(a, b) {
+  if (a.source === "bridge" && a.reason === "append-only-pressure" && b.source !== "bridge") {
+    return b.rawToolResult === true && a.hookStepIdx !== void 0 && a.hookStepIdx === b.stepIdx && a.hookStepIdx === archivedStep(b) && typeof a.rawCallBinding === "string" && /^[a-f0-9]{64}$/.test(a.rawCallBinding) && a.rawCallBinding === b.rawCallBinding;
+  }
+  if (a.source === "bridge" || b.source === "bridge") {
+    return a.source === "bridge" && b.source === "bridge" && typeof a.resultFrom === "number" && Number.isSafeInteger(a.resultFrom) && a.resultFrom >= 0 && typeof a.resultOrdinal === "number" && Number.isSafeInteger(a.resultOrdinal) && a.resultOrdinal >= 0 && a.resultFrom === b.resultFrom && a.resultOrdinal === b.resultOrdinal && (a.resultSeq === void 0 || b.resultSeq === void 0 || a.resultSeq === b.resultSeq);
+  }
+  const step = archivedStep(a);
+  return step !== void 0 && step === archivedStep(b);
+}
+function archivedParentSequence(records, grant, boundary) {
+  let position;
+  for (const blob of records) {
+    const meta = parseMetaJson(blob.metaJson);
+    if (!meta) denied();
+    if (meta.source !== "bridge") continue;
+    const childSeq = archivedSequence(meta);
+    const evidence = meta.inheritedResult;
+    const callId = grant.refId.slice(grant.refId.indexOf(":") + 1);
+    const bound = blob.refId === "ingress:" + callId ? blob.kind === "ingress" && typeof meta.preview === "string" && meta.previewSha256 === contentHash(meta.preview) : parseRawToolRef(blob.refId)?.resultSeq === childSeq;
+    if (childSeq === void 0 || !bound || !Number.isSafeInteger(meta.resultOrdinal) || meta.resultOrdinal === 0 || !evidence || typeof evidence !== "object" || Array.isArray(evidence)) denied();
+    const link = evidence;
+    const seq = link.resultSeq;
+    if (link.refId !== grant.refId || link.ownerId !== grant.ownerId || link.step !== grant.step || link.sha256 !== grant.sha256 || link.metaSha256 !== grant.metaSha256 || link.boundary !== boundary || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1 || seq >= childSeq || position !== void 0 && seq !== position) denied();
+    position = seq;
+  }
+  return position ?? grant.step;
+}
+function localOriginals(scope, key) {
+  const primary = scope.store.getScopedBlob(key, scope.conversationId, false);
+  const records = scope.store.listRawToolResults(scope.conversationId, key);
+  if (!primary && records.some((blob) => blob.refId === "raw:" + key)) denied();
+  if (primary?.refId === "ingress:" + key) records.unshift(primary);
+  return records;
+}
+function resolveUnprojectedTool(scope, spec, parent) {
+  const records = localOriginals(scope, spec.key);
+  const primary = records[0];
+  const parentSeq = parent && archivedParentSequence(records, parent.grant, parent.boundary);
+  if (parent) records.unshift(parent.blob);
+  const candidates = [];
+  for (const blob of records) {
+    const record2 = parseMetaJson(blob.metaJson);
+    if (!record2) denied();
+    const step = blob === parent?.blob ? parentSeq : archivedSequence(record2);
+    if (parent && blob !== parent.blob && record2.source !== "bridge" && (step === void 0 || step < parent.boundary || blob.refId.startsWith("raw:") && (record2.stepIdx !== step || !isForkRawOriginal(blob, step)))) denied();
+    const first = candidates[parent ? 1 : 0];
+    if (first && first.source === "ingress:" + spec.key && blob.refId.startsWith("raw:") && first.text === blob.rawText && sameArchivedEvent(first.record, record2)) {
+      if (step !== void 0) first.steps.add(step);
+      continue;
+    }
+    const steps = /* @__PURE__ */ new Set();
+    if (step !== void 0) steps.add(step);
+    candidates.push({ text: blob.rawText, source: blob.refId, record: record2, step, steps });
+  }
+  if (spec.resultSeq === void 0 && candidates.length > 1) {
+    const byStep = /* @__PURE__ */ new Map();
+    for (const { steps } of candidates) {
+      for (const step of steps) byStep.set(step, (byStep.get(step) ?? 0) + 1);
+    }
+    const targets = [...byStep.keys()].filter((step) => byStep.get(step) === 1).sort((a, b) => a - b).slice(-8).map((step) => spec.key + "#S" + step);
+    const hint2 = targets.length ? "select a result by sequence: " + targets.join(", ") : primary?.refId === "ingress:" + spec.key ? "no unique stored sequence; use ingress:" + spec.key + " for the ingress result" : "no unique stored sequence";
+    throw Error("Ambiguous tool call ID; " + hint2);
+  }
+  const matches2 = candidates.filter((entry) => spec.resultSeq === void 0 || entry.steps.has(spec.resultSeq));
+  if (matches2.length !== 1) denied();
+  const selected = matches2[0];
+  const source = selected.source.startsWith("raw:") && selected.step !== void 0 ? "raw:" + selected.step : selected.source;
+  return { text: selected.text, source, record: selected.record, seq: selected.step };
+}
+function resolveBareTool(scope, spec, results = projectedResults(scope, spec.key)) {
+  if (spec.resultSeq === void 0 && results.length > 1) {
+    const targets = results.slice(-8).map((r) => spec.key + "#S" + r.seq);
+    throw Error("Ambiguous tool call ID; select a result by sequence: " + targets.join(", "));
+  }
+  const selected = spec.resultSeq !== void 0 ? results.find((entry) => entry.seq === spec.resultSeq) : results.length === 1 ? results[0] : void 0;
+  if (results.length && !selected) denied();
+  const refId = "ingress:" + spec.key;
+  const rawId = "raw:" + spec.key;
+  const lineage = getLineage(scope);
+  const grant = exactGrant(lineage, refId);
+  const rawGrant = exactGrant(lineage, rawId);
+  if (grant && rawGrant) denied();
+  const inherited = grant ? loadVerifiedInherited(scope, refId, grant) : void 0;
+  if (grant && !inherited) denied();
+  const inheritedRaw = rawGrant ? loadVerifiedInherited(scope, rawId, rawGrant) : void 0;
+  if (rawGrant && !inheritedRaw) denied();
+  if (selected) {
+    const localBlob = scope.store.getScopedBlob(refId, scope.conversationId, false);
+    const localMeta = localBlob ? parseMetaJson(localBlob.metaJson) : void 0;
+    const text2 = selected.message.text;
+    if (inheritedRaw) {
+      const localRaw = scope.store.listRawToolResults(scope.conversationId, spec.key);
+      if (spec.resultSeq === void 0 && (localRaw.length || localBlob)) denied();
+      if (text2 === inheritedRaw.blob.rawText) {
+        if (results.filter((entry) => entry.message.text === text2).length !== 1 || localRaw.some((blob) => blob.rawText === text2) || localBlob?.rawText === text2 || localMeta?.preview === text2) denied();
+        return { text: text2, source: "raw:" + selected.seq };
+      }
+    }
+    const inheritedMatch = boundPreview(inherited?.meta, results, selected);
+    const localMatch = boundPreview(localMeta, results, selected);
+    if (localMeta?.preview === text2 && inherited?.meta.preview === text2) {
+      throw Error("Ambiguous tool result; select a distinct archived target");
+    }
+    if (inheritedMatch && inherited) {
+      return { text: inherited.blob.rawText, source: refId, record: inherited.meta };
+    }
+    if (localBlob && localMatch) {
+      return { text: localBlob.rawText, source: refId, record: localMeta };
+    }
+    if (results.length > 1) return { text: text2 };
+    if (looksLikeIngressPreview(spec.key, text2)) denied();
+    if (localBlob?.rawText === text2) return { text: text2, source: refId };
+    const raw = scope.store.listRawToolResults(scope.conversationId, spec.key);
+    if (!raw.some((blob) => blob.rawText === text2)) denied();
+    return { text: text2, source: "raw:" + selected.seq };
+  }
+  const original2 = inherited ?? inheritedRaw;
+  const origin = grant ?? rawGrant;
+  if (original2 && origin && lineage) {
+    return resolveUnprojectedTool(scope, spec, {
+      blob: original2.blob,
+      grant: origin,
+      boundary: lineage.boundary
+    });
+  }
+  return resolveUnprojectedTool(scope, spec);
+}
+function resolveRawReadTarget(store, conversationId, raw) {
+  const ref = parseRawToolRef(raw.refId);
+  if (!ref) return void 0;
+  const key = ref.id;
+  try {
+    const scope = { store, conversationId, staged: [] };
+    const results = projectedResults(scope, key);
+    const meta = parseMetaJson(raw.metaJson);
+    if (!meta) return;
+    let visible = results.filter((entry) => entry.message.text === raw.rawText);
+    if (visible.length > 1 && meta.source === "bridge" && archivedSequence(meta) !== void 0) {
+      visible = visible.filter((entry) => entry.message.resultOrdinal === meta.resultOrdinal);
+    }
+    if (results.length && visible.length !== 1) return void 0;
+    const owner = store.resolveCanonicalSessionId?.(conversationId) ?? conversationId;
+    const lineage = getLineage(scope);
+    const grant = exactGrant(lineage, "raw:" + key) ?? exactGrant(lineage, "ingress:" + key);
+    if (raw.conversationId !== owner) {
+      if (!grant || grant.refId !== raw.refId || grant.ownerId !== raw.conversationId || grant.sha256 !== raw.sha256) return void 0;
+    }
+    let target = key;
+    const forkCollision = grant && (store.getScopedBlob(key, conversationId, false) || store.listRawToolResults(conversationId, key).length);
+    if (results.length > 1 || results.length && forkCollision) {
+      target += "#S" + visible[0].seq;
+    } else if (!results.length && (forkCollision || ref.step !== void 0 || ref.resultSeq !== void 0 || store.getScopedBlob("ingress:" + key, conversationId, false) || store.listRawToolResults(conversationId, key).length > 1)) {
+      let step = archivedSequence(meta);
+      if (raw.conversationId !== owner && grant && lineage) {
+        step = archivedParentSequence(localOriginals(scope, key), grant, lineage.boundary);
+      }
+      if (step !== void 0) target += "#S" + step;
+    }
+    const result = resolveBareTool(scope, parseArchiveTargetSpec(target), results);
+    return result.text === raw.rawText ? target : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function archiveBatch(_engine, agent, items, verify) {
+  const scope = vaultScope.getStore();
+  if (!scope || scope.conversationId !== agent.session.id) denied();
+  const seen = /* @__PURE__ */ new Set();
+  const batch = items.map(({ target, text: text2, extra }) => {
+    if (!target || target.startsWith("official:") || target.startsWith("cut:official_") || target.endsWith(":catalog") || seen.has(target) || scope.staged.some((w) => w.refId === target)) denied();
+    seen.add(target);
+    if (typeof text2 !== "string" || !text2.isWellFormed() || text2.includes("\0")) denied();
+    if (!extra || typeof extra !== "object" || Array.isArray(extra)) denied();
+    const meta = {
+      ...extra,
+      sid: scope.conversationId,
+      target,
+      sha256: contentHash(text2),
+      bytes: Buffer.byteLength(text2)
+    };
+    return { refId: target, conversationId: scope.conversationId, rawText: text2, meta };
+  });
+  verify();
+  scope.staged.push(...batch);
+}
+function loadArchive2(session, target) {
+  const id = typeof session === "string" ? session : session.id;
+  const scope = vaultScope.getStore();
+  if (!scope || scope.conversationId !== id || target.trim().startsWith("official:")) denied();
+  return loadScopedArchive(scope, target);
+}
+function loadScopedArchive(scope, target) {
+  const pending = scope.staged.find((write) => write.refId === target);
+  if (pending) return verifyLoaded(pending.meta, pending.rawText, pending.refId);
+  const blob = scope.store.getScopedBlob(target, scope.conversationId, false);
+  if (!blob) denied();
+  const record2 = parseMetaJson(blob.metaJson);
+  if (!record2) denied();
+  if (record2.officialBackup === true) {
+    const entry = confirmedBackups(scope).find((item) => !item.inheritedFrom && item.refId === blob.refId && item.sha256 === blob.sha256);
+    if (!entry) denied();
+    return officialBackup(scope, entry, blob);
+  }
+  return verifyLoaded(record2, blob.rawText, blob.refId);
+}
+function verifyLoaded(record2, text2, source) {
+  if (typeof record2.sha256 === "string" && record2.sha256 !== contentHash(text2)) denied();
+  if (typeof record2.bytes === "number" && record2.bytes !== Buffer.byteLength(text2)) denied();
+  return { record: record2, text: text2, source };
+}
+function projectTool(scope, spec) {
+  const view2 = new VaultStorage(scope.conversationId);
+  const results = projectedResults(scope, spec.key);
+  const add2 = (seq2, text2) => view2.addEvent(seq2, "tool/result", {
+    message: { toolCallId: spec.key, content: [{ type: "text", text: text2 }] }
+  }, true);
+  for (const { seq: seq2, message } of results) add2(seq2, message.text);
+  const selected = spec.resultSeq === void 0 ? results[0] : results.find((r) => r.seq === spec.resultSeq);
+  if (results.length && (!selected || results.length > 1 && spec.resultSeq === void 0)) return view2;
+  const result = resolveBareTool(scope, spec, results);
+  const seq = selected?.seq ?? spec.resultSeq ?? result.seq ?? 0;
+  const original2 = selected?.message.text ?? (typeof result.record?.preview === "string" ? result.record.preview : result.text);
+  if (!selected) add2(seq, original2);
+  if (result.source?.startsWith("ingress:")) {
+    view2.addArchive(result.source, result.text, {
+      ...result.record,
+      resultFrom: seq,
+      previewSha256: result.record?.previewSha256 ?? contentHash(original2)
+    });
+  } else if (result.source) {
+    view2.raw = { toolCallId: spec.key, text: result.text };
+    view2.source = result.source;
+    if (results.length > 1) view2.surface.nodes.length = 0;
+  }
+  return view2;
+}
+function resolveArchive(scope, spec) {
+  const { key, catalog } = spec;
+  if (key === "fold:index") {
+    if (catalog) denied();
+    return readFoldIndex(scope);
+  }
+  if (!key.includes(":")) return projectTool(scope, spec);
+  if (key.startsWith("official:")) {
+    const matches2 = confirmedBackups(scope).filter((item) => item.target === key);
+    if (matches2.length !== 1) denied();
+    const entry = matches2[0];
+    const backup = officialBackup(scope, entry);
+    const view3 = new VaultStorage(backup.owner);
+    view3.addEvent(0, "compaction/summary", summaryEvent(entry.target));
+    view3.addBackup("official-" + key.slice(9) + ".txt", backup.owner, backup.text);
+    return view3;
+  }
+  const grant = exactGrant(getLineage(scope), key);
+  const inherited = grant && loadVerifiedInherited(scope, key, grant);
+  if (grant && !inherited) denied();
+  if (inherited && scope.store.getScopedBlob(key, scope.conversationId, false)) {
+    throw Error("Ambiguous archive target in the current and inherited history");
+  }
+  const data = inherited ? { record: inherited.meta, text: inherited.blob.rawText, source: key } : loadScopedArchive(scope, key);
+  const owner = inherited?.blob.conversationId ?? scope.conversationId;
+  if (key.startsWith("cut:")) {
+    const sid = backupOwner(data.record, data.text, owner);
+    const view3 = new VaultStorage(sid);
+    const source = cutSource(key);
+    view3.addEvent(0, "user/message", { source });
+    view3.addBackup(source.backupName, sid, data.text);
+    view3.source = data.source;
+    return view3;
+  }
+  if (catalog && typeof data.record.catalog !== "string") denied();
+  const view2 = new VaultStorage(owner);
+  view2.addArchive(key, data.text, data.record);
+  view2.source = data.source;
+  return view2;
+}
+function readArchive2(session, args, estimate, _origin, onContent) {
+  const scope = vaultScope.getStore();
+  if (!scope || scope.conversationId !== session.id) denied();
+  const spec = parseArchiveTargetSpec(args.target);
+  return readUpstreamArchivePage(() => resolveArchive(scope, spec), { ...args, target: spec.normalized }, estimate, onContent);
+}
+function recordHybridStats() {
+}
+
+// src/upstream/penro-fold.js
+import { randomUUID as randomUUID4 } from "node:crypto";
+
+// src/upstream/penro-inheritance.js
+import { isDeepStrictEqual } from "node:util";
+function unavailable(missing = false) {
+  const error = Error("Inherited archive unavailable: could not verify an original result or checkpoint in the fork prefix");
+  if (missing) error.code = "ENOENT";
+  throw error;
+}
+function matches(event, kind, id, events) {
+  if (kind === "official") {
+    if (event.type !== "user/message" || event.data.source?.kind !== "compact-checkpoint") return false;
+    const summary = events[event.seq - 1];
+    if (summary?.type !== "compaction/summary" || !Array.isArray(summary.data?.summary)) return false;
+    const footer = summary.data.summary.at(-1)?.text;
+    return typeof footer === "string" && footer.startsWith(`[shadow:official:${id}]
+[Live Compact official backup:`) && Array.isArray(event.data.content) && event.data.content.some((block) => block?.text === footer);
+  }
+  if (kind === "cut" || kind === "fold") {
+    if (event.type !== "user/message") return false;
+    const source = event.data.source;
+    return kind === "fold" ? source?.kind === "spine-fold" && source.foldId === id : source?.kind === "spine-checkpoint" && source.compactionId === id;
+  }
+  return event.type === "tool/result" && event.data.message.toolCallId === id;
+}
+async function sameEvent(source, event, summary) {
+  if (!source?.readEvents || source.header?.origin === "subagent" || source.seq <= event.seq) return false;
+  if (summary && source.inheritedEventCount === event.seq) return false;
+  const originals = await source.readEvents(summary?.seq ?? event.seq, event.seq + 1);
+  return isDeepStrictEqual(originals, summary ? [summary, event] : [event]);
+}
+async function originalOwner(engine2, child, event, signal, summary) {
+  const sessions = engine2.hostService("sessions");
+  const visited = /* @__PURE__ */ new Set([child.id]);
+  let current3 = child;
+  while (event.seq < current3.inheritedEventCount) {
+    signal?.throwIfAborted();
+    if (!current3.header?.isSeeded || current3.header.origin === "subagent") unavailable();
+    const parent = current3.header.parentSession;
+    if (parent === void 0) {
+      let owner;
+      for (const candidate of sessions?.list?.() ?? []) {
+        signal?.throwIfAborted();
+        if (visited.has(candidate.id) || candidate.header?.cwd !== child.header.cwd || !Number.isSafeInteger(candidate.inheritedEventCount) || candidate.inheritedEventCount > event.seq) continue;
+        if (await sameEvent(candidate, event, summary)) {
+          if (owner) unavailable();
+          owner = candidate;
+        }
+      }
+      if (!owner) unavailable(true);
+      current3 = owner;
+      break;
+    }
+    if (!validId2(parent) || parent === "." || visited.has(parent)) unavailable();
+    visited.add(parent);
+    current3 = sessions?.get?.(parent) ?? await engine2.hostService("sessionData")?.open?.(parent, { mode: "read", signal });
+    if (!current3) unavailable(true);
+    if (current3.header?.id !== parent || !Number.isSafeInteger(current3.inheritedEventCount) || !await sameEvent(current3, event, summary)) unavailable();
+  }
+  const id = current3.header.id;
+  if (!validId2(id) || id === child.id || id === ".") unavailable();
+  return id;
+}
+async function inheritedSource(engine2, session, target, signal) {
+  const limit = session.inheritedEventCount;
+  const { key, resultSeq } = archiveTarget(target) ?? {};
+  if (!limit || !key) return;
+  const match = /^(?:(ingress|cut|fold|official):)?([^:#]+)(:catalog)?$/.exec(key);
+  if (!match) return;
+  const [, kind, id, catalog] = match;
+  if (!validArchiveId(kind ?? "ingress", id) || catalog && kind !== "fold") return;
+  if (kind === "official" && !/^[0-9]+-[a-f0-9]{8}$/.test(id)) return;
+  if (kind === "fold" && id === "index") return;
+  if (!session.header?.isSeeded || !Number.isSafeInteger(limit) || limit < 1 || limit >= session.seq) unavailable();
+  const revision = session.seq;
+  const events = await session.readEvents(0, revision);
+  const candidates = events.filter((e) => matches(e, kind, id, events));
+  const inherited = candidates.filter((e) => e.seq < limit);
+  if (!inherited.length) return;
+  if (resultSeq !== void 0 && candidates.some((e) => e.seq === resultSeq && e.seq >= limit)) return;
+  const [event] = inherited;
+  if (inherited.length !== 1 || (resultSeq === void 0 ? candidates.length !== 1 : event.seq !== resultSeq))
+    unavailable();
+  if (events[limit]?.type !== "session/end-seed" || !events[limit].data.inherited) unavailable();
+  const message = event.type === "tool/result" ? event.data.message : event.data;
+  if (!message.id || events[event.seq] !== event) unavailable();
+  let summary;
+  if (event.type === "user/message") {
+    const price = events[event.seq - 1];
+    const refs = event.sourceEventSeqs;
+    const seqs = price?.data?.shadowedSeqs;
+    if (event.surfaceOp?.op !== "replace" || !Array.isArray(refs) || !Array.isArray(seqs) || !seqs.length || !["compaction/prune", "compaction/summary"].includes(price.type) || refs.at(-seqs.length - 1) !== price.seq || !seqs.every((seq, i) => Number.isSafeInteger(seq) && seq >= 0 && seq < price.seq && seq === refs.at(i - seqs.length)))
+      unavailable();
+    if (kind === "official") {
+      const { compactionId, shadowedRange } = price.data;
+      if (price.seq !== event.seq - 1 || typeof compactionId !== "string" || !compactionId || compactionId !== message.source.compactionId || !shadowedRange || shadowedRange?.start !== event.surfaceOp.startSeq || shadowedRange?.end !== event.surfaceOp.endSeq) unavailable();
+      summary = price;
+    }
+  }
+  try {
+    const id2 = await originalOwner(engine2, session, event, signal, summary);
+    signal?.throwIfAborted();
+    if (session.seq !== revision || engine2.disposed || engine2.standDown()) unavailable();
+    return { id: id2, event: summary ?? event, target };
+  } catch (error) {
+    signal?.throwIfAborted();
+    unavailable(error.code === "ENOENT");
+  }
+}
+
+// src/upstream/penro-presets.js
+var DEFAULT_ACTIVE_WORK_HYSTERESIS = 2;
+var fidelityContract = [
+  "Preserve the latest request and all binding constraints.",
+  "Keep exact names, numbers, units and source references.",
+  "Distinguish observations from assumptions and proposals.",
+  "Record unresolved questions, failures and next actions.",
+  "Check original evidence before correcting a fact."
+].join("\n");
+function resolvePreset(value = process.env.PENRO_PRESET ?? "latest") {
+  if (value === "vnext") return "latest";
+  if (value === "latest" || value === "paper-v1" || value === "experimental") return value;
+  throw Error("Unknown preset. Choose latest, vnext, experimental or paper-v1.");
+}
+function policySettings(options = {}, defaultLambda = 1) {
+  const preset = resolvePreset(options.preset);
+  if (preset === "paper-v1")
+    return { preset, lambda: 1, activeWorkHysteresis: DEFAULT_ACTIVE_WORK_HYSTERESIS, rentCost: void 0 };
+  const { lambda, conservatism, rentCost, activeWorkHysteresis = DEFAULT_ACTIVE_WORK_HYSTERESIS } = options;
+  if (!Number.isFinite(activeWorkHysteresis) || activeWorkHysteresis <= 0)
+    throw Error("Invalid activeWorkHysteresis: expected a positive finite number");
+  if (lambda !== void 0 && conservatism !== void 0 && lambda !== conservatism)
+    throw Error("Conflicting conservatism and lambda");
+  const multiplier = conservatism ?? lambda ?? defaultLambda;
+  if (!Number.isFinite(multiplier) || multiplier <= 0) throw Error("Invalid conservatism");
+  if (rentCost !== void 0 && typeof rentCost !== "function") throw Error("Invalid rentCost");
+  return { preset, lambda: multiplier, activeWorkHysteresis, rentCost };
+}
+
+// src/upstream/penro-read-targets.js
+import { posix } from "node:path";
+var toPosix = (path20) => path20.replaceAll("\\", "/");
+var basename3 = (path20) => posix.basename(toPosix(path20));
+function normalizeReadPath(path20) {
+  const value = toPosix(path20.replace(/^@/, ""));
+  const full = posix.normalize(value);
+  return value.startsWith("//") && !full.startsWith("//") ? "/" + full : full;
+}
+function failedCalls(messages) {
+  const failed = /* @__PURE__ */ new Set();
+  for (const entry of messages ?? []) {
+    const data = entry?.data ?? entry;
+    const message = data?.message ?? data;
+    if (!message || typeof message !== "object") continue;
+    if (message.isError || data?.isError || data?.error) {
+      for (const id of [message.resultFor, message.toolCallId, data?.subCallId, data?.callId])
+        if (typeof id === "string" && id) failed.add(id);
+      for (const id of Object.keys(message.resultContents ?? {})) failed.add(id);
+    }
+    for (const [id, error] of Object.entries(message.resultErrors ?? {}))
+      if (error) failed.add(id);
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      if (block?.type !== "tool-result" || !(block.isError || block.error)) continue;
+      const id = block.toolCallId ?? block.callId ?? block.id;
+      if (typeof id === "string" && id) failed.add(id);
+    }
+  }
+  return failed;
+}
+function ptcDispatches(session, callId) {
+  if (typeof callId !== "string" || !callId) return [];
+  const scan = (count2, at) => {
+    const result = [];
+    for (let i = count2 - 1; i >= 0; i--) {
+      const event = at(i), data = event?.data;
+      if (!event) return;
+      if (event.type === "tool/call" && data?.callId === callId || event.type === "assistant/message" && Array.isArray(data?.message?.content) && data.message.content.some(
+        (block) => block.type === "tool-call" && block.id === callId
+      )) break;
+      if ((event.type === "tool/ptc-dispatch-start" || event.type === "tool/ptc-dispatch") && data && (data.rootCallId ?? data.callId) === callId) result.push(event);
+    }
+    return result.reverse();
+  };
+  if (typeof session?.eventAt === "function" && Number.isSafeInteger(session.seq) && session.seq >= 0) {
+    try {
+      const result = scan(session.seq, (seq) => session.eventAt(seq));
+      if (result) return result;
+    } catch {
+    }
+  }
+  if (typeof session?.snapshotEvents !== "function") return [];
+  const events = session.snapshotEvents();
+  return scan(events.length, (index) => events[index]) ?? [];
+}
+var nonReadTools = /* @__PURE__ */ new Set([
+  "write",
+  "write_file",
+  "edit",
+  "edit_file",
+  "replace_file",
+  "delete",
+  "delete_file",
+  "remove",
+  "rm",
+  "mv",
+  "move",
+  "mkdir"
+]);
+var shells = /* @__PURE__ */ new Set(["bash", "sh", "shell", "zsh", "exec", "exec_command", "run_command"]);
+var nonReadCommands = /* @__PURE__ */ new Set([
+  ":",
+  "echo",
+  "printf",
+  "tee",
+  "ls",
+  "ll",
+  "la",
+  "dir",
+  "rm",
+  "rmdir",
+  "mv",
+  "cp",
+  "touch",
+  "stat",
+  "mkdir",
+  "chmod",
+  "chown",
+  "ln",
+  "test",
+  "[",
+  "[[",
+  "true",
+  "false",
+  "cd",
+  "pwd",
+  "export",
+  "unset",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "find",
+  "git"
+]);
+var optionValues = {
+  head: ["-n", "-c", "--lines", "--bytes"],
+  tail: ["-n", "-c", "--lines", "--bytes"],
+  cut: ["-d", "-f", "-b", "-c", "--delimiter", "--fields", "--bytes", "--characters"],
+  grep: ["-A", "-B", "-C", "-m", "--include", "--exclude"],
+  rg: ["-A", "-B", "-C", "-m", "-g", "--glob", "-t", "--type"],
+  awk: ["-F", "-v"],
+  jq: ["-L"]
+};
+function inputs([command, ...args]) {
+  if (!command) return [];
+  const tool = basename3(command);
+  if (nonReadCommands.has(tool) || tool.includes("=")) return [];
+  const takesProgram = ["grep", "rg", "sed", "awk", "jq"].includes(tool);
+  let needsProgram = takesProgram;
+  let options = true;
+  const files = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (options && arg === "--") {
+      options = false;
+    } else if (options && arg.startsWith("-") && arg !== "-") {
+      if (tool === "sed" && (/^-[^-]*i/.test(arg) || arg.startsWith("--in-place"))) return [];
+      if (tool === "rg" && (arg === "--files" || arg === "--type-list")) return [];
+      if (takesProgram && /^(-[ef]|--(regexp|expression|file)(=|$))/.test(arg)) {
+        if (/^(-[ef]|--(regexp|expression|file))$/.test(arg)) i++;
+        needsProgram = false;
+      } else if (tool === "jq" && ["--arg", "--argjson"].includes(arg)) i += 2;
+      else if (Object.hasOwn(optionValues, tool) && optionValues[tool].includes(arg)) i++;
+      else if (!takesProgram && arg.includes("=")) files.push(arg.slice(arg.indexOf("=") + 1));
+    } else if (needsProgram) needsProgram = false;
+    else files.push(arg);
+  }
+  return files;
+}
+function commandArgs(words) {
+  const assignment = /^[A-Za-z_][A-Za-z0-9_]*=/;
+  let start2 = 0;
+  while (start2 < words.length) {
+    while (assignment.test(words[start2])) start2++;
+    const name = words[start2] ? basename3(words[start2]) : "";
+    if (name === "env") {
+      start2++;
+      while (words[start2] && words[start2].startsWith("-")) start2++;
+      continue;
+    }
+    if (name === "command") {
+      start2++;
+      while (words[start2] && words[start2].startsWith("-")) {
+        if (words[start2] === "--") {
+          start2++;
+          break;
+        }
+        start2++;
+      }
+      continue;
+    }
+    break;
+  }
+  return words.slice(start2);
+}
+function heredoc(command, start2, delimiter, stripTabs) {
+  let line = start2;
+  while (line < command.length) {
+    const newline = command.indexOf("\n", line);
+    const end = newline < 0 ? command.length : newline;
+    const text2 = command.slice(line, end);
+    if ((stripTabs ? text2.replace(/^\t+/, "") : text2) === delimiter)
+      return { body: command.slice(start2, line), end };
+    line = end + 1;
+  }
+  return { body: command.slice(start2), end: command.length };
+}
+function shellInputs(command) {
+  const files = [];
+  let args = [];
+  let redirected;
+  let heredocEnd = -1;
+  let word;
+  let quotedWord = false;
+  let quote2 = "";
+  let redirect = "";
+  let i = 0;
+  const finishWord = () => {
+    if (word !== void 0 && (redirect === "<<" || redirect === "<<-")) {
+      const start2 = (heredocEnd >= 0 ? heredocEnd : command.indexOf("\n", i)) + 1;
+      if (start2 > 0) {
+        const doc = heredoc(command, start2, word, redirect === "<<-");
+        redirected = doc.body;
+        heredocEnd = doc.end;
+      }
+    }
+    if (word !== void 0 && !redirect) args.push(word);
+    if (word !== void 0 && redirect === "<") redirected = word;
+    if (word !== void 0) redirect = "";
+    word = void 0;
+    quotedWord = false;
+  };
+  let skip = false;
+  let success;
+  const finishCommand = (operator) => {
+    finishWord();
+    if (operator === "\n" && heredocEnd >= 0) {
+      i = heredocEnd;
+      heredocEnd = -1;
+    }
+    if (redirected) args.push("--", redirected);
+    if (!skip) {
+      const resolved = commandArgs(args);
+      files.push(...inputs(resolved));
+      success = resolved[0] === "false" ? false : ["true", ":", "echo"].includes(resolved[0]) ? true : void 0;
+    }
+    skip = operator === "&&" && success === false || operator === "||" && success === true;
+    args = [];
+    redirected = void 0;
+    redirect = "";
+  };
+  for (; i <= command.length; i++) {
+    const c = command[i] ?? "\n";
+    if (c === "\\" && quote2 !== "'") {
+      const next = command[i + 1];
+      const isUncLead = !word && next === "\\" && /[\p{L}\p{N}_.-]/u.test(command[i + 2] ?? "");
+      const isPathChar = Boolean(next && /[\p{L}\p{N}_.-]/u.test(next));
+      const separator = quote2 === '"' ? Boolean(next && !'"\\$`\n'.includes(next)) : Boolean(
+        isUncLead || isPathChar && (word ? true : /^\\[^\s"';&|<>]*\\/.test(command.slice(i)))
+      );
+      if (separator) {
+        word = (word ?? "") + c;
+        continue;
+      }
+      if (++i >= command.length) return files;
+      if (command[i] !== "\n") {
+        quotedWord = true;
+        word = (word ?? "") + command[i];
+      }
+    } else if (quote2) {
+      if (c === quote2) quote2 = "";
+      else word = (word ?? "") + c;
+    } else if (c === '"' || c === "'") {
+      quote2 = c;
+      quotedWord = true;
+      word ??= "";
+    } else if (c === "#" && word === void 0) {
+      while (i < command.length && command[i] !== "\n") i++;
+      finishCommand("\n");
+    } else if (c === "&" && command[i + 1] === ">") {
+      finishWord();
+      redirect = ">";
+      i += command[i + 2] === ">" ? 2 : 1;
+    } else if (c === ">" || c === "<") {
+      if (!quotedWord && word && /^\d+$/.test(word)) word = void 0;
+      finishWord();
+      if (c === "<" && command[i + 1] === "<") {
+        redirect = command[i + 2] === "<" ? "<<<" : command[i + 2] === "-" ? "<<-" : "<<";
+        i += redirect.length - 1;
+      } else if (command[i + 1] === "&") {
+        redirect = c + "&";
+        i++;
+      } else redirect = c;
+    } else if (";&|\n".includes(c)) {
+      const double = (c === "&" || c === "|") && command[i + 1] === c;
+      finishCommand(double ? c + c : c);
+      if (double) i++;
+    } else if (/\s/.test(c)) finishWord();
+    else word = (word ?? "") + c;
+  }
+  return files;
+}
+var contextTools = /* @__PURE__ */ new Set(["live_compact_context", "penro_context"]);
+var searchTools = /* @__PURE__ */ new Set(["search", "grep", "rg"]);
+var pathFields = /* @__PURE__ */ new Set(["path", "paths", "file", "files", "file_path", "filePath", "filename", "directory", "directories", "target", "uri"]);
+var splitInputs = /[\s"'\x60()[\]{},;=<>|&]+/;
+function argumentsOf(raw) {
+  try {
+    const args = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return args && typeof args === "object" && !Array.isArray(args) ? args : void 0;
+  } catch {
+    return;
+  }
+}
+function readInputs(tool, args) {
+  if (!args || nonReadTools.has(tool) || contextTools.has(tool) || tool === "run_code") return [];
+  if (tool === "str_replace_editor" && args.command !== "view") return [];
+  if (shells.has(tool) || tool === "pwsh" || tool === "powershell") {
+    const command = args.command ?? args.cmd;
+    return typeof command === "string" ? shellInputs(command).map((text2) => ({ text: text2, literal: true, shell: true })) : [];
+  }
+  const result = [];
+  const seen = /* @__PURE__ */ new Set();
+  const visit = (value, key, literal = false) => {
+    if (searchTools.has(tool) && ["query", "pattern", "regexp"].includes(key)) return;
+    literal ||= pathFields.has(key);
+    if (typeof value === "string") result.push({ text: value, literal });
+    else if (value && typeof value === "object" && !seen.has(value)) {
+      seen.add(value);
+      for (const [name, child] of Object.entries(value)) visit(child, name, literal);
+    }
+  };
+  for (const [key, value] of Object.entries(args)) visit(value, key);
+  return result;
+}
+function inputTokens({ text: text2, literal, shell }) {
+  return literal && (!shell || !/["'`\r\n()[\]{},;]/.test(text2)) ? [text2] : text2.split(splitInputs);
+}
+function contextTarget(args) {
+  if (args?.action !== "read") return;
+  const parsed = archiveTarget(args.target);
+  if (!parsed) return;
+  const key = parsed.key;
+  if (key === "fold:index") return key;
+  const match = /^(ingress|fold|cut):(.+?)(:catalog)?$/.exec(key);
+  if (match) {
+    const [, kind, id, catalog] = match;
+    if (!validArchiveId(kind, id) || catalog && kind !== "fold") return;
+    return `${kind}:${id}${catalog ?? ""}`;
+  }
+  if (validArchiveId("ingress", key)) return "ingress:" + key;
+}
+function collectReadTargets(tool, raw, root2) {
+  const args = argumentsOf(raw);
+  if (!args) return [];
+  if (tool === "live_compact_context") {
+    const target = contextTarget(args);
+    return target ? [target] : [];
+  }
+  if (tool === "penro_context") return args.action === "read" ? ["history.txt"] : [];
+  const targets = /* @__PURE__ */ new Set();
+  for (const input of readInputs(tool, args)) {
+    for (const value of inputTokens(input)) {
+      if (!value || value === "-" || value.length > 4096) continue;
+      if (!input.literal && !/[\\/]|\.[\p{L}\p{N}_-]+$/u.test(value)) continue;
+      targets.add(normalizeReadPath(value));
+    }
+  }
+  return [...targets];
+}
+function inRoot(path20, root2) {
+  const windows = /^[A-Za-z]:|^\/\//.test(root2);
+  const target = windows ? path20.toLowerCase() : path20;
+  const base = windows ? root2.toLowerCase() : root2;
+  return target === base || target.startsWith(base + "/");
+}
+function readTargets(tool, raw, root2) {
+  const args = argumentsOf(raw);
+  if (!args) return [];
+  if (contextTools.has(tool)) return collectReadTargets(tool, args, root2);
+  const normRoot = root2 ? normalizeReadPath(root2).replace(/\/$/, "") : void 0;
+  const ownSession = normRoot ? posix.basename(normRoot) : void 0;
+  const targets = /* @__PURE__ */ new Set();
+  for (const input of readInputs(tool, args)) {
+    for (const rawToken of inputTokens(input)) {
+      if (!rawToken) continue;
+      let full = normalizeReadPath(rawToken);
+      const inside = normRoot && inRoot(full, normRoot);
+      if (inside) full = ".penro/" + full.slice(normRoot.length).replace(/^\//, "");
+      let offload2;
+      if (normRoot) {
+        offload2 = full.match(/^(?:\.penro\/)?(tool-out\/[^/]+)$/);
+        if (!offload2 && ownSession) {
+          const prefix = `.penro/${ownSession}/`;
+          if (full.startsWith(prefix)) offload2 = full.slice(prefix.length).match(/^(tool-out\/[^/]+)$/);
+        }
+      } else offload2 = full.match(/(?:^|\/)(tool-out\/[^/]+)$/);
+      const archive2 = full.match(/(?:^|\/)\.penro\/(?:[^/]+\/)?(history\.txt|catalog(?:\/.*)?)$/);
+      if (offload2) targets.add(offload2[1]);
+      else if (archive2) targets.add(archive2[1]);
+      else if (inside) targets.add("shadow:" + full.slice(".penro/".length));
+      else if (/(?:^|\/)(?:compaction-spine\/shadow|spine-shadow)(?:\/|$)/i.test(full))
+        targets.add("shadow:" + full);
+    }
+  }
+  return [...targets];
+}
+
+// src/upstream/penro-structure-view.js
+var lex = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g;
+function pretty(text2) {
+  if (/^@@(?:json-layout|literal-body) /.test(text2)) return `@@literal-body ${JSON.stringify(text2)}`;
+  if (!/^\s*[\[{]/.test(text2)) return text2;
+  try {
+    JSON.parse(text2);
+  } catch {
+    return text2;
+  }
+  const terms = Array.from(text2.matchAll(lex));
+  let depth = 0, previous = "", formatted = "", offset = 0;
+  const gaps = [];
+  for (const [index, term] of terms.entries()) {
+    if (term.index > offset) gaps.push([index, text2.slice(offset, term.index)]);
+    offset = term.index + term[0].length;
+    const token = term[0], closing = token === "]" || token === "}";
+    if (closing) depth--;
+    const newline = closing && !["{", "["].includes(previous) || !closing && ["{", "[", ","].includes(previous);
+    formatted += (newline ? "\n" + "  ".repeat(depth) : previous === ":" ? " " : "") + token;
+    if (token === "{" || token === "[") depth++;
+    previous = token;
+  }
+  if (offset < text2.length) gaps.push([terms.length, text2.slice(offset)]);
+  if (formatted === text2) return text2;
+  return `@@json-layout ${JSON.stringify(gaps)}
+` + formatted;
+}
+function render(content2) {
+  if (Array.isArray(content2)) return content2.map((block) => {
+    if (block.type === "text") return pretty(String(block.text ?? ""));
+    if (block.type === "tool-call" || block.type === "tool_call") {
+      const body = typeof block.arguments === "string" ? pretty(block.arguments) : JSON.stringify(block.arguments, null, 2);
+      return `tool: ${block.name}
+${body}`;
+    }
+    return JSON.stringify(block, null, 2);
+  }).join("\n");
+  return pretty(String(content2 ?? ""));
+}
+function readable(content2, tokens = (text2) => Math.ceil(Buffer.byteLength(text2) / 3)) {
+  return render(content2).split("\n").map((line) => {
+    if (Buffer.byteLength(line) < 3e3 && tokens(line + "\n") <= 2048 && !/^@@ (?:r|x)\d+ revision=/.test(line) && !line.startsWith("@@continued ")) return line;
+    const parts = [];
+    let part = "";
+    for (const char of line) {
+      part += char;
+      if (Buffer.byteLength(part) >= 1e3) {
+        parts.push(part);
+        part = "";
+      }
+    }
+    if (part) parts.push(part);
+    for (let i = 0; i < parts.length; i++) {
+      if (tokens(JSON.stringify(parts[i]) + "\n") <= 2048) continue;
+      const chars = Array.from(parts[i]);
+      if (chars.length === 1) throw Error("Token estimator exceeds archive line budget");
+      const mid = Math.floor(chars.length / 2);
+      parts.splice(i, 1, chars.slice(0, mid).join(""), chars.slice(mid).join(""));
+      i--;
+    }
+    return `@@continued ${parts.length}
+` + parts.map((value) => JSON.stringify(value)).join("\n");
+  }).join("\n");
+}
+
 // src/upstream/penro-controls.js
 import fs6 from "node:fs";
 import { createHash as createHash5, randomUUID as randomUUID3 } from "node:crypto";
@@ -9975,8 +10644,13 @@ var totals = [
   "promptTokens"
 ];
 var liveCuts = /* @__PURE__ */ new WeakMap();
+var liveNative = /* @__PURE__ */ new WeakMap();
 var pendingCuts = /* @__PURE__ */ new WeakMap();
+var pendingNative = /* @__PURE__ */ new WeakMap();
 var noCuts = { count: 0, saved: 0 };
+function livePrefix(session) {
+  return { end: session.seq, cuts: liveCuts.get(session) ?? noCuts, native: liveNative.get(session) ?? 0 };
+}
 function syncCuts(state, session) {
   const prefix = state?.statsPrefix;
   if (prefix?.session.deref() !== session) return;
@@ -9986,6 +10660,21 @@ function syncCuts(state, session) {
   state.cutSavedTokens = (state.cutSavedTokens ?? 0) + (current3.saved - prefix.cuts.saved);
   prefix.cuts = current3;
 }
+function syncNative(state, session) {
+  const prefix = state?.statsPrefix;
+  if (prefix?.session.deref() !== session) return;
+  const current3 = liveNative.get(session) ?? 0;
+  state.nativeCompactions = (state.nativeCompactions ?? 0) + current3 - prefix.native;
+  prefix.native = current3;
+}
+function recordNativeCompaction(state, session) {
+  liveNative.set(session, (liveNative.get(session) ?? 0) + 1);
+  syncNative(state, session);
+}
+function syncLive(state, session) {
+  syncCuts(state, session);
+  syncNative(state, session);
+}
 function bindStats(state, session) {
   if (!session || typeof session !== "object") return;
   const previous = state.statsPrefix;
@@ -9994,7 +10683,13 @@ function bindStats(state, session) {
     for (const key of totals) delete state[key];
     delete state.peakTokens;
   }
-  state.statsPrefix = { session: new WeakRef(session), end: pendingCuts.get(session) ?? session.seq, cuts: liveCuts.get(session) ?? noCuts };
+  let boundary;
+  for (const pending of [pendingCuts.get(session), pendingNative.get(session)]) {
+    for (const candidate of pending ?? []) {
+      if (!boundary || candidate.end < boundary.end || candidate.end === boundary.end && candidate.cuts.count + candidate.native < boundary.cuts.count + boundary.native) boundary = candidate;
+    }
+  }
+  state.statsPrefix = { session: new WeakRef(session), ...boundary ?? livePrefix(session) };
 }
 function observePrompt(state, event) {
   if (!state || event.type !== "assistant/message" || event.data?.interrupted) return;
@@ -10093,12 +10788,11 @@ async function restoreStats(state, session, meter, logger, { dock = false } = {}
   const prefix = state.statsPrefix;
   if (!prefix || !Number.isSafeInteger(prefix.end) || prefix.end < 0) return false;
   if (prefix.session.deref() !== session || state.key !== session.id) return false;
+  syncLive(state, session);
   if (prefix.restored || prefix.end === 0) {
-    syncCuts(state, session);
     return true;
   }
   if (dock && prefix.warned && !prefix.pending) {
-    syncCuts(state, session);
     return false;
   }
   prefix.pending ??= summarize(session, prefix.end, meter).then((stats) => {
@@ -10114,10 +10808,11 @@ async function restoreStats(state, session, meter, logger, { dock = false } = {}
     return false;
   }).finally(() => {
     prefix.pending = null;
+    syncLive(state, session);
   });
   if (dock && prefix.end - (session.inheritedEventCount ?? 0) > HISTORY_PAGE) return null;
   const restored = await prefix.pending;
-  syncCuts(state, session);
+  syncLive(state, session);
   return restored;
 }
 
@@ -11288,11 +11983,11 @@ function rangeTitle(group) {
   const hint2 = input?.path ?? input?.file_path ?? input?.command ?? "";
   return cue(call.name + " " + (typeof hint2 === "string" ? hint2 : "")).slice(0, 48);
 }
-function groupsOf(engine2, session, pairing) {
+function groupsOf(engine2, session, pairing, measurement = engine2.ctx.tokenMeter.measure(session)) {
   const result = [];
   const nodes = session.surface.nodes;
   const meter = engine2.ctx.tokenMeter;
-  const prices2 = new Map(meter.measure(session).nodes.map((n) => [n.seq, n.tokens]));
+  const prices2 = new Map(measurement.nodes.map((n) => [n.seq, n.tokens]));
   const updates = pairing.visibleTodoUpdates(session, nodes);
   const lastTodo = updates[0]?.open ? nodes[updates[0].index] : void 0;
   const systemBoundary = nodes.findLastIndex((seq) => session.eventAt(seq).type === "system/message");
@@ -11350,11 +12045,57 @@ function ptcOnly(engine2, agent, schemas) {
 }
 var bridgeRoutes = /* @__PURE__ */ new WeakMap();
 var bridgeError = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
+var BRIDGE_CALL_ID_RE = /^agy-mcp-/;
+var MIRRORED_BRIDGE_CALL_ID_RE = /^agytc-/;
+function isBridgeCallId(callId) {
+  return typeof callId === "string" && BRIDGE_CALL_ID_RE.test(callId);
+}
 function markBridge(controller, session) {
+  if (!session || !controller?.routeKey) return;
   let routes = bridgeRoutes.get(session);
   if (!routes) bridgeRoutes.set(session, routes = /* @__PURE__ */ new Set());
   routes.add(controller.routeKey);
   controller.invalidateGrant();
+}
+function hasActiveMirroredBridgeCall(session, groups, options) {
+  if (typeof session?.eventAt !== "function" || !Number.isInteger(session.seq)) {
+    const lastTool = groups.findLast((g) => g.tool);
+    return !!lastTool && calls(lastTool.messages[0]).some(
+      (call) => typeof call?.id === "string" && MIRRORED_BRIDGE_CALL_ID_RE.test(call.id)
+    );
+  }
+  let sawMirrored = false;
+  for (let seq = session.seq - 1; seq >= 0; seq--) {
+    let event;
+    try {
+      event = session.eventAt(seq);
+    } catch {
+      continue;
+    }
+    if (!event) continue;
+    if (event.type === "request/context") {
+      if (!sawMirrored) return false;
+      const evProvider = event.data?.provider;
+      const evModel = event.data?.model;
+      if (options?.provider && evProvider && evProvider !== options.provider) return false;
+      if (options?.model && evModel && evModel !== options.model) return false;
+      return true;
+    }
+    if (sawMirrored) continue;
+    if (event.type === "tool/call") {
+      const id = event.data?.callId;
+      if (typeof id !== "string" || !MIRRORED_BRIDGE_CALL_ID_RE.test(id)) return false;
+      sawMirrored = true;
+    } else if (event.type === "assistant/message") {
+      const list = calls(event.data?.message);
+      if (list.length) {
+        if (!list.some((call) => typeof call?.id === "string" && MIRRORED_BRIDGE_CALL_ID_RE.test(call.id)))
+          return false;
+        sawMirrored = true;
+      }
+    }
+  }
+  return sawMirrored;
 }
 function trailingCall(session, group, id) {
   return id && group && session.surface.nodes.at(-1) === group.end && session.eventAt(group.start)?.type === "assistant/message" && calls(group.messages[0]).some((call) => call.id === id);
@@ -11366,7 +12107,7 @@ function soloCall(controller, groups, exec) {
   const active2 = groups.at(-1);
   const outerCalls = calls(active2?.messages[0]);
   const matched = trailingCall(session, active2, outerId);
-  if (!matched && (!nested || /^agy-mcp-/.test(exec.callId))) {
+  if (!matched && (!nested || isBridgeCallId(exec.callId))) {
     markBridge(controller, session);
     throw Error(bridgeError);
   }
@@ -11706,6 +12447,9 @@ var PenroSessionController = class {
     if (miss) this.recordArchiveMiss();
     this.observeFiles(paths, step);
   }
+  markBridge(session) {
+    markBridge(this, session);
+  }
   notice(agent, options) {
     const session = agent.session;
     this.configure(agent, options);
@@ -11720,14 +12464,19 @@ var PenroSessionController = class {
     }
     if (this.requestSeq === session.seq && this.requestGeneration === session.surface.contentGeneration)
       return this.grant?.notice;
-    const groups = groupsOf(this.engine, session, this.pairing);
+    const measurement = this.engine.ctx.tokenMeter.measure(session);
+    const groups = groupsOf(this.engine, session, this.pairing, measurement);
+    if (hasActiveMirroredBridgeCall(session, groups, options)) {
+      markBridge(this, session);
+      return;
+    }
     const prior = this.requestGeneration === session.surface.contentGeneration ? this.grant : null;
     this.grant = null;
     this.requestSeq = session.seq;
     this.requestGeneration = session.surface.contentGeneration;
     if (!groups.some((g) => g.complete && (g.kind === "work" || g.kind === "summary"))) return;
     const user = activeUserSeq(groups);
-    const measured = this.engine.ctx.tokenMeter.measure(session).totalTokens;
+    const measured = measurement.totalTokens;
     const pressure = Math.max(this.latest, measured);
     this.state.peakTokens = Math.max(this.state.peakTokens ?? 0, pressure);
     const decision = this.policy.decide(groups, pressure);
@@ -11820,7 +12569,7 @@ var PenroSessionController = class {
     exec.signal?.throwIfAborted();
     if (args.action === "fold" || args.action === "replace") this.l3SinceAttach.submissions++;
     if (this.sealed(exec)) throw Error("Fold must be called alone");
-    if (/^agy-mcp-/.test(exec.callId) && ["read", "find"].includes(args.action)) markBridge(this, session);
+    if (isBridgeCallId(exec.callId) && ["read", "find"].includes(args.action)) markBridge(this, session);
     if (args.action === "read") {
       const base = archiveTarget(args.target)?.key ?? "";
       if (base === "fold:index") return readArchive2(session, args, this.estimate);
@@ -12233,6 +12982,9 @@ async function commit(controller, groups, changes, exec, outer) {
     controller.log("stage-fold", { target, ...observation, kind: "stage-fold" });
   return { folded: plans.map((p) => p.target) };
 }
+function hasBridgeRoute(session, route) {
+  return bridgeRoutes.get(session)?.has(route) ?? false;
+}
 
 // src/upstream/penro-ingress.js
 import { createHash as createHash6 } from "node:crypto";
@@ -12272,7 +13024,10 @@ function declaredKind(definition, args) {
 }
 function ingressHint(meta) {
   const hint2 = meta?.liveCompact?.ingress;
-  return hint2 === void 0 ? void 0 : hint2 === "read";
+  const op = meta?.toolOperation;
+  if (hint2 !== void 0 && hint2 !== "read") return false;
+  if (op === void 0) return hint2 === "read" ? true : void 0;
+  return op !== null && typeof op === "object" && !Array.isArray(op) && op.version === 1 && op.operation === "read" && op.mutates === false && op.resultKind === "content";
 }
 function operation(exec, result) {
   try {
@@ -12556,11 +13311,30 @@ var parameters = {
     }
   }
 };
-function owns(engine2, agent) {
-  if (!agent?.session?.id || engine2.disposed || engine2.standDown()) return false;
-  const ctx = agent.ctx;
+var previouslyBound = /* @__PURE__ */ new WeakSet();
+function activeCompaction(agent) {
+  const ctx = agent?.ctx;
   const active2 = typeof ctx?.get === "function" ? ctx.get("agentPresets")?.serviceFor?.(agent, "compaction") ?? ctx.get("compaction") : ctx?.compaction;
-  return original(active2) === original(engine2);
+  if (active2 != null) {
+    previouslyBound.add(original(agent));
+    if (agent.session) previouslyBound.add(original(agent.session));
+  }
+  return active2;
+}
+function ownsProvider(engine2, agent, active2) {
+  const owner = original(engine2);
+  return !!agent?.session?.id && original(active2) === owner && !owner.disposed && !owner.standDown();
+}
+function ownsAutomatic(engine2, agent, session = agent?.session) {
+  if (agent && agent.session !== session) return false;
+  const active2 = activeCompaction(agent);
+  if (active2 === void 0) {
+    return !previouslyBound.has(original(agent)) && !previouslyBound.has(original(session));
+  }
+  return ownsProvider(engine2, agent, active2);
+}
+function owns(engine2, agent) {
+  return ownsProvider(engine2, agent, activeCompaction(agent));
 }
 function register(tools2, engines, pairing) {
   function owner(agent) {
@@ -12601,9 +13375,12 @@ function register(tools2, engines, pairing) {
     }
     stop = tools2.ctx.on("tools/post-execute", async (exec, result, next) => {
       const decision = await next();
-      if (decision?.kind !== "accept" || "value" in decision || "content" in decision) return decision;
       const engine2 = owner(exec.agent);
       if (!engine2) return decision;
+      if (isBridgeCallId(exec?.callId)) {
+        sessionController(engine2, exec.agent, pairing).markBridge(exec.agent.session);
+      }
+      if (decision?.kind !== "accept" || "value" in decision || "content" in decision) return decision;
       try {
         const replacement = offload(
           engine2,
@@ -13214,7 +13991,47 @@ function observedCache(session, events) {
   cacheObservations.set(session, events.length);
   return false;
 }
-function routePressureLimit(agent, config, request) {
+function pressureFields(config, route, window, reserve = route?.maxTokens) {
+  const policy = config.modelPolicies?.find((entry) => sameRoute(entry, route));
+  const thresholdRatio = policy?.thresholdRatio ?? config.thresholdRatio;
+  const headroomTokens = policy?.headroomTokens ?? config.headroomTokens;
+  const maxTokens = policy?.maxTokens ?? config.maxTokens;
+  const fields2 = { thresholdRatio, headroomTokens, maxTokens };
+  if (!Number.isSafeInteger(window) || window <= 0 || !Number.isSafeInteger(reserve) || reserve < 0) return fields2;
+  const messageBudgetTokens = window - reserve;
+  const thresholdTokens = Math.floor(Math.min(window * thresholdRatio, messageBudgetTokens - headroomTokens));
+  const retention = policy?.retainRatio != null || policy?.retainTokens != null ? policy : config;
+  const retainTokens = (policy?.retainTail ?? config.retainTail) === false ? 0 : retention.retainTokens ?? Math.floor(messageBudgetTokens * retention.retainRatio);
+  return { ...fields2, thresholdTokens, messageBudgetTokens, retainTokens };
+}
+function sessionPressureFields(config, session) {
+  try {
+    const route = session.requestHeader?.()?.config;
+    const context = session.requestContext?.();
+    return pressureFields(config, route, sameRoute(context, route) ? context?.contextWindow : void 0);
+  } catch {
+    return {};
+  }
+}
+function implicitPressureDefaults(engine2, route) {
+  const policy = engine2.config.modelPolicies?.find((entry) => sameRoute(entry, route));
+  const live = configSnapshot(engine2.liveConfig);
+  if (policy?.headroomTokens != null || engine2.config.headroomTokens !== ENGINE_DEFAULTS.headroomTokens || live.headroomTokens != null && !live.implicitHeadroomTokens || finite(process.env.SPINE_HEADROOM_TOKENS) != null) return;
+  return { implicitMax: policy?.maxTokens == null && live.maxTokens == null };
+}
+function effectivePressureConfig(engine2, agent, defaults, base, window) {
+  const budget = base.messageBudgetTokens;
+  const effective = Math.min(base.headroomTokens, Math.max(16384, Math.floor(budget * 0.15)));
+  if (defaults && budget > base.headroomTokens && base.retainTokens < base.thresholdTokens && effective < base.headroomTokens && base.thresholdTokens < Math.floor(window * base.thresholdRatio) && engine2.appendOnlyGuard(agent)) {
+    return Object.freeze({
+      ...engine2.config,
+      headroomTokens: effective,
+      ...defaults.implicitMax ? { maxTokens: Math.min(base.maxTokens, effective) } : {}
+    });
+  }
+  return engine2.config;
+}
+function routePressureLimit(agent, engine2, request) {
   const { session } = agent;
   let route, context;
   try {
@@ -13230,20 +14047,19 @@ function routePressureLimit(agent, config, request) {
   const reserve = route.maxTokens;
   if (request && (!sameRoute(route, request) || request.contextWindow != null && request.contextWindow !== window || request.maxTokens != null && request.maxTokens !== reserve)) return 0;
   if (!Number.isSafeInteger(window) || window <= 0 || !Number.isSafeInteger(reserve) || reserve < 0) return 0;
-  const policy = config.modelPolicies?.find((entry) => sameRoute(entry, route));
-  const ratio2 = policy?.thresholdRatio ?? config.thresholdRatio;
-  const headroom = policy?.headroomTokens ?? config.headroomTokens;
-  return Math.floor(Math.min(window * ratio2, window - reserve - headroom));
+  const base = pressureFields(engine2.config, route, window, reserve);
+  const config = effectivePressureConfig(engine2, agent, implicitPressureDefaults(engine2, route), base, window);
+  return config === engine2.config ? base.thresholdTokens : pressureFields(config, route, window, reserve).thresholdTokens;
 }
-function roomToDefer(agent, config, settings, total, growth) {
-  const limit = Math.min(routePressureLimit(agent, config), settings.bigGate);
+function roomToDefer(agent, engine2, settings, total, growth) {
+  const limit = Math.min(routePressureLimit(agent, engine2), settings.bigGate);
   if (limit === 0) return total < URGENT_TOKENS;
   return total + Math.max(growth, limit * 0.1) < limit;
 }
-function turnEndGainFloor(agent, config, settings, total, growth) {
+function turnEndGainFloor(agent, engine2, settings, total, growth) {
   const floor = settings.turnEndMinGain;
   if (!(floor > 0)) return 0;
-  const limit = Math.min(routePressureLimit(agent, config), settings.bigGate);
+  const limit = Math.min(routePressureLimit(agent, engine2), settings.bigGate);
   return total + Math.max(growth, floor) < limit ? floor : 0;
 }
 function makeSpineCheckpoint(blocks, source) {
@@ -14266,6 +15082,12 @@ function officialSummaryPlan(estimatedInputTokens, windowLimit) {
   const slimmed = estimatedInputTokens > Math.floor(windowLimit * 0.82);
   return { preSlim: slimmed, retryEligible: !(slimmed || estimatedInputTokens <= 64e3) };
 }
+function summaryPressureBudget(engine2, route, window, reserve) {
+  const base = pressureFields(engine2.config, route, window, reserve);
+  const defaults = implicitPressureDefaults(engine2, route);
+  const config = effectivePressureConfig(engine2, { session: {} }, defaults, base, window);
+  return { ...pressureFields(config, route, window, reserve), adjusted: config !== engine2.config };
+}
 function buildThunderInput(messages, joined, taskLine) {
   const input = { messages };
   const trunk = buildCard(joined, "", input.messages.map((message) => ({
@@ -14429,7 +15251,7 @@ function checkTurnEndCommit(state, chunk, options, quote2 = () => chunk.framedTo
 function bindGuardedPressure(routePressureLimit2) {
   return { avoidsGuardedPressure(agent, request, original2, preview) {
     if (!this.config.auto || !request) return false;
-    const limit = routePressureLimit2(agent, this.config, request);
+    const limit = routePressureLimit2(agent, this, request);
     if (!(limit > 0) || !this.appendOnlyGuard(agent)) return false;
     const used = this.ctx.tokenMeter.measure(agent.session).totalTokens;
     return Number.isSafeInteger(used) && used >= 0 && used + original2 >= limit && used + preview < limit;
@@ -14524,7 +15346,8 @@ function bindMaintenance(services, synchronous) {
       }
     },
     finishTurn(agent, events, options = {}) {
-      if (!hybridSettings(this.liveConfig).localCut)
+      const { session } = agent;
+      if (!ownsAutomatic(this, agent) || !hybridSettings(this.liveConfig).localCut)
         return false;
       const midTurn = options.stepEndSeq !== void 0;
       if (this.standDown?.()) {
@@ -14592,20 +15415,26 @@ function bindMaintenance(services, synchronous) {
           if (ev.length > CAPTURE_EVENT_BATCH) {
             catchup = this.scheduleCaptureCatchup(agent, ev, settings, { freezeSnapshot: true });
           } else {
-            this.flushPendingCaptures(agent.session);
-            this.captureNew(agent.session, ev, settings);
+            this.flushPendingCaptures(session);
+            if (agent.session !== session || !ownsAutomatic(this, agent))
+              return false;
+            this.captureNew(session, ev, settings);
           }
         }
         if (catchup?.promise && !catchup.finished) {
           if (options.maintenanceRetry || !deferCapture && ev.length <= CAPTURE_EVENT_BATCH) {
             catchup.promise;
+            if (agent.session !== session || !ownsAutomatic(this, agent))
+              return false;
           } else {
             setObservationReason(observation, "capture-catchup-pending");
             outcome = null;
             return null;
           }
         }
-        this.flushPendingCaptures(agent.session);
+        this.flushPendingCaptures(session);
+        if (agent.session !== session || !ownsAutomatic(this, agent))
+          return false;
         const jobs = collectJobs(ev);
         const calls2 = indexToolCalls(ev);
         let enteredMaintenance = false;
@@ -14615,7 +15444,7 @@ function bindMaintenance(services, synchronous) {
           const runMaintenance = options.stoppingTurn !== void 0 ? (job) => job() : agent.runMaintenance.bind(agent);
           runMaintenance((agentSignal) => {
             enteredMaintenance = true;
-            if (paused(state) || !hybridSettings(this.liveConfig).localCut)
+            if (agent.session !== session || !ownsAutomatic(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut)
               return;
             if (this.standDown?.()) {
               stoodDown = true;
@@ -14669,7 +15498,7 @@ function bindMaintenance(services, synchronous) {
               this.ensurePruneGuard();
               if (this.catalogPromise)
                 this.catalogPromise;
-              if (this.appendOnlyGuard(agent))
+              if (agent.session !== session || !ownsAutomatic(this, agent) || this.appendOnlyGuard(agent))
                 return;
               const resolved = this.engineFor(agent, ev);
               if (state.engine !== resolved.engine || state.engineSource !== resolved.source) {
@@ -14689,12 +15518,13 @@ function bindMaintenance(services, synchronous) {
               const urgentLocal = local && last >= URGENT_TOKENS && last > settings.keepRoundTokens;
               const drain = local ? urgentLocal || proxy && projected : projected || last >= URGENT_TOKENS;
               const configuredTurnEndMinGain = settings.turnEndMinGain;
-              const effectiveTurnEndMinGain = midTurn ? 0 : turnEndGainFloor(agent, this.config, settings, last, state.maxTurnGrowth);
-              const maxRewriteRatio = !midTurn && cacheEconomicsActive && turnEndGainSetting(this.liveConfig) == null && roomToDefer(agent, this.config, settings, last, state.maxTurnGrowth) ? 8 : 0;
+              const effectiveTurnEndMinGain = midTurn ? 0 : turnEndGainFloor(agent, this, settings, last, state.maxTurnGrowth);
+              const maxRewriteRatio = !midTurn && cacheEconomicsActive && turnEndGainSetting(this.liveConfig) == null && roomToDefer(agent, this, settings, last, state.maxTurnGrowth) ? 8 : 0;
               const gainGuardReason = maxRewriteRatio ? "cache-rewrite" : !configuredTurnEndMinGain ? "disabled" : midTurn ? "mid-turn" : !effectiveTurnEndMinGain ? "pressure-or-unverified-route" : proxy ? "proxy-cache" : local ? "explicit-local" : "cloud";
               this.recordDecision(state, {
                 phase: "engine",
                 trigger: midTurn ? "mid-turn" : "turn-end",
+                ...sessionPressureFields(this.config, agent.session),
                 stepEndSeq: options.stepEndSeq ?? reservation?.seq,
                 cacheEconomicsActive,
                 appendOnlyGuard: false,
@@ -14842,6 +15672,8 @@ function bindMaintenance(services, synchronous) {
                     turnEnd,
                     afterCommittedCut: drainNotes.length > 0
                   });
+                  if (agent.session !== session || !ownsAutomatic(this, agent))
+                    return;
                   if (committed === CUT_SKIPPED || !hybridSettings(this.liveConfig).localCut)
                     break;
                   if (committed === false) {
@@ -14925,6 +15757,8 @@ function bindMaintenance(services, synchronous) {
               }
               if (!midTurn || drainNotes.length) {
                 this.ctx.sessions?.flush?.(agent.session);
+                if (!ownsAutomatic(this, agent, session))
+                  return;
                 this.rememberPrefix(agent);
               }
               if (!maintenanceFailed && !stoodDown) {
@@ -15019,7 +15853,8 @@ function bindMaintenance(services, synchronous) {
       }
     },
     async finishTurn(agent, events, options = {}) {
-      if (!hybridSettings(this.liveConfig).localCut) return false;
+      const { session } = agent;
+      if (!ownsAutomatic(this, agent) || !hybridSettings(this.liveConfig).localCut) return false;
       const midTurn = options.stepEndSeq !== void 0;
       if (this.standDown?.()) {
         setObservationReason(options.observation, "stand-down");
@@ -15087,20 +15922,23 @@ function bindMaintenance(services, synchronous) {
           if (ev.length > CAPTURE_EVENT_BATCH) {
             catchup = this.scheduleCaptureCatchup(agent, ev, settings, { freezeSnapshot: true });
           } else {
-            await this.flushPendingCaptures(agent.session);
-            this.captureNew(agent.session, ev, settings);
+            await this.flushPendingCaptures(session);
+            if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
+            this.captureNew(session, ev, settings);
           }
         }
         if (catchup?.promise && !catchup.finished) {
           if (options.maintenanceRetry || !deferCapture && ev.length <= CAPTURE_EVENT_BATCH) {
             await catchup.promise;
+            if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
           } else {
             setObservationReason(observation, "capture-catchup-pending");
             outcome = null;
             return null;
           }
         }
-        await this.flushPendingCaptures(agent.session);
+        await this.flushPendingCaptures(session);
+        if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
         const jobs = collectJobs(ev);
         const calls2 = indexToolCalls(ev);
         let enteredMaintenance = false;
@@ -15110,7 +15948,7 @@ function bindMaintenance(services, synchronous) {
           const runMaintenance = options.stoppingTurn !== void 0 ? (job) => job() : agent.runMaintenance.bind(agent);
           await runMaintenance(async (agentSignal) => {
             enteredMaintenance = true;
-            if (paused(state) || !hybridSettings(this.liveConfig).localCut) return;
+            if (agent.session !== session || !ownsAutomatic(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut) return;
             if (this.standDown?.()) {
               stoodDown = true;
               setObservationReason(observation, "stand-down");
@@ -15159,7 +15997,7 @@ function bindMaintenance(services, synchronous) {
               }
               this.ensurePruneGuard();
               if (this.catalogPromise) await this.catalogPromise;
-              if (this.appendOnlyGuard(agent)) return;
+              if (agent.session !== session || !ownsAutomatic(this, agent) || this.appendOnlyGuard(agent)) return;
               const resolved = this.engineFor(agent, ev);
               if (state.engine !== resolved.engine || state.engineSource !== resolved.source) {
                 this.ctx.logger?.info?.(`spine engine=${resolved.engine} source=${resolved.source}`);
@@ -15177,12 +16015,13 @@ function bindMaintenance(services, synchronous) {
               const urgentLocal = local && last >= URGENT_TOKENS && last > settings.keepRoundTokens;
               const drain = local ? urgentLocal || proxy && projected : projected || last >= URGENT_TOKENS;
               const configuredTurnEndMinGain = settings.turnEndMinGain;
-              const effectiveTurnEndMinGain = midTurn ? 0 : turnEndGainFloor(agent, this.config, settings, last, state.maxTurnGrowth);
-              const maxRewriteRatio = !midTurn && cacheEconomicsActive && turnEndGainSetting(this.liveConfig) == null && roomToDefer(agent, this.config, settings, last, state.maxTurnGrowth) ? 8 : 0;
+              const effectiveTurnEndMinGain = midTurn ? 0 : turnEndGainFloor(agent, this, settings, last, state.maxTurnGrowth);
+              const maxRewriteRatio = !midTurn && cacheEconomicsActive && turnEndGainSetting(this.liveConfig) == null && roomToDefer(agent, this, settings, last, state.maxTurnGrowth) ? 8 : 0;
               const gainGuardReason = maxRewriteRatio ? "cache-rewrite" : !configuredTurnEndMinGain ? "disabled" : midTurn ? "mid-turn" : !effectiveTurnEndMinGain ? "pressure-or-unverified-route" : proxy ? "proxy-cache" : local ? "explicit-local" : "cloud";
               this.recordDecision(state, {
                 phase: "engine",
                 trigger: midTurn ? "mid-turn" : "turn-end",
+                ...sessionPressureFields(this.config, agent.session),
                 stepEndSeq: options.stepEndSeq ?? reservation?.seq,
                 cacheEconomicsActive,
                 appendOnlyGuard: false,
@@ -15326,6 +16165,7 @@ function bindMaintenance(services, synchronous) {
                     turnEnd,
                     afterCommittedCut: drainNotes.length > 0
                   });
+                  if (agent.session !== session || !ownsAutomatic(this, agent)) return;
                   if (committed === CUT_SKIPPED || !hybridSettings(this.liveConfig).localCut) break;
                   if (committed === false) {
                     if (this.standDown?.()) {
@@ -15403,6 +16243,7 @@ function bindMaintenance(services, synchronous) {
               }
               if (!midTurn || drainNotes.length) {
                 await this.ctx.sessions?.flush?.(agent.session);
+                if (!ownsAutomatic(this, agent, session)) return;
                 this.rememberPrefix(agent);
               }
               if (!maintenanceFailed && !stoodDown) {
@@ -15601,7 +16442,7 @@ function preferFastWindowsAcl() {
   selectWindowsAcl = process.platform === "win32" && process.env.SPINE_WINDOWS_ACL_ENGINE === void 0;
 }
 function canUseIcacls(identity) {
-  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}[1-9]\d{3,}"\s*$/.test(identity);
+  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}(?:500|[1-9]\d{3,})"\s*$/.test(identity);
 }
 function shadowAccessOptions() {
   const env = { ...process.env };
@@ -15744,7 +16585,8 @@ function loadSettings(env = process.env, strict = false) {
   const retainRatio = ratio(cfg.retainRatio);
   const inherited = engineConfig({ retainRatio }, env);
   const thresholdRatio = ratio(cfg.thresholdRatio) ?? ratio(inherited.thresholdRatio) ?? ENGINE_DEFAULTS.thresholdRatio;
-  const headroomTokens = tokenCount(cfg.headroomTokens) ?? tokenCount(inherited.headroomTokens) ?? ENGINE_DEFAULTS.headroomTokens;
+  const configuredHeadroom = tokenCount(cfg.headroomTokens) ?? tokenCount(env.SPINE_HEADROOM_TOKENS);
+  const headroomTokens = configuredHeadroom ?? ENGINE_DEFAULTS.headroomTokens;
   const retainTokens = tokenCount(cfg.retainTokens) ?? tokenCount(inherited.retainTokens) ?? ENGINE_DEFAULTS.retainTokens;
   const compactionRetries = tokenCount(cfg.compactionRetries) ?? ENGINE_DEFAULTS.compactionRetries;
   const maxOverflowRetries = tokenCount(cfg.maxOverflowRetries) ?? ENGINE_DEFAULTS.maxOverflowRetries;
@@ -15803,11 +16645,18 @@ function loadSettings(env = process.env, strict = false) {
   const cooldownMs = Math.max(0, Math.floor(upstreamSpine.cooldownMs));
   const modelPolicies = Array.isArray(cfg.modelPolicies) ? cfg.modelPolicies.flatMap((policy) => {
     if (!isRecord(policy) || typeof policy.provider !== "string" || typeof policy.model !== "string" || !policy.provider.trim() || !policy.model.trim()) return [];
+    const overrides = {
+      thresholdRatio: ratio(policy.thresholdRatio),
+      headroomTokens: tokenCount(policy.headroomTokens),
+      maxTokens: tokenCount(policy.maxTokens),
+      retainTokens: tokenCount(policy.retainTokens),
+      retainRatio: ratio(policy.retainRatio),
+      retainTail: typeof policy.retainTail === "boolean" ? policy.retainTail : void 0
+    };
     return [{
       provider: policy.provider,
       model: policy.model,
-      thresholdRatio: ratio(policy.thresholdRatio) ?? thresholdRatio,
-      headroomTokens: tokenCount(policy.headroomTokens) ?? headroomTokens
+      ...Object.fromEntries(Object.entries(overrides).filter(([, value]) => value !== void 0))
     }];
   }) : [];
   const stopCutCeiling = cfg.bigGate !== void 0 ? Math.max(1, Math.floor(upstreamSpine.bigGate)) : parseIntEnv(env.SPINE_BIG_GATE, 1) ?? parseIntEnv(env.SPINE_STOP_CEILING, 1) ?? upstreamSpine.bigGate;
@@ -15842,6 +16691,9 @@ function loadSettings(env = process.env, strict = false) {
     auto: typeof cfg.auto === "boolean" ? cfg.auto : ENGINE_DEFAULTS.auto,
     modelPolicies,
     headroomTokens,
+    implicitHeadroomTokens: configuredHeadroom === void 0,
+    maxTokens: tokenCount(cfg.maxTokens),
+    retainTail: typeof cfg.retainTail === "boolean" ? cfg.retainTail : void 0,
     retainTokens,
     ...retainRatio !== void 0 && finite(cfg.retainTokens) === void 0 ? { retainRatio } : {},
     compactionRetries,
@@ -16318,503 +17170,6 @@ function resolveMcpBinding(shadowDir, args, meta) {
   return claimed.conversationId;
 }
 
-// src/types.ts
-var RESULT_ORDINAL = Symbol("resultOrdinal");
-
-// src/economics/penro-fold.ts
-function hasFunctionResponse(msg) {
-  return (msg.parts ?? []).some((p) => Boolean(p.functionResponse));
-}
-function isCodeAssistReminder(msg) {
-  if (msg.role !== "user" || msg.parts.length !== 1 || msg.parts[0]?.functionResponse) return false;
-  const text2 = msg.parts[0]?.text?.trim();
-  return Boolean(text2?.startsWith("The following is a <SYSTEM_MESSAGE> not actually sent by the user.") && /\r?\n\s*<SYSTEM_MESSAGE>[\s\S]+<\/SYSTEM_MESSAGE>$/.test(text2) && !text2.includes("<USER_REQUEST>"));
-}
-function isHostSystemEnvelopeOnly(msg) {
-  if (msg.role !== "user" || msg.parts.some((p) => typeof p.text !== "string" || p.functionResponse)) return false;
-  const texts = (msg.parts ?? []).filter((p) => typeof p.text === "string").map((p) => String(p.text));
-  if (!texts.length) return false;
-  const t = texts.join("\n").trim();
-  if (!t) return true;
-  if (t.includes("<USER_REQUEST>")) return false;
-  return isCodeAssistReminder(msg) || t.startsWith("<SYSTEM_MESSAGE>") && t.endsWith("</SYSTEM_MESSAGE>") || t.startsWith("<EPHEMERAL_MESSAGE>") && t.endsWith("</EPHEMERAL_MESSAGE>") || t.startsWith("<ADDITIONAL_METADATA>") && t.endsWith("</ADDITIONAL_METADATA>");
-}
-function isCheckpointMessage(msg) {
-  const raw = (msg.parts ?? []).filter((p) => typeof p.text === "string").map((p) => String(p.text)).join("\n");
-  const deletedHit = msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse(msg) ? /^<live_compact_deleted\/>\s*\[shadow:fold:([a-f0-9-]{36}|[A-Za-z0-9_@.-]+)\]$/.exec(raw.trim()) : null;
-  if (deletedHit) {
-    return {
-      isCheckpoint: true,
-      foldId: deletedHit[1],
-      compactionId: deletedHit[1],
-      hasBackup: true,
-      isDeleted: true
-    };
-  }
-  if (msg.role === "user" && msg.parts.length === 1 && !hasFunctionResponse(msg) && /^(?:# Resuming from a compaction(?:\r?\n|$)|<compacted-summary>|<CONTEXT_SUMMARY>[\s\S]+<\/CONTEXT_SUMMARY>$)/.test(raw.trim())) {
-    return { isCheckpoint: true, native: true };
-  }
-  if (msg.role !== "user" || hasFunctionResponse(msg) || !raw.startsWith(CHECKPOINT_PREAMBLE) && !raw.startsWith(MARK2 + "\n") && !raw.startsWith(MARK2 + " Archived ")) {
-    return { isCheckpoint: false };
-  }
-  const cutOwner = /(?:^|\n)\[shadow:cut:([A-Za-z0-9_@.-]+)\](?:\r?\n(?:\[shadow:ingress:|无完整备份 \[)[^\]\r\n]+\])*\s*$/.exec(raw)?.[1];
-  if (cutOwner) return { isCheckpoint: true, compactionId: cutOwner, hasBackup: true };
-  const foldOwner = /(?:^|\n)\[shadow:fold:([A-Za-z0-9_@.-]+)\]\r?\n<penro_directory>/.exec(raw)?.[1] ?? /<penro_directory\s+id="fold:([^"]+)"/.exec(raw)?.[1];
-  if (foldOwner) return { isCheckpoint: true, foldId: foldOwner, compactionId: foldOwner, hasBackup: true };
-  const foldHit = /\[shadow:fold:([A-Za-z0-9_@.-]+)\]/.exec(raw);
-  const cutHit = /\[shadow:cut:([A-Za-z0-9_@.-]+)\]/.exec(raw);
-  return {
-    isCheckpoint: true,
-    foldId: foldHit?.[1],
-    compactionId: cutHit?.[1] ?? foldHit?.[1],
-    hasBackup: Boolean(cutHit || foldHit)
-  };
-}
-function serializeGeminiEvent(msg, event, pairing) {
-  if (event.type === "tool/result") {
-    const partIndex = Number(event.data.resultPartIndex);
-    const part = msg.parts[partIndex];
-    const response = part.functionResponse;
-    const call = pairing.responseCallByPart.get(event.workingIndex + ":" + partIndex);
-    return {
-      role: "tool",
-      isError: Boolean(event.data.isError),
-      toolCallId: call?.originalId || response.id?.trim() || response.name,
-      text: formatGeminiToolResponseText(response.response ?? {}),
-      ...part[RESULT_ORDINAL] !== void 0 ? { resultOrdinal: part[RESULT_ORDINAL] } : {}
-    };
-  }
-  const cp = isCheckpointMessage(msg);
-  if (cp.isCheckpoint) {
-    const raw = (msg.parts ?? []).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
-    return {
-      role: msg.role === "model" ? "assistant" : "user",
-      text: raw,
-      isCheckpoint: true,
-      foldId: cp.foldId,
-      compactionId: cp.compactionId,
-      hasBackup: cp.hasBackup,
-      ...cp.isDeleted ? { isDeleted: true } : {}
-    };
-  }
-  let text2 = "";
-  const calls2 = [];
-  const callOffsets = [];
-  for (const p of msg.parts ?? []) {
-    if (p.functionCall) {
-      const call = p.functionCall;
-      calls2.push({ id: call.id?.trim() || call.name, name: call.name, arguments: JSON.stringify(call.args ?? {}) });
-      callOffsets.push(text2.length);
-    } else if (!p.thought && p.text) {
-      if (text2 && callOffsets.at(-1) !== text2.length) text2 += "\n";
-      text2 += p.text;
-    }
-  }
-  return {
-    role: msg.role === "model" ? "assistant" : "user",
-    text: text2,
-    calls: calls2,
-    ...calls2.length && text2 ? { callOffsets } : {}
-  };
-}
-function buildSurfaceGroups(working, fingerprintFn, estimateMsgFn) {
-  const projection = createGeminiDshSession(working, "fold");
-  const { events, pairing, workingIndexOfSeq } = projection;
-  for (const event of events) {
-    const row = working[event.workingIndex];
-    if (isHostSystemEnvelopeOnly(row) && !isCodeAssistReminder(row)) event.type = "system/message";
-  }
-  const session = {
-    ...projection.session,
-    deriveEventMessage(event) {
-      const message = projection.session.deriveEventMessage(event);
-      return event.data.source ? { ...message, source: event.data.source } : message;
-    }
-  };
-  const meter = {
-    estimateMessage: projection.estimateMessage,
-    measure: () => estimateMsgFn === estimateContentTokens ? projection.measurement : {
-      nodes: events.map(({ seq, workingIndex }, i) => ({
-        seq,
-        tokens: events[i + 1]?.workingIndex === workingIndex ? 0 : estimateMsgFn(working[workingIndex])
-      }))
-    }
-  };
-  const groups = groupsOf({ ctx: { tokenMeter: meter } }, session, {
-    before: toolPairingBalancedBefore,
-    after: toolPairingBalancedAfter,
-    visibleTodoUpdates,
-    genuineUser: (_session, seq) => classifyUserEvent(session, seq).isGenuineUserBoundary
-  });
-  const result = [];
-  for (const group of groups) {
-    const startIdx = workingIndexOfSeq(group.start);
-    let endIdx = workingIndexOfSeq(group.end);
-    if (workingIndexOfSeq(group.end + 1) === endIdx) endIdx--;
-    const fps = working.slice(startIdx, endIdx + 1).map(fingerprintFn);
-    const members = group.seqs.map((seq) => session.eventAt(seq));
-    const messages = members.map((event) => serializeGeminiEvent(working[event.workingIndex], event, pairing));
-    const eventFps = members.length > fps.length ? members.map((event) => {
-      const row = working[event.workingIndex];
-      return event.type === "tool/result" ? fingerprintFn({ role: row.role, parts: [row.parts[Number(event.data.resultPartIndex)]] }) : fingerprintFn(row);
-    }) : void 0;
-    const id = group.kind === "user" ? "u" + group.id.slice(1) : group.id;
-    const startMsgFp = fps[0] ?? fingerprintFn(working[startIdx]);
-    result.push({
-      id,
-      kind: group.kind,
-      complete: group.complete,
-      tokens: group.tokens,
-      ...group.genuineUser === false && { genuineUser: false },
-      startIdx,
-      endIdx: Math.max(startIdx, endIdx),
-      startMsgFp,
-      endMsgFp: fps.at(-1) ?? startMsgFp,
-      msgFps: fps,
-      ...eventFps && { eventFps },
-      title: rangeTitle(group),
-      tool: group.tool,
-      toolCallCount: messages[0]?.calls?.length ?? 0,
-      messages
-    });
-  }
-  return result;
-}
-function buildHookOnlyPenroFoldArtifact(foldId, conversationId, stageTitle, summary, sections) {
-  const target = `fold:${foldId}`;
-  const blocks = [
-    `# Penro Stage Fold (${target})`,
-    `Session: ${conversationId}`,
-    `Stage: ${stageTitle}`,
-    `Summary: ${summary}`,
-    ""
-  ].join("\n").split("\n");
-  const catalogEntries = [];
-  const entries = sections.length ? sections : [{ title: stageTitle, summary }];
-  for (const section of entries) {
-    const lineStart = blocks.length + 1;
-    const body = section.rawNotes?.trim() ? `${section.summary}
-${section.rawNotes}` : section.summary;
-    blocks.push(...`## ${section.title}
-${body}`.split("\n"));
-    if (sections.length) blocks.push("");
-    catalogEntries.push(`- ${cue(section.title)} [${estimateTokens(body)} tok] \u2192 ${target}#L${lineStart}-L${blocks.length}`);
-  }
-  const catalogText = catalogEntries.join("\n");
-  return {
-    fullArchiveText: blocks.join("\n"),
-    catalogText,
-    directoryXml: `<penro_directory>
-${catalogText}
-</penro_directory>`
-  };
-}
-
-// src/cutter/gemini-surface-session.ts
-function pairToolResponses(contents) {
-  const callIdByPart = /* @__PURE__ */ new Map();
-  const responseCallByPart = /* @__PURE__ */ new Map();
-  const unpairedIdByPart = /* @__PURE__ */ new Map();
-  const open = /* @__PURE__ */ new Map();
-  const reserved = /* @__PURE__ */ new Set();
-  for (const msg of contents) {
-    for (const part of msg.parts ?? []) {
-      if (part.functionCall?.id) reserved.add(part.functionCall.id.trim());
-      if (part.functionResponse?.id) reserved.add(part.functionResponse.id.trim());
-    }
-  }
-  function syntheticId(id) {
-    while (reserved.has(id)) id += "_";
-    return id;
-  }
-  for (let index = 0; index < contents.length; index++) {
-    const msg = contents[index];
-    const parts = msg.parts ?? [];
-    for (const exact of [true, false]) {
-      for (const [partIndex, part] of parts.entries()) {
-        const response = part.functionResponse;
-        if (!response) continue;
-        const id = response.id?.trim();
-        if (Boolean(id) !== exact) continue;
-        const name = canonicalToolName(response.name);
-        const candidates = id ? open.get(id) : [...open.values()].flat().filter((entry) => entry.name === name);
-        const item = candidates?.length === 1 ? candidates[0] : void 0;
-        const key = index + ":" + partIndex;
-        if (item && item.name === name && open.get(item.id)?.length === 1) {
-          open.delete(item.id);
-          responseCallByPart.set(key, item);
-        } else {
-          unpairedIdByPart.set(key, syntheticId("unpaired_" + index + "_" + partIndex));
-        }
-      }
-    }
-    if (msg.role !== "model") continue;
-    for (const [partIndex, part] of parts.entries()) {
-      const call = part.functionCall;
-      if (!call) continue;
-      const originalId = call.id?.trim();
-      const id = originalId || syntheticId("transcript_" + index + "_" + partIndex);
-      callIdByPart.set(index + ":" + partIndex, id);
-      const item = {
-        index,
-        id,
-        name: canonicalToolName(call.name),
-        ...originalId ? { originalId } : {}
-      };
-      const queue = open.get(id) ?? [];
-      queue.push(item);
-      open.set(id, queue);
-    }
-  }
-  return { callIdByPart, responseCallByPart, unpairedIdByPart };
-}
-function isPluginNotice(msg) {
-  if (msg.role !== "user" || msg.parts.length !== 1) return false;
-  const part = msg.parts[0];
-  if (part.thought || part.functionResponse || part.functionCall || typeof part.text !== "string") return false;
-  const raw = part.text.trim();
-  return raw.startsWith("<live_compact_notice>") && raw.endsWith("</live_compact_notice>");
-}
-function canonicalToolName(name) {
-  if (/^(?:todo_write|task_boundary|update_todo)$/i.test(name)) return "todo_write";
-  switch (name) {
-    case "read_file":
-    case "view_file":
-    case "view_content_chunk":
-      return "read";
-    case "execute_bash":
-    case "run_command":
-    case "execute_command":
-      return "bash";
-    case "edit_file":
-    case "replace_file_content":
-    case "multi_replace_file_content":
-      return "edit";
-    case "write_to_file":
-    case "write_file":
-      return "write";
-    default:
-      return name;
-  }
-}
-function canonicalToolArgs(args) {
-  if (!args) return {};
-  const out = { ...args };
-  const path20 = args.file_path ?? args.path ?? args.filePath ?? args.Path ?? args.AbsolutePath ?? args.TargetFile ?? args.FilePath ?? args.absolutePath ?? args.targetFile;
-  const command = args.command ?? args.CommandLine ?? args.commandLine ?? args.cmd;
-  if (out.file_path === void 0 && path20 !== void 0) out.file_path = path20;
-  if (out.path === void 0 && path20 !== void 0) out.path = path20;
-  if (out.command === void 0 && command !== void 0) out.command = command;
-  return out;
-}
-function asRecord(value) {
-  if (value && typeof value === "object" && !Array.isArray(value)) return value;
-}
-function shellStatus(response) {
-  const value = asRecord(response.value);
-  const exitCode = value?.exitCode ?? value?.exit_code ?? response.exitCode ?? response.exit_code;
-  const kind = value?.kind ?? response.kind ?? (typeof exitCode === "number" ? "foreground" : void 0);
-  const timedOut = value?.timedOut ?? value?.timed_out ?? response.timedOut ?? response.timed_out;
-  const stopped = value?.stopped ?? response.stopped;
-  const aborted = value?.aborted ?? response.aborted;
-  const signal = value?.signal ?? response.signal;
-  const denied3 = asRecord(value?.sandbox)?.denied ?? asRecord(response.sandbox)?.denied;
-  if (kind === void 0 && !timedOut && stopped == null && !aborted && !signal && !denied3) return;
-  return { kind, exitCode, timedOut, stopped, aborted, signal, sandbox: { denied: denied3 } };
-}
-function isGeminiToolError(response) {
-  if (!response) return false;
-  if (response.isError || response.is_error || response.error || response.interrupted === true) return true;
-  const value = shellStatus(response);
-  if (!value) return false;
-  return Boolean(value.timedOut || value.stopped != null || value.aborted || value.signal || asRecord(value.sandbox)?.denied || value.kind === "foreground" && typeof value.exitCode === "number" && value.exitCode !== 0);
-}
-function formatGeminiToolResponseText(respObj, forSurface = false) {
-  if (typeof respObj.output === "string") return respObj.output;
-  if (typeof respObj.content === "string") return respObj.content;
-  if (typeof respObj.result === "string") return respObj.result;
-  if ((typeof respObj.stdout === "string" || typeof respObj.stderr === "string") && Object.keys(respObj).every((key) => (key === "stdout" || key === "stderr") && typeof respObj[key] === "string")) {
-    const parts = [];
-    if (typeof respObj.stdout === "string" && respObj.stdout) parts.push(respObj.stdout);
-    if (typeof respObj.stderr === "string" && respObj.stderr) parts.push("[stderr]\n" + respObj.stderr);
-    return parts.join("\n") || JSON.stringify(respObj);
-  }
-  if (forSurface && (typeof respObj.stdout === "string" || typeof respObj.stderr === "string")) {
-    const body = { ...respObj };
-    if (typeof body.stdout === "string") body.stdout = { text: body.stdout };
-    if (typeof body.stderr === "string") body.stderr = { text: body.stderr };
-    return JSON.stringify(body);
-  }
-  return JSON.stringify(respObj);
-}
-function hasNonResultContent(part) {
-  return !part.functionResponse || typeof part.text === "string" || part.inlineData !== void 0 || part.fileData !== void 0 || Boolean(part.functionCall);
-}
-function contentBlocksForGemini(msg, index, pairing) {
-  const blocks = [];
-  for (const [partIndex, p] of msg.parts.entries()) {
-    if (!hasNonResultContent(p)) continue;
-    if (typeof p.text === "string") {
-      blocks.push({ type: p.thought ? "reasoning" : "text", text: p.text });
-    } else if (p.functionCall) {
-      blocks.push({
-        type: "tool-call",
-        id: pairing?.callIdByPart.get(index + ":" + partIndex) || p.functionCall.id?.trim() || "transcript_" + index + "_" + partIndex,
-        name: canonicalToolName(p.functionCall.name),
-        arguments: JSON.stringify(canonicalToolArgs(p.functionCall.args))
-      });
-    } else {
-      const { functionResponse: _response, ...attachment } = p;
-      blocks.push({ type: "attachment", ...attachment });
-    }
-  }
-  return blocks;
-}
-function hasFunctionResponse2(msg) {
-  return (msg.parts ?? []).some((p) => Boolean(p.functionResponse));
-}
-function isMixedToolResponse(msg) {
-  return hasFunctionResponse2(msg) && msg.parts.some(hasNonResultContent);
-}
-function visibleGeminiText(msg) {
-  return (msg.parts ?? []).filter((p) => typeof p.text === "string" && !p.thought).map((p) => String(p.text)).join("\n");
-}
-function estimateDshSurfaceMessage(message) {
-  if (!message || typeof message !== "object" || !("content" in message)) return 0;
-  const role = "role" in message ? String(message.role) : "user";
-  const content2 = Array.isArray(message.content) ? message.content : [{ type: "text", text: String(message.content ?? "") }];
-  return estimateMessage({ role, content: content2 });
-}
-function estimateContentTokens(msg) {
-  const content2 = contentBlocksForGemini(msg, 0);
-  let tokens = 0;
-  let hasResult = false;
-  for (const part of msg.parts) {
-    if (!part.functionResponse) continue;
-    hasResult = true;
-    const text2 = formatGeminiToolResponseText(part.functionResponse.response ?? {}, true);
-    tokens += estimateMessage({ role: "tool", content: [{ type: "text", text: text2 }] });
-  }
-  if (hasResult && !content2.length) return tokens;
-  return tokens + estimateMessage({ role: msg.role === "model" ? "assistant" : "user", content: content2 });
-}
-function createGeminiDshSession(working, conversationKey, systemMessage) {
-  const events = [];
-  const seqToEvent = /* @__PURE__ */ new Map();
-  let currentTurn = 0;
-  const pairing = pairToolResponses(working);
-  const push = (workingIndex, type, data, turn) => {
-    const seq = events.length + (systemMessage ? 0 : 1);
-    const ev = { seq, workingIndex, type, data, turn };
-    events.push(ev);
-    seqToEvent.set(seq, ev);
-  };
-  if (systemMessage) push(-1, "system/message", systemMessage, 0);
-  for (let i = 0; i < working.length; i++) {
-    const msg = working[i];
-    const cp = isCheckpointMessage(msg);
-    if (isHostSystemEnvelopeOnly(msg) || isPluginNotice(msg)) {
-      push(i, "user/message", {
-        turn: Math.max(1, currentTurn),
-        content: [{ type: "text", text: visibleGeminiText(msg) }],
-        source: { kind: "runtime-context" }
-      }, Math.max(1, currentTurn));
-      continue;
-    }
-    if (cp.isCheckpoint) {
-      push(i, "user/message", {
-        turn: Math.max(1, currentTurn),
-        content: [{ type: "text", text: visibleGeminiText(msg) }],
-        source: { kind: cp.native ? "compact-checkpoint" : "spine-checkpoint", compactionId: cp.compactionId || "cp-" + i }
-      }, Math.max(1, currentTurn));
-      continue;
-    }
-    if (hasFunctionResponse2(msg)) {
-      for (const [partIdx, part] of (msg.parts ?? []).entries()) {
-        const response = part.functionResponse;
-        if (!response) continue;
-        const key = i + ":" + partIdx;
-        const id = pairing.responseCallByPart.get(key)?.id ?? pairing.unpairedIdByPart.get(key);
-        const text2 = formatGeminiToolResponseText(response.response ?? {}, true);
-        const isErr = isGeminiToolError(response.response);
-        push(i, "tool/result", {
-          turn: Math.max(1, currentTurn),
-          resultPartIndex: partIdx,
-          isError: isErr,
-          message: {
-            role: "tool",
-            toolCallId: id,
-            isError: isErr,
-            content: [{ type: "text", text: text2 }]
-          }
-        }, Math.max(1, currentTurn));
-      }
-      if (!isMixedToolResponse(msg)) continue;
-    }
-    if (msg.role === "model") {
-      currentTurn = Math.max(1, currentTurn);
-      const blocks = contentBlocksForGemini(msg, i, pairing);
-      push(i, "assistant/message", {
-        turn: currentTurn,
-        ...msg.interrupted === true ? { interrupted: true } : {},
-        message: { role: "assistant", content: blocks }
-      }, currentTurn);
-      continue;
-    }
-    currentTurn++;
-    push(i, "user/message", {
-      turn: currentTurn,
-      content: contentBlocksForGemini(msg, i)
-    }, currentTurn);
-  }
-  const indexBefore = /* @__PURE__ */ new Map();
-  const indexAfter = /* @__PURE__ */ new Map();
-  const pendingIds = /* @__PURE__ */ new Set();
-  let orphaned = false;
-  for (let i = 0; i < events.length; i++) {
-    const event = events[i];
-    indexBefore.set(event.seq, !orphaned && pendingIds.size === 0 && events[i - 1]?.workingIndex !== event.workingIndex);
-    const callsInEvent = event.type === "assistant/message" ? (event.data.message?.content || []).filter((block) => block.type === "tool-call") : [];
-    const id = event.type === "tool/result" ? String(event.data.message.toolCallId || "") : "";
-    if (event.type === "tool/result") {
-      if (!pendingIds.delete(id)) orphaned = true;
-    }
-    for (const block of callsInEvent) {
-      if (!block.id || pendingIds.has(block.id)) orphaned = true;
-      else pendingIds.add(block.id);
-    }
-    indexAfter.set(event.seq, !orphaned && pendingIds.size === 0 && events[i + 1]?.workingIndex !== event.workingIndex);
-  }
-  const session = {
-    id: conversationKey,
-    surface: { nodes: events.map((e) => e.seq) },
-    eventAt: (seq) => seqToEvent.get(seq),
-    deriveEventMessage: (event) => {
-      if (!event) return null;
-      if (event.type === "assistant/message" || event.type === "tool/result") {
-        return event.data.message;
-      }
-      return { role: event.type === "system/message" ? "system" : "user", content: event.data.content };
-    },
-    _indexEventBeforeUnbalanced: (seq) => !indexBefore.get(seq),
-    _indexEventAfterUnbalanced: (seq) => !indexAfter.get(seq)
-  };
-  const calls2 = indexToolCalls(events);
-  const priced = events.map((event) => estimateDshSurfaceMessage(session.deriveEventMessage(event)));
-  const totalTokens = priced.reduce((s, n) => s + n, 0);
-  return {
-    session,
-    pairing,
-    events,
-    calls: calls2,
-    estimateMessage: estimateDshSurfaceMessage,
-    measurement: { totalTokens, nodes: events.map((e, i) => ({ seq: e.seq, tokens: priced[i] || 0 })) },
-    workingIndexOfSeq(seq) {
-      return seqToEvent.get(seq)?.workingIndex ?? -1;
-    }
-  };
-}
-
 // src/economics/penro-rates.ts
 function getModelRateProfile(modelId) {
   const rates = resolvePriceRates(modelId);
@@ -16830,6 +17185,169 @@ function getModelRateProfile(modelId) {
     pricingCliffTokens: cliff,
     defaultContextWindow: isGemini ? 1048576 : 2e5
   };
+}
+
+// src/host/tool-lifecycle.ts
+var FOLD_SOLO_ERROR = "Fold must be called alone";
+var FOLD_BRIDGE_ERROR = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
+function setFoldProvider(runtime, value) {
+  const provider = clean(value) ?? "antigravity";
+  const state = runtime.state ??= {};
+  if (provider !== (state.provider ?? "antigravity")) {
+    runtime.grant = null;
+    runtime.noticeFingerprint = void 0;
+  }
+  state.provider = provider;
+}
+function foldRoute(runtime) {
+  return JSON.stringify([runtime.state?.provider ?? "antigravity", runtime.model]);
+}
+function isBridgeRoute(runtime) {
+  return runtime.state?.bridgeRoutes?.includes(foldRoute(runtime)) ?? false;
+}
+function observeMcpBridge(runtime, exec, action) {
+  const callId = clean(exec?.callId);
+  if (!exec || !callId) return false;
+  const reverseMcp = isBridgeCallId(callId);
+  if (action === "fold" || action === "replace") {
+    const observed = runtime.grant?.observedCallId;
+    if (observed && observed === outerCallIdOf(exec)) return false;
+    if (!reverseMcp && (isNestedToolExecution(exec) || !observed && (exec.transport === "host-tool" || exec.hostBound))) return false;
+  } else if (!reverseMcp || action !== "read" && action !== "find") {
+    return false;
+  }
+  markBridgeRoute(runtime);
+  return true;
+}
+function markBridgeRoute(runtime) {
+  const state = runtime.state ??= {};
+  const routes = state.bridgeRoutes ??= [];
+  const key = foldRoute(runtime);
+  if (!routes.includes(key)) routes.push(key);
+  runtime.grant = null;
+  runtime.deferredGrant = void 0;
+  runtime.noticeFingerprint = void 0;
+}
+function clean(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : void 0;
+}
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function abortError() {
+  const error = new Error("This operation was aborted");
+  error.name = "AbortError";
+  return error;
+}
+function outerCallIdOf(exec) {
+  return clean(exec?.rootCallId) || clean(exec?.parentCallId) || clean(exec?.callId);
+}
+function hasToolExecutionConflict(exec) {
+  if (!exec) return false;
+  const root2 = clean(exec.rootCallId);
+  const parent = clean(exec.parentCallId);
+  const call = clean(exec.callId);
+  return Boolean(root2 && parent && root2 !== parent || parent && call && parent === call);
+}
+function isNestedToolExecution(exec) {
+  if (!exec) return false;
+  const call = clean(exec.callId);
+  return Boolean(clean(exec.parentCallId) || outerCallIdOf(exec) && outerCallIdOf(exec) !== call);
+}
+function readSealedOuterIds(runtime) {
+  return runtime.sealedOuterCallIds ?? [];
+}
+function sealOuterCallId(runtime, outerId) {
+  if (!outerId) return;
+  runtime.sealedOuterCallIds = [.../* @__PURE__ */ new Set([...readSealedOuterIds(runtime), outerId])];
+}
+function isToolCallSealed(runtime, exec) {
+  const outerId = outerCallIdOf(exec);
+  return Boolean(outerId && readSealedOuterIds(runtime).includes(outerId));
+}
+function throwIfExecutionAborted(exec) {
+  exec?.signal?.throwIfAborted();
+  if (exec?.aborted || exec?.signal?.aborted) throw abortError();
+}
+function foldLifecycleError(reason) {
+  return reason === "aborted" ? abortError() : Error(FOLD_SOLO_ERROR);
+}
+function classifyFoldExecution(exec, options = {}) {
+  const nested = isNestedToolExecution(exec);
+  const callId = clean(exec?.callId);
+  const outerId = outerCallIdOf(exec);
+  const base = { nested, ...outerId ? { outerId } : {} };
+  if (exec?.aborted || exec?.signal?.aborted) return { ...base, allowed: false, reason: "aborted" };
+  if (outerId && options.sealedIds?.includes(outerId)) return { ...base, allowed: false, reason: "sealed-outer" };
+  if (options.parallelGrant) return { ...base, allowed: false, reason: "grant-parallel" };
+  if (options.concurrentFold) return { ...base, allowed: false, reason: "concurrent-fold" };
+  if (!exec) return { ...base, allowed: true };
+  const claimsIdentity = Boolean(
+    exec.callId !== void 0 || exec.rootCallId !== void 0 || exec.parentCallId !== void 0 || exec.siblingCallIds !== void 0 || exec.transport === "host-tool" || exec.transport === "synthetic"
+  );
+  if (!claimsIdentity) return { ...base, allowed: true };
+  if (hasToolExecutionConflict(exec)) return { ...base, allowed: false, reason: "root-call-id-conflict" };
+  if (!callId) return { ...base, allowed: false, reason: "missing-call-id" };
+  if ((exec.siblingCallIds ?? []).some((id) => clean(id) && clean(id) !== callId)) {
+    return { ...base, allowed: false, reason: "sibling-calls" };
+  }
+  if (nested) {
+    const wrapper = clean(exec.parentToolName);
+    if (!wrapper) return { ...base, allowed: false, reason: "missing-wrapper-name" };
+    if (wrapper !== "run_code") return { ...base, allowed: false, reason: "outer-wrapper-mismatch" };
+    if (!outerId || outerId === callId) return { ...base, allowed: false, reason: "root-call-id-conflict" };
+    for (const record2 of exec.priorDispatches ?? []) {
+      if (record2.type && record2.type !== "tool/ptc-dispatch-start" && record2.type !== "tool/ptc-dispatch") continue;
+      const dispatchedId = clean(record2.subCallId) || clean(record2.callId);
+      if ((clean(record2.rootCallId) || outerId) === outerId && dispatchedId !== callId) {
+        return { ...base, allowed: false, reason: "prior-sibling-dispatch" };
+      }
+    }
+  }
+  return { ...base, allowed: true };
+}
+function buildDshToolExec(agent, exec, fallbackCallId) {
+  const innerCallId = clean(exec?.callId) || fallbackCallId;
+  const outerId = outerCallIdOf(exec) || innerCallId;
+  const nested = isNestedToolExecution(exec);
+  return {
+    agent,
+    callId: innerCallId,
+    ...nested ? {
+      rootCallId: outerId,
+      parent: {
+        callId: clean(exec?.parentCallId) || outerId,
+        ...clean(exec?.parentToolName) ? { name: clean(exec?.parentToolName) } : {}
+      }
+    } : {},
+    ...exec?.signal ? { signal: exec.signal } : {}
+  };
+}
+function contextFromMcpMeta(meta) {
+  if (!isRecord3(meta)) return {};
+  const scoped = isRecord3(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
+  const source = scoped ? { ...meta, ...scoped } : meta;
+  const result = {};
+  const transport = source.transport;
+  if (transport === "mcp-direct" || transport === "mcp-call-tool" || transport === "host-tool" || transport === "synthetic") {
+    result.transport = transport;
+  }
+  for (const key of ["callId", "rootCallId", "parentCallId", "parentToolName"]) {
+    const value = clean(source[key]);
+    if (value) result[key] = value;
+  }
+  if (Array.isArray(source.siblingCallIds)) {
+    result.siblingCallIds = source.siblingCallIds.filter((v) => Boolean(clean(v))).map((v) => v.trim());
+  }
+  if (Array.isArray(source.priorDispatches)) {
+    result.priorDispatches = source.priorDispatches.filter(isRecord3).map((record2) => ({
+      ...typeof record2.type === "string" ? { type: record2.type } : {},
+      ...typeof record2.rootCallId === "string" ? { rootCallId: record2.rootCallId } : {},
+      ...typeof record2.subCallId === "string" ? { subCallId: record2.subCallId } : {},
+      ...typeof record2.callId === "string" ? { callId: record2.callId } : {}
+    }));
+  }
+  return result;
 }
 
 // src/economics/penro-estimators.ts
@@ -17017,6 +17535,10 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
     if (typeof persisted.state.provider === "string") runtime.state.provider = persisted.state.provider;
     if (Array.isArray(persisted.state.bridgeRoutes)) {
       runtime.state.bridgeRoutes = persisted.state.bridgeRoutes.filter((route) => typeof route === "string");
+    }
+    const tool = persisted.state.lastToolRoute;
+    if (typeof tool?.fingerprint === "string" && typeof tool.route === "string") {
+      runtime.state.lastToolRoute = tool;
     }
     for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions"]) {
       const value = finiteNumber(persisted.state[key]);
@@ -17228,13 +17750,13 @@ function observeNewUserTurn(runtime, controller = observer(runtime)) {
   runtime.noticeFingerprint = void 0;
   runtime.pendingReadSteps = [];
 }
-function observeNativeCompaction(runtime) {
+function observeNativeCompaction(runtime, count2) {
   runtime.nativeCompacted = true;
   runtime.observedProjection = void 0;
   runtime.failedReadSteps?.clear();
   runtime.bridgeUsageEcho = void 0;
   const stats = runtime.state ??= {};
-  stats.nativeCompactions = (stats.nativeCompactions ?? 0) + 1;
+  stats.nativeCompactions = count2;
   const controller = observer(runtime);
   controller.onNativeCompacted();
   retainFoldRejections(runtime, controller);
@@ -17458,6 +17980,7 @@ function observeAssistantSteps(runtime, contents, fingerprints, shadowDir, newUs
       if (!prior) {
         for (const call of message.content) {
           if (!call.id) continue;
+          if (isBridgeCallId(call.id)) markBridgeRoute(runtime);
           const queued = tools2.get(call.id);
           const tool = queued?.step === void 0 ? queued ?? {} : {};
           tool.step = controller.steps + 1;
@@ -17891,6 +18414,27 @@ function modelPrice(model, at = Date.now()) {
 }
 
 // src/host/dsh-history.ts
+function recordReplacement(state, session, previousCount, event) {
+  const prior = state.nativeReplacement;
+  const sameReceipt = event.receipt && event.receipt === prior?.receipt;
+  const sameSummary = event.summaryHash && event.summaryHash === prior?.summaryHash && (!event.receipt || !prior?.receipt || sameReceipt);
+  const otherView = event.step === void 0 ? prior?.wire === void 0 : prior?.step === void 0;
+  const repeated = event.step !== void 0 ? event.step === prior?.step : event.wire === prior?.wire && event.receipt === prior?.receipt;
+  if (prior && (repeated || otherView && (sameReceipt || sameSummary))) {
+    state.nativeReplacement = {
+      ...prior,
+      ...event,
+      receipt: event.receipt ?? prior.receipt,
+      summaryHash: event.summaryHash ?? prior.summaryHash
+    };
+    return prior.count;
+  }
+  const stats = { nativeCompactions: prior?.count ?? previousCount };
+  bindStats(stats, session);
+  recordNativeCompaction(stats, session);
+  state.nativeReplacement = { count: stats.nativeCompactions, ...event };
+  return stats.nativeCompactions;
+}
 function rewrite(batch) {
   return Math.max(batch.cutRewrite, batch.foldRewrite - batch.cutSaved);
 }
@@ -18148,165 +18692,6 @@ async function executeContext(source, penro, settings, args, execution) {
   });
 }
 
-// src/host/tool-lifecycle.ts
-var FOLD_SOLO_ERROR = "Fold must be called alone";
-var FOLD_BRIDGE_ERROR = "Fold is unavailable on out-of-band MCP bridge turns (no matching trailing tool call)";
-function setFoldProvider(runtime, value) {
-  const provider = clean(value) ?? "antigravity";
-  const state = runtime.state ??= {};
-  if (provider !== (state.provider ?? "antigravity")) {
-    runtime.grant = null;
-    runtime.noticeFingerprint = void 0;
-  }
-  state.provider = provider;
-}
-function foldRoute(runtime) {
-  return JSON.stringify([runtime.state?.provider ?? "antigravity", runtime.model]);
-}
-function isBridgeRoute(runtime) {
-  return runtime.state?.bridgeRoutes?.includes(foldRoute(runtime)) ?? false;
-}
-function observeMcpBridge(runtime, exec, action) {
-  const callId = clean(exec?.callId);
-  if (!exec || !callId) return false;
-  const reverseMcp = callId.startsWith("agy-mcp-");
-  if (action === "fold" || action === "replace") {
-    const observed = runtime.grant?.observedCallId;
-    if (observed && observed === outerCallIdOf(exec)) return false;
-    if (!reverseMcp && (isNestedToolExecution(exec) || !observed && (exec.transport === "host-tool" || exec.hostBound))) return false;
-  } else if (!reverseMcp || action !== "read" && action !== "find") {
-    return false;
-  }
-  const state = runtime.state ??= {};
-  const routes = state.bridgeRoutes ??= [];
-  const key = foldRoute(runtime);
-  if (!routes.includes(key)) routes.push(key);
-  runtime.grant = null;
-  runtime.noticeFingerprint = void 0;
-  return true;
-}
-function clean(value) {
-  return typeof value === "string" && value.trim() ? value.trim() : void 0;
-}
-function isRecord3(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function abortError() {
-  const error = new Error("This operation was aborted");
-  error.name = "AbortError";
-  return error;
-}
-function outerCallIdOf(exec) {
-  return clean(exec?.rootCallId) || clean(exec?.parentCallId) || clean(exec?.callId);
-}
-function hasToolExecutionConflict(exec) {
-  if (!exec) return false;
-  const root2 = clean(exec.rootCallId);
-  const parent = clean(exec.parentCallId);
-  const call = clean(exec.callId);
-  return Boolean(root2 && parent && root2 !== parent || parent && call && parent === call);
-}
-function isNestedToolExecution(exec) {
-  if (!exec) return false;
-  const call = clean(exec.callId);
-  return Boolean(clean(exec.parentCallId) || outerCallIdOf(exec) && outerCallIdOf(exec) !== call);
-}
-function readSealedOuterIds(runtime) {
-  return runtime.sealedOuterCallIds ?? [];
-}
-function sealOuterCallId(runtime, outerId) {
-  if (!outerId) return;
-  runtime.sealedOuterCallIds = [.../* @__PURE__ */ new Set([...readSealedOuterIds(runtime), outerId])];
-}
-function isToolCallSealed(runtime, exec) {
-  const outerId = outerCallIdOf(exec);
-  return Boolean(outerId && readSealedOuterIds(runtime).includes(outerId));
-}
-function throwIfExecutionAborted(exec) {
-  exec?.signal?.throwIfAborted();
-  if (exec?.aborted || exec?.signal?.aborted) throw abortError();
-}
-function foldLifecycleError(reason) {
-  return reason === "aborted" ? abortError() : Error(FOLD_SOLO_ERROR);
-}
-function classifyFoldExecution(exec, options = {}) {
-  const nested = isNestedToolExecution(exec);
-  const callId = clean(exec?.callId);
-  const outerId = outerCallIdOf(exec);
-  const base = { nested, ...outerId ? { outerId } : {} };
-  if (exec?.aborted || exec?.signal?.aborted) return { ...base, allowed: false, reason: "aborted" };
-  if (outerId && options.sealedIds?.includes(outerId)) return { ...base, allowed: false, reason: "sealed-outer" };
-  if (options.parallelGrant) return { ...base, allowed: false, reason: "grant-parallel" };
-  if (options.concurrentFold) return { ...base, allowed: false, reason: "concurrent-fold" };
-  if (!exec) return { ...base, allowed: true };
-  const claimsIdentity = Boolean(
-    exec.callId !== void 0 || exec.rootCallId !== void 0 || exec.parentCallId !== void 0 || exec.siblingCallIds !== void 0 || exec.transport === "host-tool" || exec.transport === "synthetic"
-  );
-  if (!claimsIdentity) return { ...base, allowed: true };
-  if (hasToolExecutionConflict(exec)) return { ...base, allowed: false, reason: "root-call-id-conflict" };
-  if (!callId) return { ...base, allowed: false, reason: "missing-call-id" };
-  if ((exec.siblingCallIds ?? []).some((id) => clean(id) && clean(id) !== callId)) {
-    return { ...base, allowed: false, reason: "sibling-calls" };
-  }
-  if (nested) {
-    const wrapper = clean(exec.parentToolName);
-    if (!wrapper) return { ...base, allowed: false, reason: "missing-wrapper-name" };
-    if (wrapper !== "run_code") return { ...base, allowed: false, reason: "outer-wrapper-mismatch" };
-    if (!outerId || outerId === callId) return { ...base, allowed: false, reason: "root-call-id-conflict" };
-    for (const record2 of exec.priorDispatches ?? []) {
-      if (record2.type && record2.type !== "tool/ptc-dispatch-start" && record2.type !== "tool/ptc-dispatch") continue;
-      const dispatchedId = clean(record2.subCallId) || clean(record2.callId);
-      if ((clean(record2.rootCallId) || outerId) === outerId && dispatchedId !== callId) {
-        return { ...base, allowed: false, reason: "prior-sibling-dispatch" };
-      }
-    }
-  }
-  return { ...base, allowed: true };
-}
-function buildDshToolExec(agent, exec, fallbackCallId) {
-  const innerCallId = clean(exec?.callId) || fallbackCallId;
-  const outerId = outerCallIdOf(exec) || innerCallId;
-  const nested = isNestedToolExecution(exec);
-  return {
-    agent,
-    callId: innerCallId,
-    ...nested ? {
-      rootCallId: outerId,
-      parent: {
-        callId: clean(exec?.parentCallId) || outerId,
-        ...clean(exec?.parentToolName) ? { name: clean(exec?.parentToolName) } : {}
-      }
-    } : {},
-    ...exec?.signal ? { signal: exec.signal } : {}
-  };
-}
-function contextFromMcpMeta(meta) {
-  if (!isRecord3(meta)) return {};
-  const scoped = isRecord3(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
-  const source = scoped ? { ...meta, ...scoped } : meta;
-  const result = {};
-  const transport = source.transport;
-  if (transport === "mcp-direct" || transport === "mcp-call-tool" || transport === "host-tool" || transport === "synthetic") {
-    result.transport = transport;
-  }
-  for (const key of ["callId", "rootCallId", "parentCallId", "parentToolName"]) {
-    const value = clean(source[key]);
-    if (value) result[key] = value;
-  }
-  if (Array.isArray(source.siblingCallIds)) {
-    result.siblingCallIds = source.siblingCallIds.filter((v) => Boolean(clean(v))).map((v) => v.trim());
-  }
-  if (Array.isArray(source.priorDispatches)) {
-    result.priorDispatches = source.priorDispatches.filter(isRecord3).map((record2) => ({
-      ...typeof record2.type === "string" ? { type: record2.type } : {},
-      ...typeof record2.rootCallId === "string" ? { rootCallId: record2.rootCallId } : {},
-      ...typeof record2.subCallId === "string" ? { subCallId: record2.subCallId } : {},
-      ...typeof record2.callId === "string" ? { callId: record2.callId } : {}
-    }));
-  }
-  return result;
-}
-
 // src/economics/penro-ingress.ts
 var AGY_CONTEXT_TOOL_NAME = "mcp_agy-live-compact_spine_context";
 var aliases2 = {
@@ -18429,11 +18814,18 @@ function uniqueBridgeResult(store, conversationId, id, text2) {
 function ptcExclusionDigest(callId, args, text2) {
   return digestValue([callId, rawCallBinding("run_code", args), contentHash(text2)]);
 }
-function ingressHint2(meta) {
-  return asRecord2(asRecord2(meta)?.liveCompact)?.ingress;
+function presentationMeta(meta) {
+  const source = asRecord2(meta);
+  const ingress = asRecord2(source?.liveCompact)?.ingress;
+  if (ingress === void 0 && source?.toolOperation === void 0) return;
+  return {
+    liveCompact: ingress === void 0 ? void 0 : { ingress },
+    toolOperation: source?.toolOperation
+  };
 }
 function previewBinding(input, dispatches = dispatchesFor(input)) {
   const value = input.resultValue;
+  const meta = input.toolName.trim() === "run_code" ? void 0 : presentationMeta(input.resultMeta);
   return digestValue({
     v: 1,
     toolName: normalizeToolName(input.toolName),
@@ -18451,7 +18843,8 @@ function previewBinding(input, dispatches = dispatchesFor(input)) {
     rootCallId: input.rootCallId !== input.callId ? input.rootCallId : void 0,
     parent: input.parentCallId || (input.parent ? true : void 0),
     dispatches: dispatches.length ? dispatches : void 0,
-    ingress: input.toolName.trim() === "run_code" ? void 0 : ingressHint2(input.resultMeta)
+    ingress: meta?.liveCompact?.ingress,
+    toolOperation: meta?.toolOperation
   });
 }
 function outerResultBinding(input) {
@@ -18518,7 +18911,7 @@ function dispatchesFor(input) {
       arguments: policyArgs(parseToolArguments(data.arguments ?? data.args)),
       isError: data.isError,
       error: Boolean(data.error),
-      meta: type === "tool/ptc-dispatch" && ingressHint2(data.meta) !== void 0 ? { liveCompact: { ingress: ingressHint2(data.meta) } } : void 0
+      meta: type === "tool/ptc-dispatch" ? presentationMeta(data.meta) : void 0
     }
   }));
 }
@@ -18558,7 +18951,7 @@ function prepareOffload(input) {
     reason: "ingress-disabled"
   };
   if (settings.standDown || settings.enabled === false) return result;
-  if ((!settings.ingressOffload || !rawText) && !input.parent && !input.token) return result;
+  if ((!settings.ingressOffload || !rawText) && !input.parent && !input.token && !isBridgeCallId(callId)) return result;
   if (settings.frozen) {
     result.reason = "frozen";
     return result;
@@ -18622,6 +19015,10 @@ function prepareOffload(input) {
   let measuredPreview = false;
   const controller = {
     ...runtime,
+    markBridge() {
+      markBridgeRoute(runtime);
+      sessionState.penroStateJson = serializePenroRuntime(runtime);
+    },
     state: {
       ...runtime.state,
       frozen: Boolean(settings.frozen || runtime.frozen || runtime.state?.frozen),
@@ -18719,7 +19116,7 @@ function commitIngress(store, input, decision, metadata) {
   const dispatches = dispatchesFor(input);
   const binding = previewBinding(input, dispatches);
   const handoff = dispatches.length ? digestValue([binding, outerResultBinding(input)]) : void 0;
-  const hookResult = metadata.source !== "bridge" && ingressHint2(input.resultMeta) !== void 0 ? digestValue([binding, outerResultBinding(input)]) : void 0;
+  const hookResult = metadata.source !== "bridge" && ingressHint(input.resultMeta) !== void 0 ? digestValue([binding, outerResultBinding(input)]) : void 0;
   const saved = store.saveBlob({
     refId: decision.refId,
     conversationId: input.sessionState.conversationId,
@@ -18761,7 +19158,7 @@ function canReplayStoredPreview(blob, store, input) {
     if (meta.previewBinding !== previewBinding(input)) {
       if (!input.callId || input.ptcDispatches || input.session || input.resultPositions?.length !== 1) return void 0;
       const ptc = input.toolName.trim() === "run_code";
-      if (!ptc && (meta.source === "bridge" || ingressHint2(input.resultMeta) !== void 0)) return void 0;
+      if (!ptc && (meta.source === "bridge" || ingressHint(input.resultMeta) !== void 0)) return void 0;
       const expected = ptc ? meta.ptcOuterBinding : meta.hookResultBinding;
       if (expected !== digestValue([meta.previewBinding, outerResultBinding(input)])) return void 0;
     }
@@ -18956,6 +19353,8 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
       after: false
     });
   }
+  const lastTool = runtime.state?.lastToolRoute;
+  const context = lastTool && lastTool.route !== foldRoute(runtime) && lastTool.fingerprint === groups.findLast((group) => group.tool)?.startMsgFp ? { seq: nextSeq++, type: "request/context", data: { model: runtime.model, provider: runtime.state?.provider } } : void 0;
   const dispatchStart = nextSeq;
   const snapshotDispatches = (exec?.priorDispatches ?? []).flatMap((record2) => {
     const type = record2.type || "tool/ptc-dispatch";
@@ -18970,7 +19369,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
     id,
     seq: nextSeq,
     surface,
-    eventAt: (seq) => events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
+    eventAt: (seq) => seq === context?.seq ? context : events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
     snapshotEvents: () => [...events.values(), ...snapshotDispatches],
     deriveMessages: () => nodes.map((seq) => events.get(seq).message),
     deriveEventMessage: (event) => event.message,
@@ -19078,6 +19477,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
     if (spans.size === saved.spans.length) controller.grant = {
       decision: saved.decision,
       retry: saved.retry,
+      provider: agent.options.provider,
       window: saved.window,
       notice: saved.notice,
       allowed: new Set(saved.allowed),
@@ -19104,6 +19504,11 @@ function applyLocalPrune(runtime, groups, settings, beforeTokens, afterTokens, c
 function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnostics, requestSessionId) {
   const deferred = runtime.deferredGrant;
   runtime.deferredGrant = void 0;
+  const state = runtime.state ??= {};
+  const fingerprint = groups.findLast((group) => group.tool)?.startMsgFp;
+  if (fingerprint && state.lastToolRoute?.fingerprint !== fingerprint) {
+    state.lastToolRoute = { fingerprint, route: foldRoute(runtime) };
+  }
   if (settings.standDown || settings.enabled === false || settings.frozen || !settings.stageFold || foldPaused(runtime) || runtime.appendOnly || settings.appendOnlyReasoningGuard === "on" || isBridgeRoute(runtime)) {
     runtime.grant = null;
     runtime.noticeFingerprint = void 0;
@@ -19128,12 +19533,17 @@ function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnos
   }
   const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, requestSessionId);
   const options = {
+    provider: agent.options.provider,
     model: runtime.model,
     contextWindow: runtime.contextWindow,
     priceRates: runtime.rates,
     cacheWriteMultiplier: runtime.cacheWriteMultiplier
   };
   const text2 = requestSessionId ? prepareModelNotice(agent, controller, settings, agent.session.deriveMessages(), options, Boolean(runtime.appendOnly)) : controller.notice(agent, options);
+  if (hasBridgeRoute(agent.session, controller.routeKey)) {
+    markBridgeRoute(runtime);
+    return;
+  }
   const notice = text2?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
   if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;
@@ -19329,12 +19739,13 @@ function statusContext(store, settings, session, dock) {
   const snapshot = store.getSessionState(sessionId, active2.mode);
   const runtime = hydratePenroRuntime(active2, void 0, active2.contextWindow, void 0, snapshot.penroStateJson);
   const ingress = store.sessionIngress(sessionId);
+  const native = store.updateCheckpoint(sessionId, (state2) => state2.nativeReplacement?.count);
   const state = Object.assign(session.state, {
     preset: controls.preset,
     enabled: active2.enabled,
     frozen: active2.frozen,
     peakTokens: runtime.state?.peakTokens ?? 0,
-    nativeCompactions: runtime.state?.nativeCompactions ?? 0,
+    nativeCompactions: native ?? runtime.state?.nativeCompactions ?? 0,
     cacheReads: runtime.state?.cacheReads ?? 0,
     promptTokens: runtime.state?.promptTokens ?? 0,
     ingressOffloadCount: ingress.offloads,
@@ -19392,7 +19803,12 @@ function clearSessionGrant(session, settings) {
   session.penroStateJson = serializePenroRuntime(runtime);
 }
 async function applySessionControl(store, settings, id, action, value, { dock = false } = {}) {
-  if (settings.standDown) throw Error("Live Compact has yielded to another compaction engine");
+  if (settings.standDown) {
+    if (dock && action === "status" && value === void 0 && checkedSession(store, id) === id) {
+      return { sessionId: id, managed: false, showStatusPill: false, reason: "other-compaction-engine" };
+    }
+    throw Error("Live Compact has yielded to another compaction engine");
+  }
   const sessionId = checkedSession(store, id);
   if (action === "preset" && value && value !== "inherit") value = resolvePreset(value);
   const command = controlCommand(value === void 0 ? action : action + " " + value);
@@ -19415,54 +19831,6 @@ async function applySessionControl(store, settings, id, action, value, { dock = 
     for (const pending of store.listUnboundStageFolds(sessionId)) store.markStageFoldBound(pending.foldId);
   }, 5e3, "session-controls.lock");
   return restoredStatus(store, settings, sessionId, dock);
-}
-
-// src/host/official-backup.ts
-function confirmOfficialBackup(store, sessionId, refId, summary) {
-  const blob = store.getScopedBlob(refId, sessionId, false);
-  if (!blob || blob.kind !== "cut" || blob.toolName !== "native-compaction" || refId !== "cut:official_" + blob.sha256.slice(0, 24)) return;
-  const responseSha256 = contentHash(summary.trim());
-  const suffix = contentHash(blob.sha256 + responseSha256).slice(0, 8);
-  const target = "official:" + blob.createdAt + "-" + suffix;
-  store.updateCheckpoint(sessionId, (state) => {
-    const entries = state.officialBackups ??= [];
-    if (entries.some((entry) => entry.target === target)) return;
-    entries.push({ target, refId, sha256: blob.sha256, responseSha256, summarySha256: responseSha256 });
-  });
-}
-function summaryBody(text2) {
-  return text2.trim().replace(/^(?:<CONTEXT_SUMMARY>|<compacted-summary>|# Resuming from a compaction\r?\n)/, "").replace(/(?:<\/CONTEXT_SUMMARY>|<\/compacted-summary>)$/, "").trim().replace(/^<summary>([\s\S]*)<\/summary>$/, "$1").trim();
-}
-function projectOfficialBackups(store, sessionId, contents) {
-  const checkpoints = contents.filter((message) => isCheckpointMessage(message).native);
-  if (!checkpoints.length) return false;
-  const entries = store.updateCheckpoint(sessionId, (state) => state.officialBackups);
-  if (!entries?.length) return false;
-  let changed = false;
-  for (const message of checkpoints) {
-    const part = message.parts[0];
-    if (!part.text || part.thought || part.thoughtSignature) continue;
-    const hash = contentHash(summaryBody(part.text));
-    const entry = entries.findLast((row) => row.responseSha256 === hash);
-    if (!entry?.refId || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) continue;
-    const blob = store.getScopedBlob(entry.refId, sessionId, false);
-    if (!blob || blob.sha256 !== entry.sha256 || blob.toolName !== "native-compaction") continue;
-    const tagged = tagOfficialSummary({ summary: [part.text] }, "official-" + entry.target.slice(9) + ".txt");
-    const pointer = tagged.summary[1];
-    if (!pointer || typeof pointer === "string") continue;
-    const closing = /(?:<\/CONTEXT_SUMMARY>|<\/compacted-summary>)\s*$/.exec(part.text);
-    const end = closing?.index ?? part.text.length;
-    part.text = part.text.slice(0, end) + "\n" + pointer.text + "\n" + part.text.slice(end);
-    changed = true;
-    const summarySha256 = contentHash(part.text);
-    if (entry.summarySha256 !== summarySha256) {
-      store.updateCheckpoint(sessionId, (state) => {
-        const current3 = state.officialBackups?.find((row) => row.target === entry.target && row.sha256 === entry.sha256);
-        if (current3) current3.summarySha256 = summarySha256;
-      });
-    }
-  }
-  return changed;
 }
 
 // src/host/first-step.ts
@@ -19669,6 +20037,14 @@ function wireCard(message, reminders) {
   const replacementMsgs = [{ role: "user", parts: [{ text: framedText }] }, ...reminders];
   return { framedText, replacementMsgs };
 }
+function pressureEngine(settings, appendOnlyGuard) {
+  const config = {
+    ...settings,
+    retainTokens: settings.retainRatio === void 0 ? settings.retainTokens : void 0,
+    maxTokens: settings.maxTokens ?? settings.headroomTokens
+  };
+  return { config, liveConfig: settings, appendOnlyGuard };
+}
 function runDshMaintenance(input) {
   const { settings, sess, penro, midTurn, working, nowMs } = input;
   if (input.signal?.aborted) return { count: 0, reason: "maintenance-aborted" };
@@ -19708,7 +20084,6 @@ function runDshMaintenance(input) {
       return event?.data.source && event.data.source.kind === OFFICIAL_COMPACTION_KIND ? { ...event, time: sess.lastOfficialCompactionMs || void 0 } : event;
     }
   };
-  const agent = { session, status: "running" };
   const budget = {
     turn,
     nextStep: sess.lastMidTurnAttemptStep + MID_TURN_STEP_GAP + 1,
@@ -19751,6 +20126,7 @@ function runDshMaintenance(input) {
   const methods = bindMaintenance(services, input.synchronous);
   const engine2 = {
     ...methods,
+    ...pressureEngine(settings, input.guard),
     liveConfig: {
       ...settings,
       minTokens,
@@ -19758,11 +20134,9 @@ function runDshMaintenance(input) {
       chunkMax: settings.chunkMaxTokens,
       bigGate: settings.stopCutCeiling
     },
-    config: settings,
     ctx: { tokenMeter: { measure: () => ({ totalTokens: input.measure() }), estimateMessage: estimateDshSurfaceMessage } },
     stateFor: () => state,
     engineFor: () => input.route,
-    appendOnlyGuard: input.guard,
     standDown: () => settings.standDown,
     pendingCatchups: /* @__PURE__ */ new Map(),
     catalogCache: [],
@@ -19845,6 +20219,7 @@ function runDshMaintenance(input) {
       return true;
     }
   };
+  const agent = { session, status: "running", ctx: { compaction: engine2 } };
   const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst);
   if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   function finish() {
@@ -20560,7 +20935,7 @@ function applyBridgeIngress(contents, sess, settings, store, runtime, budget, sa
       };
       const decision = evaluateIngressOffload(input);
       if (!decision.shouldArchive || !decision.previewCard) continue;
-      if (!runCode && ingressHint2(result.meta) === void 0 && inputBinding.resultPositions?.length === 1) {
+      if (!runCode && ingressHint(result.meta) === void 0 && inputBinding.resultPositions?.length === 1) {
         hookReads ??= new Set(store.updateCheckpoint(sess.conversationId, (state) => state.hookReadIngress));
         if (hookReads.size && hookReads.has(outerResultBinding(inputBinding))) continue;
       }
@@ -21741,6 +22116,19 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     if (!backup.ok) return { ...outcome2, skipReason: "native-summary-backup-failed" };
     outcome2.officialBackupRef = refId;
     outcome2.checkpointId ??= contentHash(refId + "\0" + (payload.requestId ?? ""));
+    const previousRoute = penro.meteredRequest?.guardedRequest;
+    const target = { provider: requestProvider(payload, urlPath), model: activeModel };
+    const protectedRoute = previousRoute && settings.auto !== false && settings.appendOnlyReasoningGuard !== "off" && previousRoute.provider === target.provider && previousRoute.model === target.model && previousRoute.contextWindow === contextWindow && Number.isSafeInteger(previousRoute.maxTokens) && previousRoute.maxTokens >= 0 && previousRoute.maxTokens < contextWindow;
+    const engine2 = pressureEngine(settings, () => Boolean(protectedRoute));
+    const reserve = protectedRoute ? previousRoute.maxTokens : 0;
+    const budget = summaryPressureBudget(engine2, target, contextWindow, reserve);
+    const body = env.isCodeAssistV1Internal ? summary.payload.request : summary.payload;
+    if (payload.requestType === "checkpoint" && budget.adjusted && budget.maxTokens > 0 && Math.max(historyTokens, penro.latest) >= budget.thresholdTokens && body && body.generationConfig?.maxOutputTokens === void 0) {
+      const generationConfig = { ...body.generationConfig, maxOutputTokens: budget.maxTokens };
+      outcome2.payload = env.isCodeAssistV1Internal ? { ...summary.payload, request: { ...body, generationConfig } } : { ...summary.payload, generationConfig };
+    } else {
+      outcome2.payload = summary.payload;
+    }
     if (summary.mode === "passthrough") {
       if (!preSlim && !retryEligible) return outcome2;
       const slim = () => {
@@ -21748,10 +22136,8 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
           return { ...outcome2, skipReason: "native-summary-backup-failed" };
         }
         const limit = preSlim ? contextWindow : Math.min(contextWindow, historyTokens);
-        const retain = Math.min(
-          Math.floor(limit / 4),
-          settings.retainRatio ? Math.floor(limit * settings.retainRatio) : settings.retainTokens
-        );
+        const retention = preSlim ? budget : summaryPressureBudget(engine2, target, limit, 0);
+        const retain = Math.min(Math.floor(limit / 4), retention.retainTokens);
         let keepFrom = detection.history.length;
         let suffixTokens = 0;
         for (let i = detection.history.length - 1; i > 0; i--) {
@@ -21779,7 +22165,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
         const suffixTokensSent = keptTokens + surfaceTokens(detection.tail);
         const afterTokens = headerTokens + slimTokens + suffixTokensSent;
         if (afterTokens >= beforeTokens2) return outcome2;
-        const shortened = replacePayloadContents(payload, env.isCodeAssistV1Internal, contents);
+        const shortened = replacePayloadContents(outcome2.payload, env.isCodeAssistV1Internal, contents);
         const request = env.isCodeAssistV1Internal ? shortened.request : void 0;
         if (inputTokens2 !== void 0) {
           if (payload.inputTokens !== void 0) shortened.inputTokens = inputTokens2 + suffixTokensSent;
@@ -21797,7 +22183,6 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     const sent = extractProtocolEnvelope(summary.payload).contents;
     return {
       ...outcome2,
-      payload: summary.payload,
       thunderMode: summary.mode,
       afterTokens: headerTokens + surfaceTokens(sent)
     };
@@ -21840,11 +22225,14 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const alternate = alignProjection(penro, working, submitted, observed);
   const delayed = earlierProjection || !acceptObservationHistory(penro, working, observed);
   const official = delayed ? null : findOfficialCompactionInfo(working);
-  const confirmed = !delayed && penro.checkpoint?.pending === true;
+  const summaryText = official && origContents[official.index]?.parts[0]?.text;
+  const summaryHash = summaryText ? contentHash(summaryBody(summaryText)) : void 0;
+  const pendingCheckpoint = !delayed && penro.checkpoint?.pending === true;
+  const confirmed = pendingCheckpoint && (!official || !penro.checkpoint?.summaryHash || penro.checkpoint.summaryHash === summaryHash);
   const receipt = penro.checkpoint && "receipt:" + penro.checkpoint.id;
-  const transcriptConfirmed = !official && confirmed && store.updateCheckpoint(conversationKey, (state) => state.bridgeCheckpoint === penro.checkpoint?.id && state.awaitingTranscript === false && Number.isSafeInteger(state.checkpointStep));
+  const transcriptConfirmed = !official && confirmed && store.updateCheckpoint(conversationKey, (state) => state.bridgeCheckpoint === penro.checkpoint?.id && state.awaitingTranscript === false && (!state.nativeReplacement || state.nativeReplacement.receipt === penro.checkpoint?.id) && Number.isSafeInteger(state.checkpointStep));
   let nativeCompacted = transcriptConfirmed;
-  if (official && (confirmed || official.fp !== sess.lastSeenOfficialCompactionFp)) {
+  if (official && (confirmed || !pendingCheckpoint && official.fp !== sess.lastSeenOfficialCompactionFp)) {
     let realUsersAfterOfficial = 0;
     for (let k = official.index + 1; k < origContents.length; k++) {
       if (isRealUserPrompt(origContents[k])) realUsersAfterOfficial++;
@@ -21861,10 +22249,15 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     sess.lastSeenOfficialCompactionFp = receipt;
   }
   if (nativeCompacted) {
+    const count2 = store.updateCheckpoint(conversationKey, (state) => recordReplacement(state, sess, penro.state?.nativeCompactions ?? 0, {
+      wire: sess.lastSeenOfficialCompactionFp,
+      receipt: confirmed ? penro.checkpoint?.id : void 0,
+      summaryHash
+    }));
     if (penro.checkpoint) penro.checkpoint.pending = false;
     sess.skipNextCutForOfficialCompaction = true;
     sess.lastOfficialCompactionMs = nowMs;
-    observeNativeCompaction(penro);
+    observeNativeCompaction(penro, count2);
     sess.prevMeasuredTokens = 0;
   }
   const prefix = contentHash(fingerprints.join(","));
@@ -21927,7 +22320,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   observeAssistantSteps(penro, working, observed, settings.shadowDir, newUserIndex, isRealUserPrompt);
   const previous = penro.meteredRequest;
   const samePrefix = previous && previous.count <= fingerprints.length && previous.prefix === contentHash(fingerprints.slice(0, previous.count).join(","));
-  const pressureLimit = guard2 && settings.auto !== false && samePrefix && previous.count < fingerprints.length && previous.guardedRequest ? routePressureLimit({ session }, settings, previous.guardedRequest) : 0;
+  const pressureLimit = guard2 && settings.auto !== false && samePrefix && previous.count < fingerprints.length && previous.guardedRequest ? routePressureLimit({ session }, pressureEngine(settings, () => Boolean(guard2)), previous.guardedRequest) : 0;
   const previewed = applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit }, savings);
   if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
   const captured2 = samePrefix && previous.rawCaptured ? previous.count : 0;
@@ -23727,7 +24120,8 @@ function recentSteps(file) {
       if (!Number.isSafeInteger(index) || index < 0 || row.error || row.is_error || row.isError) continue;
       if (row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status)) continue;
       if (row.type === "CHECKPOINT" && row.source !== "USER" && row.source !== "TOOL") {
-        steps.push({ index });
+        const text2 = typeof row.content === "string" && summaryBody(row.content);
+        steps.push({ index, summaryHash: text2 ? contentHash(text2) : void 0 });
       } else if (row.source === "MODEL" || row.source == null && row.type === "PLANNER_RESPONSE") {
         const counts = [row.input_tokens ?? 0, row.cache_read_tokens ?? 0, row.cache_write_tokens ?? 0];
         if (counts.some((n) => !Number.isSafeInteger(n) || n < 0)) continue;
@@ -23792,7 +24186,8 @@ function warningLimit(settings, estimator) {
 }
 function checkpointMessage(store, session, settings, transcriptPath) {
   const steps = recentSteps(transcriptPath);
-  const bridge = session.gatewayActiveUntil > Date.now() && session.penroStateJson ? JSON.parse(session.penroStateJson) : void 0;
+  const saved = session.penroStateJson ? JSON.parse(session.penroStateJson) : void 0;
+  const bridge = session.gatewayActiveUntil > Date.now() ? saved : void 0;
   const receipt = bridge?.checkpoint?.id;
   const hasReceipt = typeof receipt === "string" && bridge.checkpoint.pending === true;
   if (!steps.length && !hasReceipt && !bridge?.latestFromUsage) return;
@@ -23800,9 +24195,19 @@ function checkpointMessage(store, session, settings, transcriptPath) {
   return store.updateCheckpoint(id, (state) => {
     const estimator = new SessionEstimators(settings.preset);
     const advanced = observeSteps(state, steps, estimator);
-    const confirmed = hasReceipt && receipt !== state.bridgeCheckpoint;
-    const alreadyDelivered = advanced && state.awaitingTranscript && !confirmed;
-    if (advanced) state.awaitingTranscript = false;
+    const checkpoint3 = advanced ? steps.findLast((step) => step.prompt === void 0) : void 0;
+    const matches2 = !checkpoint3?.summaryHash || !bridge?.checkpoint?.summaryHash || bridge.checkpoint.summaryHash === checkpoint3.summaryHash;
+    if (checkpoint3) {
+      const pendingWire = state.nativeReplacement?.step === void 0 && state.nativeReplacement?.receipt === receipt;
+      recordReplacement(state, session, saved?.state?.nativeCompactions ?? 0, {
+        step: checkpoint3.index,
+        summaryHash: checkpoint3.summaryHash,
+        receipt: matches2 && (hasReceipt || pendingWire) ? receipt : void 0
+      });
+    }
+    const confirmed = hasReceipt && matches2 && receipt !== state.bridgeCheckpoint;
+    const alreadyDelivered = advanced && matches2 && state.awaitingTranscript && !confirmed;
+    if (advanced && matches2) state.awaitingTranscript = false;
     if (confirmed) {
       state.bridgeCheckpoint = receipt;
       state.awaitingTranscript = !advanced;
@@ -23844,6 +24249,7 @@ var CORTEX_SOURCE_APP = 1;
 var CORTEX_SOURCE_ACP = 17;
 var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
 var USER_INPUT_STEP_TYPE = 14;
+var CHECKPOINT_STEP_TYPE = 23;
 var TOOL_RESULT_STEP_TYPE = 132;
 function isRecord5(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -24137,7 +24543,7 @@ function verifyForkBoundary(store, layout) {
         }
       }
     }
-    return { parentId: parentCanonicalId, boundary, prefixSteps: childSteps };
+    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
   } finally {
     try {
       parentDb?.close();
@@ -24202,6 +24608,34 @@ function originalToolText(step) {
     texts.push(decoded);
   }
   return texts.join("\n");
+}
+function checkpointSummaryHash(step) {
+  if (step.status !== 3) return;
+  const payload = parseProtoFields(step.payload);
+  const checkpoint3 = singleField(payload, 30, 2);
+  if (!checkpoint3 || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE || singleField(payload, 4, 0)?.varint !== step.status) return;
+  const summary = singleField(parseProtoFields(checkpoint3.bytes), 5, 2)?.bytes;
+  if (!summary) return;
+  const text2 = summary.toString("utf8");
+  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text2.trim())?.[1]?.trim();
+  if (!body || !Buffer.from(text2).equals(summary)) return;
+  return contentHash(body);
+}
+function checkpointReceipt(store, step) {
+  let hash;
+  try {
+    hash = checkpointSummaryHash(step);
+  } catch {
+    return;
+  }
+  if (!hash) return;
+  const matches2 = store.updateCheckpoint(step.ownerId, (state) => state.officialBackups?.filter((row) => row?.responseSha256 === hash));
+  if (matches2?.length !== 1) return;
+  const entry = matches2[0];
+  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
+  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
+  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 || entry.target !== officialTargetFor(blob, hash)) return;
+  return { refId: entry.refId, target: entry.target };
 }
 function stepToolCallId(step) {
   if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
@@ -24307,8 +24741,10 @@ function buildGrants(store, childId, boundaryInfo) {
   for (const step of prefixSteps) {
     if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
     const callId = stepToolCallId(step);
-    const texts = stepResultTexts(step);
-    const refs = pointerRefsInTexts(texts);
+    const checkpoint3 = step.stepType === CHECKPOINT_STEP_TYPE;
+    const receipt = checkpoint3 ? checkpointReceipt(store, step) : void 0;
+    const texts = checkpoint3 ? [] : stepResultTexts(step);
+    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
     if (callId) refs.push("ingress:" + callId, "raw:" + callId);
     for (const refId of refs) {
       if (seen.has(refId)) {
@@ -24317,12 +24753,14 @@ function buildGrants(store, childId, boundaryInfo) {
       }
       seen.add(refId);
       const inherited = parentGrants.get(refId);
-      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx)) continue;
+      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx || inherited.officialTarget !== receipt?.target)) continue;
       if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
       const checked = readVerifiedBlob(store, step, refId);
       if (!checked || checked.ownerId !== step.ownerId) continue;
       if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
-      if (refId.startsWith("ingress:")) {
+      if (receipt) {
+        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
+      } else if (refId.startsWith("ingress:")) {
         if (!matchesIngressText(checked, step, texts)) continue;
       } else if (!refId.startsWith("raw:")) {
         let cards = cardsByOwner.get(step.ownerId);
@@ -24335,6 +24773,7 @@ function buildGrants(store, childId, boundaryInfo) {
       byRef.set(refId, {
         ownerId: checked.ownerId,
         refId,
+        ...receipt && { officialTarget: receipt.target },
         sha256: checked.sha256,
         metaSha256: checked.metaSha256,
         step: step.idx
@@ -24342,6 +24781,29 @@ function buildGrants(store, childId, boundaryInfo) {
     }
   }
   return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
+}
+function needsOfficialCheck(store, childId, lineage) {
+  return !lineage.grants.some((grant) => grant.officialTarget) && !store.updateCheckpoint(childId, (state) => state.forkOfficialChecked);
+}
+function saveVerifiedLineage(store, profileRoot, childId, info, previous) {
+  const { parentId, boundary } = info;
+  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
+  const checkpoints = info.prefixSteps.filter((step) => step.stepType === CHECKPOINT_STEP_TYPE);
+  if (checkpoints.some((step) => step.ownerId !== parentId)) {
+    const parent = store.getForkLineage(parentId);
+    if (parent && needsOfficialCheck(store, parentId, parent)) {
+      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
+      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
+    }
+  }
+  const grants = previous ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })] : buildGrants(store, childId, info);
+  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
+  if (!grants.some((grant) => grant.officialTarget)) {
+    store.updateCheckpoint(childId, (state) => {
+      state.forkOfficialChecked = true;
+    });
+  }
+  return true;
 }
 function observeForkLineage(input, store, settings, event) {
   try {
@@ -24353,18 +24815,15 @@ function observeForkLineage(input, store, settings, event) {
       if (!inputEvent || inputEvent !== normalizedEvent) return;
     }
     const layout = resolveConversationLayout(store, input);
-    if (!layout || store.getForkLineage(layout.childId)) return;
+    if (!layout) return;
+    const previous = store.getForkLineage(layout.childId);
+    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
     const boundaryInfo = verifyForkBoundary(store, layout);
     if (!boundaryInfo) return;
     for (const key of ["parentConversationId", "parent_conversation_id"]) {
       if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
     }
-    const grants = buildGrants(store, layout.childId, boundaryInfo);
-    store.saveForkLineage(layout.childId, {
-      parentId: boundaryInfo.parentId,
-      boundary: boundaryInfo.boundary,
-      grants
-    });
+    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
   } catch {
   }
 }
@@ -24423,7 +24882,7 @@ async function onToolResult(input, sess, settings, store) {
   };
   const decision = await evaluateHookIngressOffload(request);
   const dispatches = dispatchesFor(request);
-  if (stableId && ingressHint2(input.resultMeta) === "read" && toolName !== "run_code" && decision.readLike && !decision.shouldArchive) {
+  if (stableId && ingressHint(input.resultMeta) && toolName !== "run_code" && decision.readLike && !decision.shouldArchive) {
     const binding = outerResultBinding(request);
     store.updateCheckpoint(sess.conversationId, (state) => {
       const reads2 = state.hookReadIngress ??= [];
@@ -24660,7 +25119,8 @@ function inheritedMatches(store, childId, queries, local, cap = 20, publicTarget
       if (results.length >= limit) return results;
       const hits = literalHits(blob, query, limit);
       if (!hits.length) continue;
-      target ??= publicTarget ? publicTarget(blob) : refId;
+      const visibleId = grants[0]?.officialTarget ?? refId;
+      target ??= publicTarget ? publicTarget(visibleId === refId ? blob : { ...blob, refId: visibleId }) : visibleId;
       if (!target) break;
       for (const hit of hits) {
         if (results.length >= limit) return results;
@@ -25271,12 +25731,12 @@ function recordObservation(store, context, observation) {
       sess.penroStateJson
     );
     if (penro.wireFingerprint !== requestFingerprint) return;
-    if (checkpointId) {
-      if (context.officialBackupRef && observation?.summary) {
+    if (checkpointId && observation?.summary) {
+      if (context.officialBackupRef) {
         confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
       }
       if (penro.checkpoint?.id === checkpointId) return;
-      penro.checkpoint = { id: checkpointId, pending: true };
+      penro.checkpoint = { id: checkpointId, pending: true, summaryHash: contentHash(observation.summary) };
       sess.penroStateJson = serializePenroRuntime(penro, penro.model);
       store.upsertSessionState(sess);
       return;
@@ -34303,9 +34763,9 @@ function parsePrefs(result) {
 }
 
 function setPillVisible(visible) {
-  capsule.hidden = !visible;
+  capsule.hidden = !visible || statusData?.managed === false;
   // The pill is also the only way to reopen collapsed controls.
-  if (!visible && !panelOpen) {
+  if (capsule.hidden && !panelOpen) {
     panelOpen = true;
     capsule.setAttribute("aria-expanded", "true");
     $("panel").hidden = false;
@@ -34396,6 +34856,7 @@ async function savePreferences() {
 
 function parseStatus(value, expectedId) {
   if (!value || typeof value !== "object" || value.sessionId !== expectedId) return null;
+  if (value.managed === false) return value.showStatusPill === false ? value : null;
   if (value.cold === true || value.restoring === true) return value;
   if (typeof value.preset !== "string" || !value.preset || typeof value.frozen !== "boolean") return null;
   for (const key of ["activeTokens","peakTokens","savedTokens","offloads","cuts","folds","nativeCompactions","window"]) {
@@ -34446,7 +34907,11 @@ function showFreezeConfirmation(show) {
 }
 
 function renderStatus() {
-  detail.hidden = !selectedId;
+  detail.hidden = !selectedId || statusData?.managed === false;
+  if (statusData?.managed === false) {
+    showFreezeConfirmation(false);
+    return;
+  }
   const preview = statusData?.restoring === true || statusData?.cold === true;
   const previewKey = statusData?.restoring ? "restoring" : "cold";
   if (!statusData || statusData.frozen || writeInFlight || !panelOpen || preview) showFreezeConfirmation(false);
@@ -34573,9 +35038,15 @@ async function loadSessions(quiet = false) {
 }
 
 function acceptStatus(next, request) {
+  const recovering = statusData?.managed === false;
   statusData = next;
-  if (prefRevision === request.prefRevision && typeof next.showStatusPill === "boolean") {
+  if (next.managed === false) {
+    $("session-advanced").open = false;
+    setPillVisible(false);
+  } else if (prefRevision === request.prefRevision && typeof next.showStatusPill === "boolean") {
     setPillVisible(next.showStatusPill);
+  } else if (recovering) {
+    setPillVisible(prefValues.showStatusPill ?? layerDefaults.showStatusPill ?? true);
   }
 }
 
@@ -34604,7 +35075,7 @@ async function fetchStatus() {
 }
 
 async function sendAction(action, preset) {
-  if (!connected || !selectedId || !statusData || statusData.cold || statusData.restoring || writeInFlight || document.hidden) return;
+  if (!connected || !selectedId || !statusData || statusData.managed === false || statusData.cold || statusData.restoring || writeInFlight || document.hidden) return;
   if (action === "preset") {
     if (preset !== "inherit" && !PRESETS.includes(preset)) return;
   } else if (!["enable", "disable", "freeze", "unfreeze"].includes(action)) return;
@@ -34767,23 +35238,30 @@ for (const button of presetButtons) {
     if (statusData.preset !== preset || statusData.presetOverride === false) void sendAction("preset", preset);
   });
 }
+function pollStatus(recoverOwnership) {
+  if (!selectedId) return;
+  if (statusData?.managed === false) {
+    if (!recoverOwnership || (prefValues.showStatusPill ?? layerDefaults.showStatusPill) === false) return;
+  } else if (capsule.hidden) return;
+  void fetchStatus();
+}
 window.addEventListener("focus", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(true);
   if (!prefSaving && !prefLoading && Object.keys(draft).length === 0) void loadPreferences(true);
 });
 document.addEventListener("visibilitychange", () => {
   void syncBridge();
   if (!connected || document.hidden || !panelOpen) return;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(true);
   void loadSessions(true);
 });
 setInterval(() => {
   void refreshActivity();
   if (!connected || document.hidden || !panelOpen) return;
   pollTicks += 1;
-  if (selectedId && !capsule.hidden) void fetchStatus();
+  pollStatus(pollTicks % 2 === 0);
   if (pollTicks % 5 === 0) void loadSessions(true);
 }, 4000);
 
@@ -36068,6 +36546,7 @@ if (!isMainThread2 && workerData4?.role === "agy-live-compact-bridge") {
   preferFastWindowsAcl();
   await runBridgeWorker();
 } else if (!isMainThread2 && workerData4?.role === "agy-live-compact-planner") {
+  preferFastWindowsAcl();
   await runPlanningWorker();
 } else if (isDirectEntry) {
   main().catch((error) => {

@@ -1,10 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isForkRawOriginal, parseRawToolRef, type ForkGrant, type ForkLineage, type ISpineStore } from "../storage/shadow-db.js";
-import type { CheckpointState, SerializedSurfaceGroup, ShadowBlobRecord } from "../types.js";
+import type { SerializedSurfaceGroup, ShadowBlobRecord } from "../types.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
+import { officialIndexTarget } from "../upstream/penro-vault.js";
 import { contentHash } from "../upstream/raw.js";
 import { denied, isOfficialTarget, parseArchiveTargetSpec, readUpstreamArchivePage, type ReadArguments } from "./read.js";
 import { storageTarget, VaultStorage } from "./vault-storage.js";
+import { matchesOfficialSummary, officialBlob, officialEntries, type OfficialBackup } from "./official-backup.js";
 
 export interface PendingVaultWrite {
   refId: string;
@@ -120,13 +122,10 @@ function backupOwner(record: Record<string, unknown>, text: string, fallback: st
   return owner;
 }
 
-type OfficialBackup = NonNullable<CheckpointState["officialBackups"]>[number];
-
 // A successful host compaction receipt is the AGY equivalent of DSH's
 // compaction/summary event. A quoted marker cannot create this authorization.
 function confirmedBackups(scope: VaultScope): OfficialBackup[] {
-  const entries = scope.store.updateCheckpoint?.(scope.conversationId, state => state.officialBackups);
-  if (!Array.isArray(entries)) return [];
+  const entries = officialEntries(scope.store, scope.conversationId);
   return entries.filter(entry => entry && typeof entry.target === "string" && isOfficialTarget(entry.target) &&
     typeof entry.sha256 === "string" && /^[a-f0-9]{64}$/.test(entry.sha256) &&
     typeof entry.summarySha256 === "string" && /^[a-f0-9]{64}$/.test(entry.summarySha256));
@@ -137,8 +136,8 @@ function officialBackup(scope: VaultScope, entry: OfficialBackup, stored?: Shado
   // A confirmation cannot redirect an official pointer to a different cut.
   if (entry.refId !== undefined && entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) denied();
   const refId = entry.refId ?? entry.target;
-  const blob = stored ?? scope.store.getScopedBlob(refId, scope.conversationId, false);
-  const owner = scope.store.resolveCanonicalSessionId?.(scope.conversationId) ?? scope.conversationId;
+  const blob = stored ?? officialBlob(scope.store, scope.conversationId, entry);
+  const owner = entry.inheritedFrom ?? scope.store.resolveCanonicalSessionId?.(scope.conversationId) ?? scope.conversationId;
   if (!blob || blob.refId !== refId || blob.kind !== "cut" || blob.conversationId !== owner ||
       blob.sha256 !== entry.sha256 || (entry.refId !== undefined && blob.toolName !== "native-compaction")) denied();
   const meta = parseMetaJson(blob.metaJson);
@@ -205,8 +204,8 @@ function readFoldIndex(scope: VaultScope): VaultStorage {
           typeof message.text === "string" &&
           message.text.includes("[shadow:official:")) {
         official ??= confirmedBackups(scope);
-        const digest = contentHash(message.text);
-        const entry = official.find(item => item.summarySha256 === digest && message.text.includes("[shadow:" + item.target + "]"));
+        const target = officialIndexTarget([message.text]);
+        const entry = official.find(item => item.target === target && matchesOfficialSummary(item, message.text));
         if (!entry || listed.has(entry.target)) continue;
         try {
           officialBackup(scope, entry);
@@ -569,7 +568,8 @@ function loadScopedArchive(scope: VaultScope, target: string) {
   const record = parseMetaJson(blob.metaJson);
   if (!record) denied();
   if (record.officialBackup === true) {
-    const entry = confirmedBackups(scope).find(item => item.refId === blob.refId && item.sha256 === blob.sha256);
+    const entry = confirmedBackups(scope).find(item => !item.inheritedFrom &&
+      item.refId === blob.refId && item.sha256 === blob.sha256);
     if (!entry) denied();
     return officialBackup(scope, entry, blob);
   }
@@ -624,8 +624,9 @@ function resolveArchive(scope: VaultScope, spec: ArchiveSpec): VaultStorage {
   }
   if (!key.includes(":")) return projectTool(scope, spec);
   if (key.startsWith("official:")) {
-    const entry = confirmedBackups(scope).find(item => item.target === key);
-    if (!entry) denied();
+    const matches = confirmedBackups(scope).filter(item => item.target === key);
+    if (matches.length !== 1) denied();
+    const entry = matches[0]!;
     const backup = officialBackup(scope, entry);
     const view = new VaultStorage(backup.owner);
     view.addEvent(0, "compaction/summary", summaryEvent(entry.target));

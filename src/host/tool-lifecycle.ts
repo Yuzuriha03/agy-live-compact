@@ -2,6 +2,7 @@
 // Fields on ToolExecutionContext come from transport metadata or host hooks,
 // never from model-authored tool arguments.
 import type { PenroRuntimeController } from "../economics/penro-estimators.js";
+import { isBridgeCallId } from "../upstream/penro-fold.js";
 
 export type ToolTransportKind = "mcp-direct" | "mcp-call-tool" | "host-tool" | "synthetic";
 
@@ -57,7 +58,7 @@ export function observeMcpBridge(
 ): boolean {
   const callId = clean(exec?.callId);
   if (!exec || !callId) return false;
-  const reverseMcp = callId.startsWith("agy-mcp-");
+  const reverseMcp = isBridgeCallId(callId);
   if (action === "fold" || action === "replace") {
     // AGY submits the pre-generation surface. A host call, a matching
     // PreToolUse binding or the observed generation can attest to an in-flight
@@ -69,13 +70,18 @@ export function observeMcpBridge(
   } else if (!reverseMcp || (action !== "read" && action !== "find")) {
     return false;
   }
+  markBridgeRoute(runtime);
+  return true;
+}
+
+export function markBridgeRoute(runtime: PenroRuntimeController) {
   const state = runtime.state ??= {};
   const routes = state.bridgeRoutes ??= [];
   const key = foldRoute(runtime);
   if (!routes.includes(key)) routes.push(key);
   runtime.grant = null;
+  runtime.deferredGrant = undefined;
   runtime.noticeFingerprint = undefined;
-  return true;
 }
 
 export type FoldLifecycleRejectionReason =

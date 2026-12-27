@@ -4,6 +4,8 @@ import { AGY_CONTEXT_TOOL_NAME } from "../economics/penro-ingress.js";
 import { POLICY_PRIORS, SessionEstimators } from "../upstream/penro-estimators.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
 import { isOfficialTarget } from "./read.js";
+import { recordReplacement } from "./dsh-history.js";
+import { summaryBody } from "./official-backup.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { CheckpointState, LiveCompactSettings, ProgressAnchor, SessionRuntimeState } from "../types.js";
 
@@ -67,6 +69,7 @@ export function checkpointTool(
 interface Step {
   index: number;
   prompt?: number;
+  summaryHash?: string;
 }
 
 // Only host step metadata is authoritative. Ignore status text and tool output
@@ -93,7 +96,8 @@ function recentSteps(file?: string): Step[] {
       if (!Number.isSafeInteger(index) || index < 0 || row.error || row.is_error || row.isError) continue;
       if (row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status)) continue;
       if (row.type === "CHECKPOINT" && row.source !== "USER" && row.source !== "TOOL") {
-        steps.push({ index });
+        const text = typeof row.content === "string" && summaryBody(row.content);
+        steps.push({ index, summaryHash: text ? sha256Hex(text) : undefined });
       } else if (row.source === "MODEL" || (row.source == null && row.type === "PLANNER_RESPONSE")) {
         const counts = [row.input_tokens ?? 0, row.cache_read_tokens ?? 0, row.cache_write_tokens ?? 0];
         if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) continue;
@@ -167,8 +171,8 @@ export function checkpointMessage(
   store: ISpineStore, session: SessionRuntimeState, settings: LiveCompactSettings, transcriptPath?: string,
 ): string | undefined {
   const steps = recentSteps(transcriptPath);
-  const bridge = session.gatewayActiveUntil > Date.now() && session.penroStateJson
-    ? JSON.parse(session.penroStateJson) : undefined;
+  const saved = session.penroStateJson ? JSON.parse(session.penroStateJson) : undefined;
+  const bridge = session.gatewayActiveUntil > Date.now() ? saved : undefined;
   const receipt = bridge?.checkpoint?.id;
   const hasReceipt = typeof receipt === "string" && bridge.checkpoint.pending === true;
   if (!steps.length && !hasReceipt && !bridge?.latestFromUsage) return;
@@ -176,10 +180,20 @@ export function checkpointMessage(
   return store.updateCheckpoint(id, state => {
     const estimator = new SessionEstimators(settings.preset);
     const advanced = observeSteps(state, steps, estimator);
-    const confirmed = hasReceipt && receipt !== state.bridgeCheckpoint;
+    const checkpoint = advanced ? steps.findLast(step => step.prompt === undefined) : undefined;
+    const matches = !checkpoint?.summaryHash || !bridge?.checkpoint?.summaryHash ||
+      bridge.checkpoint.summaryHash === checkpoint.summaryHash;
+    if (checkpoint) {
+      const pendingWire = state.nativeReplacement?.step === undefined && state.nativeReplacement?.receipt === receipt;
+      recordReplacement(state, session, saved?.state?.nativeCompactions ?? 0, {
+        step: checkpoint.index, summaryHash: checkpoint.summaryHash,
+        receipt: matches && (hasReceipt || pendingWire) ? receipt : undefined,
+      });
+    }
+    const confirmed = hasReceipt && matches && receipt !== state.bridgeCheckpoint;
     // A successful summary response can precede the transcript append.
-    const alreadyDelivered = advanced && state.awaitingTranscript && !confirmed;
-    if (advanced) state.awaitingTranscript = false;
+    const alreadyDelivered = advanced && matches && state.awaitingTranscript && !confirmed;
+    if (advanced && matches) state.awaitingTranscript = false;
     if (confirmed) {
       state.bridgeCheckpoint = receipt;
       state.awaitingTranscript = !advanced;

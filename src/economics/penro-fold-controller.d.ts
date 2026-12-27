@@ -1,4 +1,6 @@
 declare module "*/upstream/penro-fold.js" {
+  export function isBridgeCallId(callId: unknown): boolean;
+  export function hasBridgeRoute(session: object, route: string): boolean;
   export const MAX_FOLD_CHANGES: number;
   export interface FoldGroup {
     start: number;
@@ -88,6 +90,7 @@ declare module "*/upstream/penro-fold.js" {
     foldPaused(): boolean;
     recordFoldRejection(reason: string, alreadyPaused?: boolean): void;
     grant: {
+      provider?: string;
       retryStep?: number;
       retry: boolean;
       decision: import("../upstream/penro-policy.js").PolicyDecision;

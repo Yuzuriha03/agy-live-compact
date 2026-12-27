@@ -43,6 +43,35 @@ async function fixture(t) {
   return { root, settings, store };
 }
 
+test("protected replay adjusts only an implicit pressure budget on the same model route", async t => {
+  const { root, store } = await fixture(t);
+  process.env.SPINE_THUNDER = "0";
+  const history = [user("x".repeat(680000))];
+  const prepare = options => {
+    writeFileSync(join(root, "settings.json"), JSON.stringify({
+      contextWindow: 200000, appendOnlyReasoningGuard: "on", stageFold: false, ...options,
+    }));
+    const settings = loadSettings();
+    const original = payload(history);
+    original.request.generationConfig.maxOutputTokens = 8192;
+    applyGeminiLocalCuts(original, settings, store);
+    return settings;
+  };
+  const send = (settings, input) => applyGeminiLocalCuts(input, settings, store).payload.request.generationConfig;
+  const checkpoint = payload([...history, ...tail], "checkpoint");
+  const settings = prepare({});
+  assert.equal(send(settings, checkpoint).maxOutputTokens, 28771);
+  assert.equal(checkpoint.request.generationConfig.maxOutputTokens, undefined);
+  assert.equal(send(settings, { ...checkpoint, model: "other" }).maxOutputTokens, undefined);
+  const explicit = structuredClone(checkpoint);
+  explicit.request.generationConfig.maxOutputTokens = 30000;
+  assert.equal(send(settings, explicit).maxOutputTokens, 30000);
+  assert.equal(send(prepare({ headroomTokens: 65536 }), checkpoint).maxOutputTokens, undefined);
+  const policy = { provider: "antigravity", model: checkpoint.model };
+  assert.equal(send(prepare({ modelPolicies: [{ ...policy, maxTokens: 12000 }] }), checkpoint).maxOutputTokens, 12000);
+  assert.equal(send(prepare({ modelPolicies: [{ ...policy, headroomTokens: 65536 }] }), checkpoint).maxOutputTokens, undefined);
+});
+
 test("Code Assist summary uses one upstream call, keeps its tail and archives an exact readable original", async t => {
   const { store, settings } = await fixture(t);
   const calls = [];
