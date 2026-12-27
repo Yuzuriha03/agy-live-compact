@@ -56,6 +56,14 @@ function baseEnv(dir) {
   return { SPINE_SHADOW_DIR: dir, GEMINI_HOME: path.join(dir, "profile") };
 }
 
+test("Windows Shadow fast path leaves built-in accounts to the default DSH verifier", () => {
+  const identity = rid => `"machine\\user","S-1-5-21-111-222-333-${rid}"\r\n`;
+  assert.equal(settings.canUseIcacls(identity(500)), false);
+  assert.equal(settings.canUseIcacls(identity(501)), false);
+  assert.equal(settings.canUseIcacls(identity(1001)), true);
+  assert.equal(settings.canUseIcacls(""), false);
+});
+
 test("v13 defaults: preset latest, hysteresis 2, frozen false, no stand-down", (t) => {
   const dir = tempDir(t);
   const s = loadSettings(baseEnv(dir));

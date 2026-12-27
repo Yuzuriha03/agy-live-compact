@@ -8,6 +8,7 @@ import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { isMainThread as isMainThread2, workerData as workerData4 } from "node:worker_threads";
 
 // src/config/settings.ts
+import { execFileSync as execFileSync2 } from "node:child_process";
 import fs7 from "node:fs";
 import os from "node:os";
 import path5 from "node:path";
@@ -15595,12 +15596,38 @@ function shadowFuseDiagnosticForError(error) {
   if (stage === "dir-acl" && /system root/i.test(message)) stage = "system-root";
   return { stage, code };
 }
+var selectWindowsAcl = false;
+function preferFastWindowsAcl() {
+  selectWindowsAcl = process.platform === "win32" && process.env.SPINE_WINDOWS_ACL_ENGINE === void 0;
+}
+function canUseIcacls(identity) {
+  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}[1-9]\d{3,}"\s*$/.test(identity);
+}
+function shadowAccessOptions() {
+  const env = { ...process.env };
+  delete env.PSModulePath;
+  if (!selectWindowsAcl || env.SPINE_WINDOWS_ACL_ENGINE !== void 0) return { env };
+  return {
+    env,
+    // Reuse the identity lookup DSH performs before it chooses the ACL
+    // engine. DSH still validates the SID, the resulting ACL and file identity.
+    execFile(tool, args, options) {
+      const result = execFileSync2(tool, args, options);
+      if (path5.win32.basename(tool).toLowerCase() === "whoami.exe") {
+        selectWindowsAcl = false;
+        if (canUseIcacls(result)) {
+          env.SPINE_WINDOWS_ACL_ENGINE = "icacls";
+          process.env.SPINE_WINDOWS_ACL_ENGINE = "icacls";
+        }
+      }
+      return result;
+    }
+  };
+}
 function ensureSecureSpineDir(dirPath) {
   if (shadowSecurityCircuitTripped) return false;
   try {
-    const env = { ...process.env };
-    delete env.PSModulePath;
-    ensureShadowDir(dirPath, { env });
+    ensureShadowDir(dirPath, shadowAccessOptions());
     return true;
   } catch (error) {
     shadowSecurityCircuitTripped = true;
@@ -35956,9 +35983,7 @@ async function runScopedBridge(args, client = "cli") {
 async function main() {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
-  if (process.platform === "win32" && (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login")) {
-    process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
-  }
+  if (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login") preferFastWindowsAcl();
   if (cmd === "--version" || cmd === "-v") {
     console.log(ENGINE_VERSION);
     return;
@@ -36040,7 +36065,7 @@ var isDirectEntry = (() => {
   }
 })();
 if (!isMainThread2 && workerData4?.role === "agy-live-compact-bridge") {
-  if (process.platform === "win32") process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
+  preferFastWindowsAcl();
   await runBridgeWorker();
 } else if (!isMainThread2 && workerData4?.role === "agy-live-compact-planner") {
   await runPlanningWorker();

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isMainThread, workerData } from "node:worker_threads";
-import { loadSettings } from "./config/settings.js";
+import { loadSettings, preferFastWindowsAcl } from "./config/settings.js";
 import { applyGeminiLocalCuts, midTurnSkipReason } from "./cutter/gemini-planner.js";
 import {
   hydratePenroRuntime,
@@ -46,11 +46,7 @@ export {
 export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
-  // AGY keeps its command shell open for each hook. Avoid loading PowerShell
-  // just to check storage permissions. DSH verifies the resulting SDDL.
-  if (process.platform === "win32" && (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login")) {
-    process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
-  }
+  if (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login") preferFastWindowsAcl();
 
   if (cmd === "--version" || cmd === "-v") {
     console.log(ENGINE_VERSION);
@@ -145,7 +141,7 @@ const isDirectEntry = (() => {
 })();
 
 if (!isMainThread && workerData?.role === "agy-live-compact-bridge") {
-  if (process.platform === "win32") process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
+  preferFastWindowsAcl();
   await runBridgeWorker();
 } else if (!isMainThread && workerData?.role === "agy-live-compact-planner") {
   await runPlanningWorker();

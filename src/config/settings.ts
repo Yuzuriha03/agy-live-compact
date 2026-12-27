@@ -1,3 +1,4 @@
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -202,14 +203,45 @@ export function shadowFuseDiagnosticForError(error: unknown): { stage: ShadowFus
   return { stage, code };
 }
 
+let selectWindowsAcl = false;
+
+export function preferFastWindowsAcl() {
+  selectWindowsAcl = process.platform === "win32" && process.env.SPINE_WINDOWS_ACL_ENGINE === undefined;
+}
+
+// icacls can serialize built-in accounts as LA or LG. The upstream SDDL
+// verifier expects a numeric user SID, so keep its default engine for them.
+export function canUseIcacls(identity: string) {
+  return /^"[^\r\n]*","S-1-5-21-(?:\d+-){3}[1-9]\d{3,}"\s*$/.test(identity);
+}
+
+function shadowAccessOptions() {
+  const env = { ...process.env };
+  // PowerShell 7's module path can mask Windows PowerShell's native ACL module.
+  delete env.PSModulePath;
+  if (!selectWindowsAcl || env.SPINE_WINDOWS_ACL_ENGINE !== undefined) return { env };
+  return {
+    env,
+    // Reuse the identity lookup DSH performs before it chooses the ACL
+    // engine. DSH still validates the SID, the resulting ACL and file identity.
+    execFile(tool: string, args: string[], options: ExecFileSyncOptionsWithStringEncoding) {
+      const result = execFileSync(tool, args, options);
+      if (path.win32.basename(tool).toLowerCase() === "whoami.exe") {
+        selectWindowsAcl = false;
+        if (canUseIcacls(result)) {
+          env.SPINE_WINDOWS_ACL_ENGINE = "icacls";
+          process.env.SPINE_WINDOWS_ACL_ENGINE = "icacls";
+        }
+      }
+      return result;
+    },
+  };
+}
+
 export function ensureSecureSpineDir(dirPath: string): boolean {
   if (shadowSecurityCircuitTripped) return false;
   try {
-    // PowerShell 7's module path can mask Windows PowerShell's native ACL module.
-    // Keep the host environment intact and let DSH verify the directory identity.
-    const env = { ...process.env };
-    delete env.PSModulePath;
-    ensureShadowDir(dirPath, { env });
+    ensureShadowDir(dirPath, shadowAccessOptions());
     return true;
   } catch (error) {
     // Set the fuse before touching the log: securing the decisions file
