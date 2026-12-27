@@ -31,6 +31,21 @@ async function until(probe, label, ms = 12000) {
   assert.fail(label);
 }
 
+// The login owner removes bridge.pid before exiting. Windows keeps its
+// working directory locked until the process itself has finished.
+async function waitForLoginExit(pid) {
+  if (process.platform !== "win32") return;
+  await until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code === "ESRCH") return true;
+      throw error;
+    }
+  }, "login owner still running after shutdown");
+}
+
 async function fixture(t, opts = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "AGY host "));
   const plugin = opts.directory ? path.join(base, "config", "plugins", opts.directory) : path.join(base, "plugin");
@@ -330,6 +345,7 @@ test("Bridge settings require an App view and one explicit switch, with stale wr
   assert.equal((await call({ enabled: true, revision: off.revision })).result.structuredContent.enabled, false);
   assert.equal(fs.readFileSync(f.route, "utf8"), "independent-endpoint");
   await client.close();
+  await waitForLoginExit(info.pid);
 });
 
 test("MCP startup leaves the sign-in task alone while the matching listener is slow", async t => {
@@ -366,6 +382,7 @@ test("MCP startup leaves the sign-in task alone while the matching listener is s
   await panel.call({ enabled: false, revision: result.result.structuredContent.revision });
   await setup.close();
   await until(() => !fs.existsSync(f.pid), "owned listener not released");
+  await waitForLoginExit(original.pid);
 });
 
 test("a failed publish rolls back and removing the plugin without MCP retires the login owner", async t => {
@@ -394,13 +411,7 @@ test("a failed publish rolls back and removing the plugin without MCP retires th
   fs.renameSync(f.plugin, f.plugin + ".removed");
   await until(() => ![f.route, f.task, f.pid].some(file => fs.existsSync(file)), "uninstall cleanup failed");
   await assert.rejects(fetch(endpoint + "/healthz"));
-  // On Windows the retiring owner still holds its cwd until process exit.
-  if (process.platform === "win32") {
-    await until(() => {
-      try { process.kill(original.pid, 0); return false; }
-      catch (error) { return error.code === "ESRCH"; }
-    }, "login owner still alive after uninstall");
-  }
+  await waitForLoginExit(original.pid);
 });
 
 test("AGY disable suspends an opted-in Bridge and re-enable restores the active service without a second switch", async t => {
@@ -438,6 +449,7 @@ test("AGY disable suspends an opted-in Bridge and re-enable restores the active 
   fs.rmSync(marker, { force: true });
   await resumed.close();
   await until(() => !fs.existsSync(f.pid), "client exit did not release the paused listener");
+  await waitForLoginExit(identity.pid);
   policy(false);
   policy(true);
   const stillOff = await f.start();
@@ -763,6 +775,7 @@ test("a same-version update waits for a stream, then switches the login worker o
   await view.call({ enabled: false, revision: state.revision });
   await next.close();
   await until(() => !fs.existsSync(f.pid), "worker did not stop after upgrade");
+  await waitForLoginExit(after.pid);
 });
 
 test("failed candidates never replace a healthy MCP worker; an early crash rolls back the exact previous bytes", async t => {
