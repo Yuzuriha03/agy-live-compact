@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
 permissions:
@@ -84,3 +85,44 @@ jobs:
       - name: Run Bridge, session and integration suites
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: bash .github/linux/launch.sh regression
+
+  release:
+    name: Publish GitHub Release
+    needs: [verify, linux-bridge]
+    if: >-
+      github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted &&
+      needs.verify.result == 'success' && needs.linux-bridge.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the version and prepare bilingual release notes
+        run: node .github/release-notes.mjs "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release.md"
+      - name: Publish the tested tag with GitHub source archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          title="agy-live-compact $tag"
+          notes="$RUNNER_TEMP/release.md"
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)
+          if [[ "$revision" != "$(git rev-parse HEAD)" ]]; then
+            echo "::error::The tag moved after CI started"
+            exit 1
+          fi
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$tags"; then
+            gh release view "$tag" --json name,body,isDraft,isPrerelease |
+              jq -e --arg title "$title" --rawfile body "$notes" '
+                .name == $title and (.body | gsub("\r\n"; "\n")) == $body and
+                .isDraft == false and .isPrerelease == false
+              '
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --latest --title "$title" --notes-file "$notes"
