@@ -34,7 +34,7 @@ export async function linuxRegistration(): Promise<NonNullable<LoginSpec["linux"
   const config = configDirectory();
   try {
     await managerEndpoint();
-    return { manager: "systemd", config };
+    return { manager: "systemd", config, portableExec: true };
   } catch (error) {
     // An XDG desktop can have a session bus without a systemd user manager.
     const runtime = process.env.XDG_RUNTIME_DIR;
@@ -49,7 +49,6 @@ function quote(value: string, desktop: boolean) {
   if (desktop) {
     return '"' + literal.replace(/["`$\\]/g, c => "\\" + c).replaceAll("\\", "\\\\") + '"';
   }
-  // The colon prefix on ExecStart disables systemd's variable expansion.
   return '"' + literal.replace(/["\\]/g, c => "\\" + c) + '"';
 }
 
@@ -66,7 +65,11 @@ function registration(spec: LoginSpec) {
   const endpoint = "http://127.0.0.1:" + port;
   const marker = "# agy-live-compact " + id;
   const launcher = path.join(dir, "bridge-login-" + id + ".cjs");
-  const command = [quote(node, desktop), "--no-warnings", quote(launcher, desktop)].join(" ");
+  // systemd 239 rejects the ':' prefix. Escape dollars in the argument instead.
+  // Reproduce older unit files byte-for-byte for ownership checks and cleanup.
+  const portable = !desktop && spec.linux.portableExec;
+  const argument = portable ? launcher.replaceAll("$", () => "$$") : launcher;
+  const command = [quote(node, desktop), "--no-warnings", quote(argument, desktop)].join(" ");
   const file = desktop ? path.join(config, "autostart", "agy-live-compact-bridge.desktop")
     : path.join(config, "systemd", "user", unit);
   const definition = desktop ? [
@@ -75,7 +78,7 @@ function registration(spec: LoginSpec) {
   ].join("\n") : [
     "[Unit]", marker, "Description=AGY Live Compact Bridge", "Before=graphical-session-pre.target",
     "StartLimitIntervalSec=30", "StartLimitBurst=5", "",
-    "[Service]", "Type=notify", "NotifyAccess=all", "TimeoutStartSec=20", "ExecStart=:" + command,
+    "[Service]", "Type=notify", "NotifyAccess=all", "TimeoutStartSec=20", "ExecStart=" + (portable ? "" : ":") + command,
     "Restart=on-failure", "RestartSec=1", "TimeoutStopSec=12", "",
   ].join("\n");
   const wants = desktop ? undefined : path.join(config, "systemd", "user", "default.target.wants", unit);

@@ -13,7 +13,7 @@ export interface LoginSpec {
   bundle: string;
   node: string;
   taskDigest?: string;
-  linux?: { manager: "systemd" | "xdg"; config: string; createdProfile?: boolean };
+  linux?: { manager: "systemd" | "xdg"; config: string; createdProfile?: boolean; portableExec?: boolean };
 }
 
 interface Inactive {
@@ -41,6 +41,7 @@ export function readStartupState(dir: string): StartupState | undefined {
   if (!["registering", "publishing", "on", "restoring", "pausing", "paused"].includes(state.phase) ||
       (state.linux !== undefined && (!["systemd", "xdg"].includes(state.linux?.manager) ||
         (state.linux.createdProfile !== undefined && typeof state.linux.createdProfile !== "boolean") ||
+        (state.linux.portableExec !== undefined && typeof state.linux.portableExec !== "boolean") ||
         typeof state.linux.config !== "string" || !path.isAbsolute(state.linux.config))) ||
       (state.installation !== undefined && !/^\d+:\d+:\d+$/.test(state.installation)) ||
       state.dir !== dir || !Number.isInteger(state.port) || state.port < 1024 || state.port > 65535 ||

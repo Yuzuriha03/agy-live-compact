@@ -27,7 +27,7 @@ function readStartupState(dir) {
   const state = JSON.parse(fs.readFileSync(file, "utf8"));
   if (typeof state?.id !== "string" || !validId.test(state.id)) throw Error("Invalid Bridge preference");
   if (state.phase === "off") return { phase: "off", id: state.id };
-  if (!["registering", "publishing", "on", "restoring", "pausing", "paused"].includes(state.phase) || state.linux !== void 0 && (!["systemd", "xdg"].includes(state.linux?.manager) || state.linux.createdProfile !== void 0 && typeof state.linux.createdProfile !== "boolean" || typeof state.linux.config !== "string" || !path.isAbsolute(state.linux.config)) || state.installation !== void 0 && !/^\d+:\d+:\d+$/.test(state.installation) || state.dir !== dir || !Number.isInteger(state.port) || state.port < 1024 || state.port > 65535 || state.taskDigest !== void 0 && !/^[a-f0-9]{64}$/.test(state.taskDigest) || typeof state.bundle !== "string" || !path.isAbsolute(state.bundle) || path.basename(state.bundle) !== "agy-live-compact.mjs" || typeof state.node !== "string" || !path.isAbsolute(state.node)) {
+  if (!["registering", "publishing", "on", "restoring", "pausing", "paused"].includes(state.phase) || state.linux !== void 0 && (!["systemd", "xdg"].includes(state.linux?.manager) || state.linux.createdProfile !== void 0 && typeof state.linux.createdProfile !== "boolean" || state.linux.portableExec !== void 0 && typeof state.linux.portableExec !== "boolean" || typeof state.linux.config !== "string" || !path.isAbsolute(state.linux.config)) || state.installation !== void 0 && !/^\d+:\d+:\d+$/.test(state.installation) || state.dir !== dir || !Number.isInteger(state.port) || state.port < 1024 || state.port > 65535 || state.taskDigest !== void 0 && !/^[a-f0-9]{64}$/.test(state.taskDigest) || typeof state.bundle !== "string" || !path.isAbsolute(state.bundle) || path.basename(state.bundle) !== "agy-live-compact.mjs" || typeof state.node !== "string" || !path.isAbsolute(state.node)) {
     throw Error("Invalid Bridge login registration");
   }
   return state;
@@ -26633,7 +26633,7 @@ async function linuxRegistration() {
   const config = configDirectory();
   try {
     await managerEndpoint();
-    return { manager: "systemd", config };
+    return { manager: "systemd", config, portableExec: true };
   } catch (error) {
     const runtime = process.env.XDG_RUNTIME_DIR;
     if (runtime && fs16.existsSync(path14.join(runtime, "systemd/private"))) throw error;
@@ -26659,7 +26659,9 @@ function registration(spec) {
   const endpoint = "http://127.0.0.1:" + port;
   const marker = "# agy-live-compact " + id;
   const launcher = path14.join(dir, "bridge-login-" + id + ".cjs");
-  const command = [quote(node, desktop), "--no-warnings", quote(launcher, desktop)].join(" ");
+  const portable = !desktop && spec.linux.portableExec;
+  const argument = portable ? launcher.replaceAll("$", () => "$$") : launcher;
+  const command = [quote(node, desktop), "--no-warnings", quote(argument, desktop)].join(" ");
   const file = desktop ? path14.join(config, "autostart", "agy-live-compact-bridge.desktop") : path14.join(config, "systemd", "user", unit);
   const definition = desktop ? [
     "[Desktop Entry]",
@@ -26683,7 +26685,7 @@ function registration(spec) {
     "Type=notify",
     "NotifyAccess=all",
     "TimeoutStartSec=20",
-    "ExecStart=:" + command,
+    "ExecStart=" + (portable ? "" : ":") + command,
     "Restart=on-failure",
     "RestartSec=1",
     "TimeoutStopSec=12",

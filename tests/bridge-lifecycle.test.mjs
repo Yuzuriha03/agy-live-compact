@@ -234,6 +234,7 @@ for (const manager of ["systemd", "xdg"]) {
     assert.equal(owner.owner, "startup");
     assert.equal(owner.instance, journal.id);
     assert.ok(fs.readFileSync(f.task, "utf8").includes(journal.id));
+    if (manager === "systemd") assert.match(fs.readFileSync(f.task, "utf8"), /^ExecStart="\//m);
     if (manager === "xdg") {
       const check = await execute("/bin/sh", ["-c", '. "$1"; printenv CLOUD_CODE_URL', "login", f.route], {
         env: f.env,
