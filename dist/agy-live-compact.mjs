@@ -5,7 +5,7 @@ import fs18 from "node:fs";
 import os7 from "node:os";
 import path18 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { isMainThread as isMainThread2, workerData as workerData3 } from "node:worker_threads";
+import { isMainThread as isMainThread2, workerData as workerData4 } from "node:worker_threads";
 
 // src/config/settings.ts
 import fs7 from "node:fs";
@@ -2639,7 +2639,7 @@ function verifyWindowsSddlDacl(sddlText, userSid, kind) {
   if (expected.size !== 0 || count2 !== plan.allow.length) return { ok: false, reason: "missing ACE" };
   return { ok: true };
 }
-function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 }) {
+function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile2 }) {
   const icaclsPath = win32Tool("icacls.exe", env);
   const plan = shadowAccessPlan("win32", sid, kind);
   const grantSuffix = kind === "dir" ? ":(OI)(CI)F" : ":F";
@@ -2647,7 +2647,7 @@ function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 })
   const saveAndVerify = () => {
     const verifyFile = join2(tmpdir(), `dsh-shadow-acl-verify-${randomBytes(8).toString("hex")}.sddl`);
     try {
-      execFile3(icaclsPath, [canonical, "/save", verifyFile], opts);
+      execFile2(icaclsPath, [canonical, "/save", verifyFile], opts);
       const raw = readFileSync(verifyFile);
       return verifyWindowsSddlDacl(decodeWindowsSddl(raw), sid, kind);
     } finally {
@@ -2659,7 +2659,7 @@ function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 })
   };
   const grantArgs = [canonical, "/inheritance:r"];
   for (const allowSid of plan.allow) grantArgs.push("/grant:r", `*${allowSid}${grantSuffix}`);
-  execFile3(icaclsPath, grantArgs, opts);
+  execFile2(icaclsPath, grantArgs, opts);
   let verdict = saveAndVerify();
   if (!verdict.ok) {
     const aceFlags = kind === "dir" ? "OICI" : "";
@@ -2673,7 +2673,7 @@ ${sddl}\r
 `, "utf16le")
       ]);
       writeFileSync(restoreFile, payload, { mode: 384, flag: "wx" });
-      execFile3(icaclsPath, [dirname2(canonical), "/restore", restoreFile], opts);
+      execFile2(icaclsPath, [dirname2(canonical), "/restore", restoreFile], opts);
     } finally {
       try {
         unlinkSync(restoreFile);
@@ -2690,7 +2690,7 @@ function defaultShadowAccessRunner({
   path: path19,
   kind,
   platform,
-  execFile: execFile3 = execFileSync,
+  execFile: execFile2 = execFileSync,
   env = process.env,
   allowSharedFileDisplacement = false
 } = {}) {
@@ -2749,7 +2749,7 @@ function defaultShadowAccessRunner({
   if (!sid) {
     let identity = "";
     try {
-      identity = execFile3(whoamiPath, ["/user", "/fo", "csv", "/nh"], {
+      identity = execFile2(whoamiPath, ["/user", "/fo", "csv", "/nh"], {
         encoding: "utf8",
         windowsHide: true,
         timeout: 1e4,
@@ -2784,7 +2784,7 @@ function defaultShadowAccessRunner({
     const preferIcacls = windowsAclUseIcacls || String(env?.SPINE_WINDOWS_ACL_ENGINE ?? "").trim().toLowerCase() === "icacls";
     if (preferIcacls) {
       try {
-        runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile3 });
+        runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile2 });
       } catch (execError) {
         execError.__shadowAclExecFailed = true;
         throw execError;
@@ -2792,7 +2792,7 @@ function defaultShadowAccessRunner({
     } else {
       let result;
       try {
-        result = execFile3(
+        result = execFile2(
           powershellPath,
           // Issue #67 reported a build that rejects -EncodedCommand after whoami.
           ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", WINDOWS_ACL_SCRIPT],
@@ -2802,7 +2802,7 @@ function defaultShadowAccessRunner({
         if (isWindowsAmsiCrash(execError)) {
           windowsAclUseIcacls = true;
           try {
-            runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile3 });
+            runWindowsIcaclsAcl({ canonical: before.canonical, kind, sid, env, execFile: execFile2 });
             result = "DSH_SHADOW_ACL_OK";
           } catch (fallbackError) {
             fallbackError.__shadowAclExecFailed = true;
@@ -7627,8 +7627,8 @@ function readUpstreamArchivePage(project, args, estimate = estimateTokens, onCon
 // src/host/dsh-shadow.ts
 import { AsyncLocalStorage as AsyncLocalStorage3 } from "node:async_hooks";
 var directories = new AsyncLocalStorage3();
-function withShadowDirectory(directory4, run2) {
-  return directories.run(directory4?.trim() ? directory4 : void 0, run2);
+function withShadowDirectory(directory4, run) {
+  return directories.run(directory4?.trim() ? directory4 : void 0, run);
 }
 function shadowDirectory3() {
   return directories.getStore() ?? resolveSpineHome();
@@ -11676,7 +11676,7 @@ var PenroSessionController = class {
   observeReads(messages, step, session) {
     if (!this.policy) return;
     const failed = failedCalls(messages), paths = /* @__PURE__ */ new Set(), archives = /* @__PURE__ */ new Set();
-    const observe = (call) => {
+    const observe2 = (call) => {
       if (failed.has(call.id) || call.name === "live_compact_context" || call.name === "penro_context") return;
       for (const target of collectReadTargets(call.name, call.arguments, shadowDirectory3()))
         if (!readTargets("read", { path: target }, shadowDirectory3()).length) paths.add(target);
@@ -11684,7 +11684,7 @@ var PenroSessionController = class {
     };
     for (const call of calls(messages[0])) {
       if (failed.has(call.id)) continue;
-      observe(call);
+      observe2(call);
       if (call.name !== "run_code") continue;
       const dispatches = ptcDispatches(session, call.id), failures = failedCalls(dispatches);
       const seen = /* @__PURE__ */ new Set();
@@ -11693,7 +11693,7 @@ var PenroSessionController = class {
         const data = event.data, id = data.subCallId ?? data.callId;
         if (!id || seen.has(id) || failures.has(id)) continue;
         seen.add(id);
-        observe({ id, name: data.name, arguments: data.arguments });
+        observe2({ id, name: data.name, arguments: data.arguments });
       }
     }
     let miss = false;
@@ -17876,7 +17876,7 @@ var Ledger = class {
   batches = /* @__PURE__ */ new Map();
   append(rows, committed) {
     for (const [time, entries] of Map.groupBy(rows, (row) => row.createdAt)) {
-      const batch = this.batches.get(time) ?? { cutSaved: 0, cutRewrite: 0, foldRewrite: 0, ...committed.batches.get(time) };
+      const batch = this.batches.get(time) ?? { cutSaved: 0, cutRewrite: 0, foldRewrite: 0, ...committed?.batches.get(time) };
       this.rewritten -= rewrite(batch);
       const cuts = [];
       let saved = 0;
@@ -17907,6 +17907,11 @@ var Ledger = class {
     for (const [time, batch] of delta.batches) this.batches.set(time, batch);
   }
 };
+function rewriteExposure(rows) {
+  const ledger = new Ledger();
+  ledger.append(rows);
+  return ledger.rewritten;
+}
 var HistorySession = class {
   constructor(id, history, previous, synchronous) {
     this.id = id;
@@ -17970,7 +17975,7 @@ var HistorySession = class {
     if (restored === false) this.pending = new Ledger();
     return restored;
   }
-  savings(model, ingressTokens) {
+  legacySavings(model, ingressTokens) {
     const price = modelPrice(model);
     if (!this.ready || !price) return null;
     return (ingressTokens * price.input + this.saved * price.cache - this.rewritten * (price.input - price.cache)) / 1e6;
@@ -19322,10 +19327,12 @@ function statusContext(store, settings, session, dock) {
   function report(status) {
     if (!status) throw Error("Session selection has changed");
     if (status.restoring) return status;
+    const balance = store.updateCheckpoint(sessionId, (state2) => state2.requestSavings);
+    const estimate = balance ? balance.usd : session.legacySavings(runtime.model, ingress.savedTokens);
     return {
       ...status,
       ...!dock && { l3SinceAttach: controller.l3SinceAttach },
-      estimatedSavingsUsd: session.savings(runtime.model, ingress.savedTokens)
+      estimatedSavingsUsd: session.ready ? estimate : null
     };
   }
   return { engine: engine2, agent: { session }, controller, report };
@@ -20403,7 +20410,7 @@ function withPreview(response, preview, { field, isError }) {
   if (field) return { ...response, [field]: preview };
   return { output: preview, ...isError && { isError: true } };
 }
-function applyBridgeIngress(contents, sess, settings, store, runtime, budget) {
+function applyBridgeIngress(contents, sess, settings, store, runtime, budget, savings) {
   const activeSettings = effectiveSessionSettings(settings, sess.conversationId);
   if (activeSettings.standDown) return false;
   const admitNew = !paused(activeSettings) && activeSettings.ingressOffload;
@@ -20484,11 +20491,18 @@ function applyBridgeIngress(contents, sess, settings, store, runtime, budget) {
         resultPositions: resultPositionsById.get(callId)
       };
       if (stored) {
-        const canReuse = canReplayStoredPreview(stored, store, {
+        const binding2 = {
           ...inputBinding,
           resultOrdinal: part[RESULT_ORDINAL],
           resultFrom: i
-        });
+        };
+        const canReuse = canReplayStoredPreview(stored, store, binding2);
+        if (savings && (canReuse || rawText.includes("[shadow:" + refId + "]"))) {
+          const verified = canReuse || canReplayStoredPreview(stored, store, { ...binding2, rawText: stored.rawText });
+          if (verified && (canReuse || verified === rawText)) {
+            savings.preview(refId, JSON.parse(stored.metaJson).savedTokens, stored.createdAt);
+          }
+        }
         if (canReuse) {
           result.response = withPreview(result.response, canReuse, envelope);
           changed = true;
@@ -20551,6 +20565,7 @@ function applyBridgeIngress(contents, sess, settings, store, runtime, budget) {
         inheritedResult
       })) continue;
       Object.assign(runtime, pending);
+      savings?.preview(refId, decision.savedTokens);
       result.response = withPreview(result.response, decision.previewCard, envelope);
       changed = true;
     }
@@ -21099,7 +21114,7 @@ function committedSpanHash(contents, start, end, receipt = end) {
   const hash = contentHash([first, last, ...fingerprints].join(","));
   return ["v3", first, last, positions.length, hash].join(":");
 }
-function bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs) {
+function bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs, savings) {
   const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
   if (unbound.length === 0) return 0;
@@ -21290,6 +21305,7 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
       store.bindStageFold(pending.foldId, cutRecsToRecord);
       working.splice(0, working.length, ...next);
       for (const cutRec of cutRecsToRecord) {
+        savings?.cut(cutRec);
         logSpineCutJsonl(shadowDir, {
           cutId: cutRec.cutId,
           conversationKey,
@@ -21482,7 +21498,7 @@ function locateCommittedSpan(working, fps, cut) {
   }
   return found;
 }
-function replayCommittedCuts(working, priorCuts) {
+function replayCommittedCuts(working, priorCuts, savings) {
   if (!priorCuts.length) return 0;
   let replayedCuts = 0;
   const fps = working.map(fingerprintContent);
@@ -21513,11 +21529,12 @@ function replayCommittedCuts(working, priorCuts) {
       working.splice(startIdx, endIdx - startIdx + 1, ...replacement);
       fps.splice(startIdx, endIdx - startIdx + 1, ...replacement.map(fingerprintContent));
     }
+    savings?.cut(cut);
     replayedCuts++;
   }
   return replayedCuts;
 }
-function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now(), onGatewayLease, leaseOwner, mode, signal) {
+function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Date.now(), onGatewayLease, leaseOwner, mode, signal, savings) {
   signal?.throwIfAborted();
   const env = extractProtocolEnvelope(payload, urlPath);
   const origContents = env.contents;
@@ -21568,6 +21585,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const paused2 = paused(settings);
   const sess = paused2 ? store.getSessionState(conversationKey, settings.mode) : store.touchGatewayLease(conversationKey, 6e5, settings.mode, leaseOwner);
   if (!paused2) onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
+  savings?.begin(sess, activeModel);
   const penro = hydratePenroRuntime(
     settings,
     activeModel,
@@ -21621,13 +21639,14 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
         penro.midTurnAfterTokens = null;
       }
     }
-    const previewed = applyBridgeIngress(working2, sess, settings, store);
-    const replayedCuts2 = guard3 ? 0 : replayCommittedCuts(working2, store.listCuts(conversationKey));
+    const previewed2 = applyBridgeIngress(working2, sess, settings, store, void 0, void 0, savings);
+    if (savings && (previewed2 || tagged)) savings.beforeHistory = headerTokens + surfaceTokens(working2);
+    const replayedCuts2 = guard3 ? 0 : replayCommittedCuts(working2, store.listCuts(conversationKey), savings);
     if (accepted) {
       const prepared = replayedCuts2 ? projectionKey(working2, working2.map(fingerprintContent)) : alternate2;
       penro.observedProjection = prepared ? { submitted: submitted2, prepared } : void 0;
     }
-    const changed = tagged || reordered || previewed || replayedCuts2 > 0;
+    const changed = tagged || reordered || previewed2 || replayedCuts2 > 0;
     const afterTokens = changed ? headerTokens + surfaceTokens(working2) : beforeTokens2;
     penro.wireFingerprint = contentHash(reason + header + contentHash(fingerprints2.join(",")));
     penro.meteredRequest = void 0;
@@ -21825,13 +21844,15 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const wireFingerprint = contentHash(header + prefix);
   const priorGrant = penro.grant;
   const baseTokens = headerTokens + usageAdjustment(penro, header, fingerprints, working);
+  if (savings) savings.previousPrompt = penro.usageAnchor?.prompt;
   const beforeTokens = baseTokens + surfaceTokens(working);
   const telemetry = penro.state ??= {};
   telemetry.peakTokens = Math.max(telemetry.peakTokens ?? 0, beforeTokens);
   if (alternate && priorGrant && !penro.grant) penro.deferredGrant = priorGrant;
   if (delayed) {
-    applyBridgeIngress(working, sess, settings, store);
-    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey));
+    const previewed2 = applyBridgeIngress(working, sess, settings, store, void 0, void 0, savings);
+    if (savings && previewed2) savings.beforeHistory = baseTokens + surfaceTokens(working);
+    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
     const afterTokens = baseTokens + surfaceTokens(working);
     penro.wireFingerprint = wireFingerprint;
     penro.meteredRequest = {
@@ -21880,14 +21901,15 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const previous = penro.meteredRequest;
   const samePrefix = previous && previous.count <= fingerprints.length && previous.prefix === contentHash(fingerprints.slice(0, previous.count).join(","));
   const pressureLimit = guard2 && settings.auto !== false && samePrefix && previous.count < fingerprints.length && previous.guardedRequest ? routePressureLimit({ session }, settings, previous.guardedRequest) : 0;
-  applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit });
+  const previewed = applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit }, savings);
+  if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
   const captured2 = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured2);
-  const replayedCuts = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey));
+  const replayedCuts = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
   let stageFoldsBound = 0;
   if (!guard2 && settings.stageFold) {
     const beforeFold = surfaceTokens(working);
-    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs);
+    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs, savings);
     if (stageFoldsBound) {
       onReplacement();
       rebasePenroSurface(penro, surfaceTokens(working) - beforeFold);
@@ -21915,6 +21937,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     const noticeXml = generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
     if (noticeXml && !isPluginNotice(working.at(-1))) {
       outgoingContents = [...working, { role: "user", parts: [{ text: noticeXml }] }];
+      if (savings) savings.noticeTokens = estimateContentTokens(outgoingContents.at(-1));
       sess.lastFoldNoticeStep = sess.stepCountEst;
       stageFoldNoticeAttached = true;
     }
@@ -22057,7 +22080,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       });
     }
     rawRefs.push(...protectedRefs);
-    const atomic = store.saveCutWithBlobs({
+    const record2 = {
       cutId,
       conversationKey,
       startMsgFp,
@@ -22070,12 +22093,14 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       triggerType: trigger,
       stepEndSeq: chunk.endIdx,
       createdAt: nowMs
-    }, blobs);
+    };
+    const atomic = store.saveCutWithBlobs(record2, blobs);
     if (!atomic.ok) {
       sess.shadowWarnedOnce = true;
       return { ok: false, saved: 0, rewrite: rewrite2, reason: atomic.reason || "shadow-backup-failed" };
     }
     const beforePrune = currentTokens;
+    savings?.cut(record2);
     working.splice(chunk.startIdx, chunk.endIdx - chunk.startIdx + 1, ...chunk.replacementMsgs);
     onReplacement();
     currentTokens = baseTokens + surfaceTokens(working);
@@ -22182,18 +22207,142 @@ function readIdeProxy() {
     const address = settings["http.proxy"];
     if (typeof address !== "string" || !address.trim()) continue;
     const rules = settings["http.noProxy"];
-    const bypass = Array.isArray(rules) ? rules.join(",") : typeof rules === "string" ? rules : "";
-    proxies.set(JSON.stringify([address, bypass]), { address: address.trim(), bypass });
+    const bypass2 = Array.isArray(rules) ? rules.join(",") : typeof rules === "string" ? rules : "";
+    proxies.set(JSON.stringify([address, bypass2]), { address: address.trim(), bypass: bypass2 });
   }
   if (proxies.size !== 1) throw Error("IDE proxy missing or ambiguous");
   return [...proxies.values()][0];
 }
 
 // src/bridge/proxy.ts
-import { execFile } from "node:child_process";
 import net from "node:net";
+
+// src/bridge/windows-proxy.ts
+import { spawn } from "node:child_process";
 import path9 from "node:path";
-import { promisify } from "node:util";
+import { createInterface } from "node:readline";
+var observe = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$inputPipe = [Console]::OpenStandardInput()
+$closed = $inputPipe.ReadAsync([byte[]]::new(1), 0, 1)
+$interval = [int]$env:AGY_PROXY_REFRESH_MS
+do {
+  $key = $null
+  try {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Internet Settings')
+    if (!$key) { throw 'Internet Settings unavailable' }
+    $snapshot = @{
+      enabled = [int]$key.GetValue('ProxyEnable', 0) -ne 0
+      server = [string]$key.GetValue('ProxyServer', '')
+      bypass = [string]$key.GetValue('ProxyOverride', '')
+      pac = [bool]$key.GetValue('AutoConfigURL', '')
+    }
+    [Console]::WriteLine(($snapshot | ConvertTo-Json -Compress))
+  } catch {
+    [Console]::WriteLine('null')
+  } finally {
+    if ($key) { $key.Dispose() }
+  }
+} while (!$closed.Wait($interval))
+`;
+function openWindowsProxyReader(interval) {
+  const exe = path9.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return spawn(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", observe], {
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+    env: { ...process.env, AGY_PROXY_REFRESH_MS: String(interval) }
+  });
+}
+function proxyUnavailable() {
+  return Object.assign(Error("Cannot read Windows proxy settings"), { code: "WINDOWS_PROXY_UNAVAILABLE" });
+}
+var WindowsProxyMonitor = class {
+  constructor(interval, openReader = openWindowsProxyReader) {
+    this.interval = interval;
+    this.openReader = openReader;
+    this.start();
+  }
+  current;
+  nextSample = Promise.withResolvers();
+  sampledAt = 0;
+  retryDelay = 500;
+  stopReader;
+  timer;
+  stopped = false;
+  start() {
+    let child;
+    try {
+      child = this.openReader(this.interval);
+    } catch {
+      this.restart();
+      return;
+    }
+    const lines = createInterface({ input: child.stdout });
+    const stop = () => {
+      lines.close();
+      child.stdin.destroy();
+      if (child.exitCode === null && !child.killed) child.kill();
+    };
+    this.stopReader = stop;
+    const retry = () => {
+      if (this.stopped || this.stopReader !== stop) return;
+      this.stopReader = void 0;
+      stop();
+      this.restart();
+    };
+    child.on("error", retry);
+    child.once("exit", retry);
+    child.stdin.on("error", retry);
+    lines.on("error", retry);
+    child.stdout.on("error", retry);
+    child.stdout.once("end", retry);
+    this.timer = setTimeout(retry, 1e4).unref();
+    lines.on("line", (line) => {
+      if (this.stopReader !== stop) return;
+      let value;
+      try {
+        const parsed = JSON.parse(line);
+        if (typeof parsed?.enabled === "boolean" && typeof parsed.server === "string" && typeof parsed.bypass === "string" && typeof parsed.pac === "boolean") value = parsed;
+      } catch {
+      }
+      this.current = value;
+      this.sampledAt = Date.now();
+      this.retryDelay = 500;
+      this.nextSample.resolve();
+      this.nextSample = Promise.withResolvers();
+      clearTimeout(this.timer);
+      this.timer = setTimeout(retry, this.interval + 1e4).unref();
+    });
+  }
+  restart() {
+    clearTimeout(this.timer);
+    this.current = void 0;
+    this.sampledAt = 0;
+    this.nextSample.resolve();
+    this.nextSample = Promise.withResolvers();
+    this.timer = setTimeout(() => this.start(), this.retryDelay).unref();
+    this.retryDelay = Math.min(1e4, this.retryDelay * 2);
+  }
+  async read() {
+    const age = Date.now() - this.sampledAt;
+    if (!this.stopped && (age < 0 || age > this.interval + 1e3)) {
+      await this.nextSample.promise;
+    }
+    if (!this.current) throw proxyUnavailable();
+    return this.current;
+  }
+  close() {
+    this.stopped = true;
+    clearTimeout(this.timer);
+    this.current = void 0;
+    this.nextSample.resolve();
+    this.stopReader?.();
+    this.stopReader = void 0;
+  }
+};
+
+// src/bridge/proxy.ts
 function hostname(url2) {
   return url2.hostname.replace(/^\[|\]$/g, "");
 }
@@ -22294,31 +22443,35 @@ function selectWindowsProxy(config, target) {
   if (!entries.has("http") && !entries.has("https")) throw Error("Invalid Windows proxy");
   return { source: "direct" };
 }
-var run = promisify(execFile);
-async function readWindowsProxy() {
-  const registry = path9.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
-  const { stdout } = await run(registry, [
-    "query",
-    "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"
-  ], { windowsHide: true, timeout: 2500, maxBuffer: 256 * 1024 });
-  const fields2 = /* @__PURE__ */ new Map();
-  for (const line of stdout.split(/\r?\n/)) {
-    const entry = /^\s*(ProxyEnable|ProxyServer|ProxyOverride|AutoConfigURL)\s+REG_\w+\s+(.+)$/i.exec(line);
-    if (entry) fields2.set(entry[1].toLowerCase(), entry[2].trim());
-  }
-  return {
-    enabled: Number(fields2.get("proxyenable") ?? 0) !== 0,
-    server: fields2.get("proxyserver"),
-    bypass: fields2.get("proxyoverride"),
-    pac: Boolean(fields2.get("autoconfigurl"))
-  };
+function environmentProxy(target) {
+  const env = process.env;
+  const scheme = target.protocol === "https:" ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY;
+  return scheme || env.all_proxy || env.ALL_PROXY;
+}
+function bypass(target, settings) {
+  return bypassesProxy(target, settings.noProxy) || bypassesProxy(target, process.env.no_proxy ?? process.env.NO_PROXY ?? "");
 }
 var ProxyResolver = class {
-  constructor(readSystem = process.platform === "win32" ? readWindowsProxy : void 0) {
-    this.readSystem = readSystem;
+  constructor(openReader = process.platform === "win32" ? openWindowsProxyReader : void 0) {
+    this.openReader = openReader;
   }
-  snapshot;
-  refreshedAt = 0;
+  monitor;
+  // Warm the system route at bind time, in parallel with opening storage.
+  // Explicit proxy settings and loopback-only deployments need no reader.
+  configure(settings) {
+    if (!this.openReader) return;
+    const automatic = settings.upstreamProxy === "auto" && [settings.codeAssistUpstream, settings.geminiApiUpstream].some((base) => {
+      const target = new URL(base);
+      return !isLocalHost2(hostname(target)) && !environmentProxy(target) && !bypass(target, settings);
+    });
+    if (automatic && this.monitor?.interval === settings.proxyRefreshIntervalMs) return;
+    this.close();
+    if (automatic) this.monitor = new WindowsProxyMonitor(settings.proxyRefreshIntervalMs, this.openReader);
+  }
+  close() {
+    this.monitor?.close();
+    this.monitor = void 0;
+  }
   async select(target, settings, listenPort) {
     const host = hostname(target);
     if (isLocalHost2(host)) {
@@ -22327,8 +22480,7 @@ var ProxyResolver = class {
     }
     const configured = settings.upstreamProxy;
     if (configured === "direct") return { source: "direct" };
-    const env = process.env;
-    if (bypassesProxy(target, settings.noProxy) || bypassesProxy(target, env.no_proxy ?? env.NO_PROXY ?? "")) return { source: "bypass" };
+    if (bypass(target, settings)) return { source: "bypass" };
     let route;
     if (configured === "ide") {
       const ide = readIdeProxy();
@@ -22337,17 +22489,12 @@ var ProxyResolver = class {
     } else if (configured !== "auto") {
       route = { source: "settings", proxy: parseProxy(configured) };
     } else {
-      const scheme = target.protocol === "https:" ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY;
-      const value = scheme || env.all_proxy || env.ALL_PROXY;
+      const value = environmentProxy(target);
       if (value) {
         route = { source: "environment", proxy: parseProxy(value.trim()) };
-      } else if (this.readSystem) {
-        const now = Date.now();
-        if (!this.snapshot || now - this.refreshedAt >= settings.proxyRefreshIntervalMs) {
-          this.refreshedAt = now;
-          this.snapshot = this.readSystem();
-        }
-        route = selectWindowsProxy(await this.snapshot, target);
+      } else if (this.openReader) {
+        if (!this.monitor) throw proxyUnavailable();
+        route = selectWindowsProxy(await this.monitor.read(), target);
       } else {
         route = { source: "direct" };
       }
@@ -22364,7 +22511,7 @@ function describeRoute(route) {
 }
 
 // src/surfaces/bridge-manager.ts
-async function probeBridgeHealth(port, timeoutMs = 450, shadowDir = resolveSpineHome()) {
+async function probeBridgeHealth(port, timeoutMs = 4e3, shadowDir = resolveSpineHome()) {
   return probeListener(port, timeoutMs, shadowDir);
 }
 var mixedWorkerDigests = /* @__PURE__ */ new Set([
@@ -22886,6 +23033,115 @@ async function runCliCommand(args) {
 
 // src/surfaces/hook-handler.ts
 import fs15 from "node:fs";
+
+// src/economics/request-savings.ts
+var RECEIPT_LIMIT = 1024;
+function takeFirstUse(balance, key, time, seen) {
+  if (time < balance.since || seen.has(key)) return false;
+  seen.add(key);
+  balance.charged.push([time, key]);
+  return true;
+}
+function trimReceipts(balance) {
+  if (balance.charged.length <= RECEIPT_LIMIT) return;
+  balance.charged.sort(([a], [b]) => a - b);
+  const removed = balance.charged.splice(0, balance.charged.length - RECEIPT_LIMIT);
+  balance.since = removed.at(-1)[0] + 1;
+}
+function previewKey(refId) {
+  return contentHash(refId).slice(0, 32);
+}
+function creditHookIngress(store, session, model, refId, saved) {
+  const now = Date.now();
+  const price = modelPrice(model, now);
+  if (!price) return;
+  store.updateCheckpoint(session, (state) => {
+    const balance = state.requestSavings;
+    if (!balance) return;
+    const seen = new Set(balance.charged.map(([, key]) => key));
+    if (!takeFirstUse(balance, previewKey(refId), now, seen)) return;
+    balance.usd = (balance.usd ?? 0) + saved * price.input / 1e6;
+    trimReceipts(balance);
+  });
+}
+var RequestSavings = class {
+  constructor(store, at) {
+    this.store = store;
+    this.at = at;
+  }
+  previews = /* @__PURE__ */ new Map();
+  cuts = /* @__PURE__ */ new Map();
+  session;
+  model = "";
+  historySaved = 0;
+  previousPrompt;
+  beforeHistory;
+  noticeTokens = 0;
+  begin(session, model) {
+    this.model = model;
+    const id = session.conversationId;
+    try {
+      this.store.updateCheckpoint(id, (state) => {
+        if (state.requestSavings) return;
+        const prior = JSON.parse(session.penroStateJson || "{}")?.model;
+        const history = sessionHistory(this.store, id, true);
+        const ingress = this.store.sessionIngress(id);
+        const usd = history.legacySavings(prior || model, ingress.savedTokens);
+        state.requestSavings = { usd, since: this.at, charged: [] };
+      });
+      this.session = id;
+    } catch {
+    }
+  }
+  preview(refId, saved, createdAt = this.at) {
+    if (Number.isSafeInteger(saved) && saved > 0) this.previews.set(previewKey(refId), { saved, createdAt });
+  }
+  cut({ cutId, createdAt, triggerType, savedTokens, rewriteTokens }) {
+    this.cuts.set(cutId, { cutId, createdAt, triggerType, savedTokens, rewriteTokens });
+  }
+  // Measure only transformations present on this upload. Subtracting the
+  // post-ingress surface avoids counting a preview again inside a later fold.
+  measure(before, after, summary) {
+    if (this.cuts.size || summary) {
+      this.historySaved = Math.max(0, (this.beforeHistory ?? before) - after - this.noticeTokens);
+    }
+  }
+  settle({ promptTokens, cacheRead, cacheWrite }) {
+    if (!this.session || !this.cuts.size && !this.previews.size && !this.historySaved) return;
+    const read = cacheRead ?? 0;
+    const write = cacheWrite ?? 0;
+    if (![promptTokens, read, write].every((n) => Number.isSafeInteger(n) && n >= 0) || !promptTokens || read + write > promptTokens) return;
+    const session = this.session;
+    this.session = void 0;
+    const price = modelPrice(this.model, this.at);
+    this.store.updateCheckpoint(session, (state) => {
+      const balance = state.requestSavings;
+      if (!balance) return;
+      const seen = new Set(balance.charged.map(([, key]) => key));
+      let fresh = 0;
+      let cached = this.historySaved;
+      for (const [key, preview] of this.previews) {
+        if (takeFirstUse(balance, key, preview.createdAt, seen)) fresh += preview.saved;
+        else cached += preview.saved;
+      }
+      const first = [...this.cuts.values()].filter((cut) => takeFirstUse(balance, cut.cutId, cut.createdAt, seen));
+      trimReceipts(balance);
+      if (!price) return;
+      const exposure = first.length ? rewriteExposure(first) : 0;
+      const removed = first.reduce((sum, cut) => sum + cut.savedTokens, 0);
+      let rewritten = 0;
+      if (exposure && cacheRead === void 0) {
+        cached -= Math.min(this.historySaved, removed);
+      } else if (exposure) {
+        const retained = this.previousPrompt === void 0 ? promptTokens : Math.max(0, this.previousPrompt - removed);
+        const missed = Math.max(0, Math.min(promptTokens, retained) - read);
+        rewritten = Math.min(exposure, missed);
+      }
+      const net6 = fresh * price.input + cached * price.cache - rewritten * (price.input - price.cache);
+      balance.usd = (balance.usd ?? 0) + net6 / 1e6;
+    });
+  }
+};
 
 // src/host/hook-fold.ts
 import fs12 from "node:fs";
@@ -24174,6 +24430,12 @@ async function onToolResult(input, sess, settings, store) {
     if (commitIngress(store, request, decision, { stepIdx })) {
       output = decision.previewCard;
       newOffload = sess.archiveCount > count2;
+      if (newOffload && !bridgeActive) {
+        try {
+          creditHookIngress(store, sess.conversationId, input.modelName || settings.activeModel, decision.refId, decision.savedTokens);
+        } catch {
+        }
+      }
     }
   }
   if (output === rawText && settings.localCut && stableId) {
@@ -24392,7 +24654,7 @@ import { randomUUID as randomUUID13 } from "node:crypto";
 
 // src/bridge/startup.ts
 import { randomUUID as randomUUID11 } from "node:crypto";
-import { spawn } from "node:child_process";
+import { spawn as spawn3 } from "node:child_process";
 import fs16 from "node:fs";
 import os6 from "node:os";
 import path15 from "node:path";
@@ -24528,13 +24790,15 @@ import { once as once2 } from "node:events";
 import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync4, realpathSync as realpathSync5 } from "node:fs";
 import http5 from "node:http";
 import { createServer } from "node:net";
-import { basename as basename5, dirname as dirname4, join as join8, relative as relative2, resolve as resolve6 } from "node:path";
+import { basename as basename5, dirname as dirname4, join as join9, relative as relative2, resolve as resolve6 } from "node:path";
 import { setTimeout as delay3 } from "node:timers/promises";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { parentPort, Worker, workerData as workerData2 } from "node:worker_threads";
+import { parentPort as parentPort2, Worker as Worker2, workerData as workerData3 } from "node:worker_threads";
 
 // src/surfaces/spine-bridge.ts
 import http4 from "node:http";
+import { watchFile, unwatchFile } from "node:fs";
+import { join as join8 } from "node:path";
 import { createHash as createHash7, randomUUID as randomUUID9 } from "node:crypto";
 
 // src/bridge/transport.ts
@@ -24826,6 +25090,8 @@ var BridgeTransport = class {
 import net5 from "node:net";
 import { TLSSocket } from "node:tls";
 import { URL as URL2 } from "node:url";
+
+// src/bridge/generation.ts
 import zlib from "node:zlib";
 function decodeCompressedBuffer(raw, contentEncoding) {
   if (!contentEncoding) return raw;
@@ -24947,6 +25213,7 @@ function inspectGeneration(rawText, checkpoint3 = false) {
   const valid3 = !interrupted && Number.isSafeInteger(promptTokens + outputTokens);
   return {
     usage: valid3 && promptTokens + outputTokens > 0 ? { promptTokens, outputTokens } : null,
+    measuredPrompt: (input > 0 || prompt === void 0 && hasOutput && reportedTotal !== void 0) && (reportedTotal === void 0 || reportedTotal >= promptTokens),
     // A prompt alone is useful for pressure, but cannot prove a zero-cost completion.
     measuredOutput: hasOutput || prompt !== void 0 && reportedTotal !== void 0,
     calls: calls2,
@@ -25032,6 +25299,288 @@ function recordObservation(store, context, observation) {
   } catch {
   }
 }
+function decode(data) {
+  const { buffer, byteOffset, byteLength } = data.body;
+  return decodeCompressedBuffer(Buffer.from(buffer, byteOffset, byteLength), data.encoding).toString("utf8");
+}
+async function openGenerationPlanner(initialSettings, instance, onLease, onRelease) {
+  const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
+  const leaseOwner = { pid: process.pid, instance };
+  const pending = /* @__PURE__ */ new Map();
+  const observations = /* @__PURE__ */ new Map();
+  const leases = /* @__PURE__ */ new Map();
+  const diagnosticSessions = /* @__PURE__ */ new Set();
+  let lastSweep = Date.now();
+  function rememberLease(session, until) {
+    const now = Date.now();
+    if (now - lastSweep > 6e4) {
+      for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
+      lastSweep = now;
+    }
+    leases.set(session, until);
+    try {
+      onLease?.(session, until);
+    } catch {
+    }
+  }
+  function settleObservation(id, context, usage) {
+    const key = (context.checkpointId ? "checkpoint:" : "generation:") + context.conversationKey;
+    if (observations.get(key) !== id) return;
+    observations.delete(key);
+    recordObservation(store, context, usage);
+  }
+  function finish(id, response) {
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    entry.controller.abort();
+    const context = entry.context;
+    if (!context) return;
+    let observation;
+    if (response) {
+      try {
+        observation = inspectGeneration(decode(response), Boolean(context.checkpointId));
+        if (observation.usage && observation.measuredPrompt && (!context.checkpointId || observation.summary)) {
+          context.savings.settle({
+            promptTokens: observation.usage.promptTokens,
+            cacheRead: observation.cacheRead,
+            cacheWrite: observation.cacheWrite
+          });
+        }
+      } catch {
+      }
+    }
+    settleObservation(id, context, observation);
+  }
+  return {
+    backend: store.backend,
+    async prepare(input) {
+      const { id, settings, reqUrl } = input;
+      const entry = { controller: new AbortController() };
+      pending.set(id, entry);
+      const parsed = JSON.parse(decode(input));
+      const originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
+      const savings = new RequestSavings(store, Date.now());
+      const outcome = await applyGeminiLocalCuts(
+        parsed,
+        settings,
+        store,
+        reqUrl,
+        savings.at,
+        rememberLease,
+        leaseOwner,
+        "bridge",
+        entry.controller.signal,
+        savings
+      );
+      entry.controller.signal.throwIfAborted();
+      if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
+      if (settings.maxOverflowRetries !== 0) entry.retry = outcome.retrySummary;
+      if (outcome.checkpointId || !outcome.thunderMode && outcome.requestFingerprint) {
+        const key = (outcome.checkpointId ? "checkpoint:" : "generation:") + outcome.conversationKey;
+        const previous = observations.get(key);
+        if (previous !== void 0) {
+          const prior = pending.get(previous);
+          if (prior?.context) settleObservation(previous, prior.context);
+        }
+        observations.set(key, id);
+        savings.measure(outcome.beforeTokens, outcome.afterTokens, !!outcome.checkpointId);
+        entry.context = {
+          savings,
+          provider: requestProvider(parsed, reqUrl),
+          conversationKey: outcome.conversationKey,
+          activeModel: outcome.activeModel,
+          requestFingerprint: outcome.requestFingerprint,
+          checkpointId: outcome.checkpointId,
+          officialBackupRef: outcome.officialBackupRef,
+          meterOnly: outcome.skipReason === "frozen" || outcome.skipReason === "session-disabled",
+          settings
+        };
+      }
+      return {
+        originalJsonBytes,
+        replacement: outcome.payload !== parsed || outcome.retrySummary ? Buffer.from(JSON.stringify(outcome.payload), "utf8") : void 0,
+        headers: {
+          "x-spine-conversation": outcome.conversationKey,
+          "x-spine-model": outcome.activeModel,
+          "x-spine-cuts-replayed": String(outcome.replayedCuts),
+          "x-spine-cuts-new": String(outcome.newCuts),
+          "x-spine-stage-folds": String(outcome.stageFoldsBound),
+          "x-spine-fold-notice": outcome.stageFoldNoticeAttached ? "1" : "0",
+          "x-spine-tokens-before": String(outcome.beforeTokens),
+          "x-spine-tokens-after": String(outcome.afterTokens),
+          ...outcome.thunderMode ? { "x-spine-thunder": outcome.thunderMode } : {},
+          ...outcome.skipReason ? { "x-spine-skip-reason": outcome.skipReason } : {}
+        },
+        observe: !!entry.context,
+        retry: !!entry.retry
+      };
+    },
+    async retry(id, failure2) {
+      const entry = pending.get(id);
+      if (!entry?.retry) return;
+      const body = JSON.parse(decode(failure2));
+      const error = body.error ?? body;
+      const cancelled = body.interrupted === true || error.interrupted === true || [error.code, error.status, error.name].some((value) => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
+      if (cancelled || !officialSummaryOverflow(error)) return;
+      const retry = entry.retry;
+      entry.retry = void 0;
+      const shorter = retry();
+      if (shorter.afterTokens >= shorter.beforeTokens) return;
+      entry.context?.savings.measure(shorter.beforeTokens, shorter.afterTokens, true);
+      return { body: Buffer.from(JSON.stringify(shorter.payload), "utf8"), afterTokens: shorter.afterTokens };
+    },
+    finish,
+    async stats(settings) {
+      return store.getStats(settings);
+    },
+    async close() {
+      for (const id of pending.keys()) finish(id);
+      for (const [key, expiry] of leases) {
+        try {
+          store.releaseGatewayLease(key, expiry, instance);
+          onRelease?.(key);
+        } catch {
+        }
+      }
+      for (const key of diagnosticSessions) {
+        try {
+          detachL3Diagnostics(store, key, instance);
+        } catch {
+        }
+      }
+      store.close();
+    }
+  };
+}
+
+// src/bridge/planning-worker.ts
+import { Worker, parentPort, workerData as workerData2 } from "node:worker_threads";
+async function runPlanningWorker() {
+  const channel = parentPort;
+  const { settings, instance } = workerData2;
+  const lease = (key, until) => channel.postMessage({ type: "lease", key, until });
+  const planner = await openGenerationPlanner(settings, instance, lease, (key) => lease(key, 0));
+  channel.on("message", async ({ ticket, request }) => {
+    try {
+      let value;
+      switch (request.type) {
+        case "ready":
+          value = planner.backend;
+          break;
+        case "prepare":
+          value = await planner.prepare(request.input);
+          break;
+        case "retry":
+          value = await planner.retry(request.id, request.failure);
+          break;
+        case "stats":
+          value = await planner.stats(request.settings);
+          break;
+        case "finish":
+          planner.finish(request.id, request.response);
+          break;
+        case "close":
+          try {
+            await planner.close();
+          } finally {
+            channel.close();
+          }
+          return;
+      }
+      channel.postMessage({ type: "result", ticket, value });
+    } catch {
+      channel.postMessage({ type: "result", ticket, failed: true });
+    }
+  });
+}
+async function openPlanningWorker(settings, instance, onLease) {
+  let active2;
+  let closed = false;
+  let sequence = 0;
+  const pending = /* @__PURE__ */ new Map();
+  function disconnect(worker) {
+    if (active2 !== worker) return;
+    active2 = void 0;
+    for (const call2 of pending.values()) {
+      clearTimeout(call2.timer);
+      call2.reject(Error("Bridge planner unavailable"));
+    }
+    pending.clear();
+  }
+  function start() {
+    const worker = new Worker(new URL(import.meta.url), {
+      workerData: { role: "agy-live-compact-planner", settings, instance },
+      execArgv: ["--no-warnings"],
+      stdout: true,
+      stderr: true
+    });
+    worker.stdout.resume();
+    worker.stderr.resume();
+    worker.once("error", () => disconnect(worker));
+    worker.once("exit", () => disconnect(worker));
+    worker.on("message", (response) => {
+      if (active2 !== worker) return;
+      if (response.type === "lease") {
+        onLease?.(response.key, response.until);
+        return;
+      }
+      const call2 = pending.get(response.ticket);
+      if (!call2) return;
+      pending.delete(response.ticket);
+      clearTimeout(call2.timer);
+      if (response.failed) call2.reject(Error("Bridge planning failed"));
+      else call2.resolve(response.value);
+    });
+    return worker;
+  }
+  async function call(request) {
+    if (closed) throw Error("Bridge planner closed");
+    const worker = active2 ??= start();
+    const ticket = ++sequence;
+    return new Promise((resolve7, reject) => {
+      const timer = setTimeout(() => {
+        disconnect(worker);
+        void worker.terminate().catch(() => {
+        });
+      }, 8e3);
+      pending.set(ticket, { resolve: (value) => resolve7(value), reject, timer });
+      try {
+        worker.postMessage({ ticket, request });
+      } catch (error) {
+        clearTimeout(timer);
+        pending.delete(ticket);
+        reject(error);
+      }
+    });
+  }
+  const backend = await call({ type: "ready" });
+  return {
+    backend,
+    prepare: (input) => call({ type: "prepare", input }),
+    retry: (id, failure2) => call({ type: "retry", id, failure: failure2 }),
+    stats: (current3) => call({ type: "stats", settings: current3 }),
+    finish(id, response) {
+      if (active2 && !closed) void call({ type: "finish", id, response }).catch(() => {
+      });
+    },
+    async close() {
+      closed = true;
+      const worker = active2;
+      if (!worker) return;
+      const stopped = new Promise((resolve7) => worker.once("exit", () => resolve7()));
+      const timer = setTimeout(() => {
+        void worker.terminate().catch(() => {
+        });
+      }, 2e3);
+      worker.postMessage({ request: { type: "close" } });
+      await stopped;
+      clearTimeout(timer);
+    }
+  };
+}
+
+// src/surfaces/spine-bridge.ts
 function isLoopbackAddress(addr) {
   if (!addr) return false;
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
@@ -25061,18 +25610,16 @@ function inspectSummaryError(upstream, response, headers, retry) {
     }
   });
   upstream.once("error", () => response.destroy());
-  upstream.on("end", () => {
+  upstream.on("end", async () => {
     if (response.destroyed || response.writableEnded) return;
     if (!upstream.complete) return response.destroy();
     if (response.headersSent) return response.end();
     const raw = Buffer.concat(chunks);
     try {
-      const body = JSON.parse(decodeCompressedBuffer(raw, upstream.headers["content-encoding"]).toString("utf8"));
-      const error = body.error ?? body;
-      const cancelled = body.interrupted === true || error.interrupted === true || [error.code, error.status, error.name].some((value) => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
-      if (!cancelled && officialSummaryOverflow(error) && retry()) return;
+      if (await retry({ body: raw, encoding: upstream.headers["content-encoding"] })) return;
     } catch {
     }
+    if (response.destroyed || response.writableEnded) return;
     response.writeHead(status, headers);
     response.end(raw);
   });
@@ -25095,8 +25642,6 @@ async function startSpineBridge(opts = {}) {
   if (!(net5.isIPv4(host) && isLocalHost2(host) && host !== "0.0.0.0") && host !== "::1") {
     throw Error("Bridge requires a loopback listen address");
   }
-  const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
-  ensureSecureSpineDir(initialSettings.shadowDir);
   const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : void 0);
   const instance = opts.instance ?? randomUUID9();
   function allowRewrite() {
@@ -25108,34 +25653,34 @@ async function startSpineBridge(opts = {}) {
       return false;
     }
   }
-  const leaseOwner = { pid: process.pid, instance };
   const privateWorker = !!opts.socketPath && !!opts.hosted && !!opts.bundleDigest;
   const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : void 0);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
-  const leases = /* @__PURE__ */ new Map();
-  const diagnosticSessions = /* @__PURE__ */ new Set();
-  let lastSweep = Date.now();
-  function rememberLease(session, until) {
-    const now = Date.now();
-    if (now - lastSweep > 6e4) {
-      for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
-      lastSweep = now;
-    }
-    leases.set(session, until);
-    try {
-      opts.onLease?.(session, until);
-    } catch {
-    }
-  }
+  let healthSettings = initialSettings;
   let lastRoute;
   let listenPort = port;
   function currentSettings() {
     const cur = loadSettings(process.env, true);
     cur.codeAssistUpstream = upstreamBase(opts.codeAssistUpstream ?? cur.codeAssistUpstream);
     cur.geminiApiUpstream = upstreamBase(opts.geminiApiUpstream ?? cur.geminiApiUpstream);
+    resolver.configure(cur);
+    healthSettings = cur;
     return cur;
   }
+  function refreshSettings() {
+    try {
+      currentSettings();
+    } catch {
+      lastRoute = "blocked: invalid Bridge settings";
+    }
+  }
+  refreshSettings();
+  const openPlanner = privateWorker ? openPlanningWorker : openGenerationPlanner;
+  const planner = await openPlanner(initialSettings, instance, opts.onLease).catch((error) => {
+    resolver.close();
+    throw error;
+  });
   let lastActivityMs = Date.now();
   let activeRequests = 0;
   let receivedRequests = 0;
@@ -25143,7 +25688,6 @@ async function startSpineBridge(opts = {}) {
   let generationRequests = 0;
   let successfulGenerations = 0;
   let shortenedGenerations = 0;
-  const activeObservations = /* @__PURE__ */ new Map();
   let shuttingDown = false;
   let idleTimer;
   if (opts.idleExitMinutes && opts.idleExitMinutes > 0) {
@@ -25214,13 +25758,13 @@ async function startSpineBridge(opts = {}) {
         const status = upstreamRes.statusCode ?? 200;
         const stream = upstreamRes.headers["content-type"]?.toLowerCase().includes("text/event-stream");
         if (retry && !stream && status >= 400 && status < 600 && status !== 499) {
-          inspectSummaryError(upstreamRes, res, respHeaders, () => {
-            const shorter = retry();
-            if (shorter.afterTokens >= shorter.beforeTokens) return false;
+          inspectSummaryError(upstreamRes, res, respHeaders, async (failure2) => {
+            const shorter = await planner.retry(retry, failure2);
+            if (!shorter || res.destroyed || res.writableEnded) return false;
             forwardUpstream({
               ...params,
               retrySummary: void 0,
-              forwardBody: Buffer.from(JSON.stringify(shorter.payload)),
+              forwardBody: Buffer.from(shorter.body),
               extraRespHeaders: {
                 ...extraRespHeaders,
                 "x-spine-skip-reason": "native-summary-overflow-retry",
@@ -25263,14 +25807,10 @@ async function startSpineBridge(opts = {}) {
           });
           upstreamRes.on("end", () => {
             if (tapOverflow || !upstreamRes.complete || tapChunks.length === 0) return;
-            try {
-              const rawResp = Buffer.concat(tapChunks);
-              const enc = typeof upstreamRes.headers["content-encoding"] === "string" ? upstreamRes.headers["content-encoding"] : void 0;
-              const decoded = decodeCompressedBuffer(rawResp, enc).toString("utf8");
-              const observation = inspectGeneration(decoded, Boolean(usageTapContext.checkpointId));
-              usageTapContext.observation = observation;
-            } catch {
-            }
+            usageTapContext.response = {
+              body: Buffer.concat(tapChunks),
+              encoding: upstreamRes.headers["content-encoding"]
+            };
           });
         }
         upstreamRes.pipe(res);
@@ -25352,13 +25892,7 @@ async function startSpineBridge(opts = {}) {
     }
     const reqUrl = req.url || "/";
     if (req.method === "GET" && reqUrl === "/healthz") {
-      let cur;
-      try {
-        cur = currentSettings();
-      } catch {
-        cur = initialSettings;
-        lastRoute = "blocked: invalid Bridge settings";
-      }
+      const cur = healthSettings;
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(
         JSON.stringify({
@@ -25379,7 +25913,7 @@ async function startSpineBridge(opts = {}) {
           proxyRoute: lastRoute ?? (cur.upstreamProxy === "auto" ? "auto (idle)" : "configured (idle)"),
           version: ENGINE_VERSION,
           pid: process.pid,
-          backend: store.backend,
+          backend: planner.backend,
           mode: cur.mode,
           layers: {
             localCut: cur.localCut,
@@ -25395,9 +25929,10 @@ async function startSpineBridge(opts = {}) {
       return;
     }
     if (req.method === "GET" && reqUrl === "/stats") {
-      const cur = loadSettings();
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(store.getStats(cur), null, 2));
+      void planner.stats(loadSettings()).then((stats) => {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(stats, null, 2));
+      }).catch(() => res.writeHead(503).end());
       return;
     }
     if (reqUrl === "/__shutdown") {
@@ -25419,12 +25954,10 @@ async function startSpineBridge(opts = {}) {
       return;
     }
     const generation = isGenerateModelCall(req.method, reqUrl);
-    const maintenance = generation ? new AbortController() : void 0;
-    receivedRequests++;
+    const id = ++receivedRequests;
     if (generation) receivedGenerations++;
     activeRequests++;
     res.once("close", () => {
-      if (!res.writableFinished) maintenance?.abort();
       activeRequests--;
       lastActivityMs = Date.now();
       if (shuttingDown) server.closeIdleConnections();
@@ -25448,9 +25981,10 @@ async function startSpineBridge(opts = {}) {
         target = new URL2(base + reqUrl);
         route = await resolver.select(target, curSettings, listenPort);
         lastRoute = describeRoute(route);
-      } catch {
-        lastRoute = "blocked: invalid proxy or upstream configuration";
-        failRequest(res, "INVALID_BRIDGE_ROUTE");
+      } catch (error) {
+        const readFailed = error.code === "WINDOWS_PROXY_UNAVAILABLE";
+        lastRoute = readFailed ? "blocked: Windows proxy unavailable" : "blocked: invalid proxy or upstream configuration";
+        failRequest(res, readFailed ? "WINDOWS_PROXY_UNAVAILABLE" : "INVALID_BRIDGE_ROUTE");
         return;
       }
       if (res.destroyed || cleanupDone) return;
@@ -25461,74 +25995,33 @@ async function startSpineBridge(opts = {}) {
       let retrySummary;
       let originalJsonBytes;
       if (generation && rawBody.length > 0 && allowRewrite()) {
+        const settle = () => {
+          res.off("close", settle);
+          res.off("finish", settle);
+          planner.finish(id, res.writableFinished ? usageTapContext?.response : void 0);
+        };
+        res.once("close", settle);
+        res.once("finish", settle);
         try {
-          const decodedBuf = decodeCompressedBuffer(
-            rawBody,
-            typeof req.headers["content-encoding"] === "string" ? req.headers["content-encoding"] : void 0
-          );
-          const parsed = JSON.parse(decodedBuf.toString("utf8"));
-          originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
-          const outcome = await applyGeminiLocalCuts(
-            parsed,
-            curSettings,
-            store,
-            reqUrl,
-            Date.now(),
-            rememberLease,
-            leaseOwner,
-            "bridge",
-            maintenance?.signal
-          );
-          if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
-          if (outcome.payload !== parsed || outcome.retrySummary) {
-            forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
-            retrySummary = curSettings.maxOverflowRetries === 0 ? void 0 : outcome.retrySummary;
+          const plan = await planner.prepare({
+            id,
+            settings: curSettings,
+            reqUrl: reqUrl.split("?", 1)[0],
+            body: rawBody,
+            encoding: req.headers["content-encoding"]
+          });
+          if (plan.replacement) {
+            forwardBody = Buffer.from(plan.replacement);
             bodyWasRewritten = true;
           }
-          if (outcome.checkpointId || !outcome.thunderMode && outcome.requestFingerprint) {
-            usageTapContext = {
-              provider: requestProvider(parsed, reqUrl),
-              conversationKey: outcome.conversationKey,
-              activeModel: outcome.activeModel,
-              requestFingerprint: outcome.requestFingerprint,
-              checkpointId: outcome.checkpointId,
-              officialBackupRef: outcome.officialBackupRef,
-              meterOnly: outcome.skipReason === "frozen" || outcome.skipReason === "session-disabled",
-              settings: curSettings
-            };
-          }
-          extraRespHeaders = {
-            "x-spine-conversation": outcome.conversationKey,
-            "x-spine-model": outcome.activeModel,
-            "x-spine-cuts-replayed": String(outcome.replayedCuts),
-            "x-spine-cuts-new": String(outcome.newCuts),
-            "x-spine-stage-folds": String(outcome.stageFoldsBound),
-            "x-spine-fold-notice": outcome.stageFoldNoticeAttached ? "1" : "0",
-            "x-spine-tokens-before": String(outcome.beforeTokens),
-            "x-spine-tokens-after": String(outcome.afterTokens),
-            ...outcome.thunderMode ? { "x-spine-thunder": outcome.thunderMode } : {},
-            ...outcome.skipReason ? { "x-spine-skip-reason": outcome.skipReason } : {}
-          };
+          originalJsonBytes = plan.originalJsonBytes;
+          extraRespHeaders = plan.headers;
+          if (plan.retry) retrySummary = id;
+          if (plan.observe) usageTapContext = {};
         } catch {
-          forwardBody = rawBody;
-          bodyWasRewritten = false;
         }
       }
       if (res.destroyed || cleanupDone) return;
-      if (usageTapContext) {
-        const context = usageTapContext;
-        const key = (context.checkpointId ? "checkpoint:" : "generation:") + context.conversationKey;
-        const previous = activeObservations.get(key);
-        if (previous) recordObservation(store, previous);
-        activeObservations.set(key, context);
-        const settle = () => {
-          if (activeObservations.get(key) !== context) return;
-          activeObservations.delete(key);
-          recordObservation(store, context, res.writableFinished ? context.observation : void 0);
-        };
-        res.once("finish", settle);
-        res.once("close", settle);
-      }
       const fallback = codeAssist && curSettings.codeAssistUpstream === DEFAULT_CODE_ASSIST && route.source === "direct" ? new URL2(curSettings.codeAssistFallbackUpstream + reqUrl) : void 0;
       try {
         forwardUpstream({
@@ -25551,6 +26044,7 @@ async function startSpineBridge(opts = {}) {
       }
     });
   });
+  server.keepAliveTimeout = 6e4;
   try {
     await new Promise((resolve7, reject) => {
       server.once("error", reject);
@@ -25570,7 +26064,8 @@ async function startSpineBridge(opts = {}) {
     if (idleTimer) clearInterval(idleTimer);
     if (server.listening) server.close();
     transport.close();
-    store.close();
+    resolver.close();
+    await planner.close();
     throw error;
   }
   const sockets = /* @__PURE__ */ new Set();
@@ -25578,28 +26073,20 @@ async function startSpineBridge(opts = {}) {
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
-  let cleanupDone = false;
+  const settingsFile = join8(initialSettings.shadowDir, "settings.json");
+  watchFile(settingsFile, { persistent: false, interval: 1e3 }, refreshSettings);
+  let cleanupDone;
   const releaseResources = () => {
-    if (cleanupDone) return;
-    cleanupDone = true;
+    if (cleanupDone) return cleanupDone;
+    unwatchFile(settingsFile, refreshSettings);
     process.off("SIGINT", shutdownCleanly);
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
     if (!privateWorker && !shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
-    for (const [key, expiry] of leases) {
-      try {
-        store.releaseGatewayLease(key, expiry, instance);
-      } catch {
-      }
-    }
-    for (const key of diagnosticSessions) {
-      try {
-        detachL3Diagnostics(store, key, instance);
-      } catch {
-      }
-    }
-    store.close();
+    resolver.close();
+    cleanupDone = planner.close();
+    return cleanupDone;
   };
   const bridgeServer = server;
   bridgeServer.instance = instance;
@@ -25609,15 +26096,14 @@ async function startSpineBridge(opts = {}) {
     shuttingDown = true;
     if (!privateWorker && port !== 0) removeListenerRecord(pidFile, instance);
     if (idleTimer) clearInterval(idleTimer);
-    closing = new Promise((resolve7) => {
+    closing = new Promise((resolve7, reject) => {
       const abortRemaining = () => {
         for (const socket of sockets) socket.destroy();
       };
       const timer = graceMs > 0 ? setTimeout(abortRemaining, graceMs) : void 0;
       server.close(() => {
         clearTimeout(timer);
-        releaseResources();
-        resolve7();
+        releaseResources().then(resolve7, reject);
       });
       if (!timer) abortRemaining();
     });
@@ -25631,7 +26117,10 @@ async function startSpineBridge(opts = {}) {
     process.on("SIGINT", shutdownCleanly);
     process.on("SIGTERM", shutdownCleanly);
   }
-  server.once("close", releaseResources);
+  server.once("close", () => {
+    void releaseResources().catch(() => {
+    });
+  });
   return bridgeServer;
 }
 
@@ -25642,7 +26131,7 @@ function pluginFiles() {
   const dist = dirname4(entry);
   if (basename5(dist) !== "dist" || basename5(entry) !== "agy-live-compact.mjs") return;
   const root2 = dirname4(dist);
-  const manifest = join8(root2, "plugin.json");
+  const manifest = join9(root2, "plugin.json");
   const plugins = dirname4(root2);
   const profile = dirname4(plugins);
   const installed2 = basename5(plugins) === "plugins" && basename5(profile) === "config";
@@ -25657,7 +26146,7 @@ function pluginFiles() {
     try {
       const name = JSON.parse(readFileSync4(manifest, "utf8").replace(/^\uFEFF/, "")).name;
       if (typeof name !== "string" || !name) return;
-      return installed2 && name === "agy-live-compact" ? disabledReader(join8(profile, "config.json"), basename5(root2)) : () => false;
+      return installed2 && name === "agy-live-compact" ? disabledReader(join9(profile, "config.json"), basename5(root2)) : () => false;
     } catch {
       return;
     }
@@ -25740,6 +26229,10 @@ async function portAvailable(port) {
     if (listener.listening) listener.close();
   }
 }
+async function startupPortReserved(dir, port, instance) {
+  const owner = liveOwner(dir, port);
+  return !!owner && owner.endsWith(":" + instance) && !await portAvailable(port);
+}
 async function waitForOwnerRelease(dir, port, signal) {
   let owner = liveOwner(dir, port);
   let nextBind = performance.now() + 4e3 + Math.random() * 1e3;
@@ -25757,17 +26250,19 @@ async function waitForOwnerRelease(dir, port, signal) {
   }
 }
 async function runBridgeWorker() {
-  const channel = parentPort;
+  const channel = parentPort2;
   if (!channel) throw Error("Bridge worker requires its host");
-  const { options } = workerData2;
+  const { options } = workerData3;
   const { owner, ...bridgeOptions } = options;
   const stop = new AbortController();
   const { signal } = stop;
+  const heartbeat = () => channel.postMessage("heartbeat");
   channel.on("message", (command) => {
     if (command === "close") stop.abort();
+    if (command === "ping") heartbeat();
   });
   channel.once("close", () => stop.abort());
-  const pulse = setInterval(() => channel.postMessage("heartbeat"), 1e3);
+  const pulse = setInterval(heartbeat, 1e3);
   try {
     const server = await startSpineBridge({
       ...bridgeOptions,
@@ -25822,7 +26317,7 @@ function installationStamp() {
 }
 async function workerHealth(socketPath, instance, digest2, owner) {
   const response = await new Promise((resolve7, reject) => {
-    http5.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(1500) }, resolve7).once("error", reject);
+    http5.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(4e3) }, resolve7).once("error", reject);
   });
   let body = "";
   for await (const chunk of response) {
@@ -25844,7 +26339,7 @@ function launchWorker(settings, binding, address, build, signal) {
   const listening2 = Promise.withResolvers();
   let worker;
   try {
-    worker = new Worker(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
+    worker = new Worker2(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
       workerData: { role: "agy-live-compact-bridge", options: { ...binding, socketPath, bundleDigest: build.digest } },
       execArgv: ["--no-warnings"],
       stdout: true,
@@ -25867,10 +26362,15 @@ function launchWorker(settings, binding, address, build, signal) {
   let exited = false;
   let deadline = setTimeout(terminate, 1e4);
   let lastSweep = Date.now();
+  function checkPulse() {
+    if (exited || drained || signal.aborted) return;
+    deadline = setTimeout(terminate, 1e3);
+    worker.postMessage("ping");
+  }
   function heartbeat() {
     if (!bound || signal.aborted || drained) return;
     clearTimeout(deadline);
-    deadline = setTimeout(terminate, 5e3);
+    deadline = setTimeout(checkPulse, 4e3);
   }
   const close = () => {
     if (drained || exited) return;
@@ -25896,6 +26396,8 @@ function launchWorker(settings, binding, address, build, signal) {
       bound = true;
       heartbeat();
       listening2.resolve();
+    } else if (event.until === 0) {
+      leases.delete(event.key);
     } else {
       leases.set(event.key, event.until);
     }
@@ -25909,7 +26411,7 @@ function launchWorker(settings, binding, address, build, signal) {
     channel.remove();
     resolve7();
   })).then(async () => {
-    if (!drained && leases.size) await recoverLeases(settings, leases, instance).catch(() => {
+    if (leases.size) await recoverLeases(settings, leases, instance).catch(() => {
     });
   });
   const health = () => workerHealth(socketPath, instance, build.digest, owner);
@@ -26101,10 +26603,11 @@ function startHostedBridge(settings, options = {}) {
 }
 
 // src/bridge/windows-login.ts
-import { execFile as execFile2 } from "node:child_process";
+import { execFile, spawn as spawn2 } from "node:child_process";
 import { createHash as createHash9 } from "node:crypto";
+import { once as once3 } from "node:events";
 import path14 from "node:path";
-import { promisify as promisify2 } from "node:util";
+import { promisify } from "node:util";
 var common = String.raw`
 $ErrorActionPreference = 'Stop'
 $spec = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
@@ -26306,7 +26809,7 @@ function Register-Login {
     if (!(Is-Owned $task)) { return 'conflict' }
     # A paused AGY service can still own its verified, pass-through
     # listener. Reuse it and register only the next logon in that case.
-    if ($operation -ne 'resume') { $null = $task.Run($null) }
+    if ($operation -ne 'resume') { return 'launch-owned' }
     return 'owned'
   } catch {
     if (Is-Owned (Find-LoginTask)) { $folder.DeleteTask($name, 0) }
@@ -26411,7 +26914,7 @@ if ($state -ne 'owned' -and $state -ne 'published') { return $state }
 if ($operation -eq 'run') {
   $task = Find-LoginTask
   if (!(Is-Owned $task)) { return 'conflict' }
-  if ($task.State -ne 4 -and $task.State -ne 2) { $null = $task.Run($null) }
+  if ($state -eq 'published' -and $task.State -ne 4 -and $task.State -ne 2) { return 'launch-published' }
 } elseif ($operation -eq 'publish' -and $state -eq 'owned') {
   if ((Inspect-Login) -ne 'owned') { return 'conflict' }
   [Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $url, 'User')
@@ -26448,7 +26951,7 @@ async function windowsLogin(action, spec, handoff) {
     manage
   ].join("\n");
   const powershell = path14.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const { stdout } = await promisify2(execFile2)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+  const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], {
     windowsHide: true,
     timeout: 12e3,
     env: {
@@ -26459,6 +26962,17 @@ async function windowsLogin(action, spec, handoff) {
     }
   });
   const state = stdout.trim();
+  if (state === "launch-owned" || state === "launch-published") {
+    const child = spawn2(node, ["--no-warnings", bundle, "bridge-supervise", id, dir], {
+      cwd: dir,
+      stdio: "ignore",
+      windowsHide: true,
+      detached: true
+    });
+    await once3(child, "spawn");
+    child.unref();
+    return state === "launch-owned" ? "owned" : "published";
+  }
   if (state === "denied") {
     throw Object.assign(Error("Windows Task Scheduler denied registration (EACCES)"), { code: "EACCES" });
   }
@@ -26531,11 +27045,16 @@ async function freePort() {
   return candidate.port;
 }
 async function ownedListener(state) {
-  const health = await probeBridgeHealth(state.port, 1500, state.dir);
+  const health = await probeBridgeHealth(state.port, void 0, state.dir);
   if (health.alive && health.owner === "startup" && health.instance === state.id) return health;
 }
 async function listening(state) {
   return !!await ownedListener(state);
+}
+async function startIfReleased(state) {
+  if (!await startupPortReserved(state.dir, state.port, state.id)) {
+    await windowsLogin("run", state);
+  }
 }
 async function bridgeActivity(settings) {
   if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Bridge unavailable");
@@ -26649,7 +27168,7 @@ async function bridgePreference(settings, change) {
       return view(await restore(state), "bridgeReverted");
     }
     if (!await listening(state)) {
-      await windowsLogin("run", state);
+      await startIfReleased(state);
       return view(state, "bridgeRestoring");
     }
     return view(state, process.env.CLOUD_CODE_URL !== url(state) ? "bridgeRestart" : void 0);
@@ -26717,6 +27236,12 @@ function startupCompanion(settings) {
     const state = ownState(dir);
     if (!state || state.phase === "off") return;
     trackClient(state);
+    if (state.phase === "on" && state.taskDigest === loginTaskDigest(state) && process.env.CLOUD_CODE_URL === url(state)) {
+      const owner = await probeStartupCandidate(state.port, dir, state.id);
+      if (owner.alive && owner.instance === state.id && owner.owner === "startup" && owner.liveUpgrade && !owner.missingRecord) return;
+      if (!owner.alive && await startupPortReserved(dir, state.port, state.id)) return;
+    }
+    if (stop.signal.aborted) return;
     const legacy = await withProfileLock(dir, async () => {
       let current3 = ownState(dir);
       if (current3?.id !== state.id || current3.phase === "off" || stop.signal.aborted || isPluginDisabled() || !installed(state.bundle)) return;
@@ -26725,7 +27250,7 @@ function startupCompanion(settings) {
         await enable(dir, current3);
       } else if (current3.phase === "on" && await inspectRegistration(current3) === "published") {
         const existing = await probeStartupCandidate(current3.port, dir, current3.id);
-        if (!existing.alive) await windowsLogin("run", current3);
+        if (!existing.alive) await startIfReleased(current3);
         else if (existing.owner === "startup" && existing.instance === current3.id && (!existing.liveUpgrade || existing.missingRecord)) return current3;
       } else if (current3.phase !== "off") {
         await restore(current3);
@@ -26768,9 +27293,9 @@ async function superviseLoginBridge(id, dir) {
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = ownState(dir);
     if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
-    if (attempt && await listening(state)) return;
+    if (attempt && (await listening(state) || await startupPortReserved(dir, state.port, id))) return;
     const success = await new Promise((resolve7) => {
-      const child = spawn(process.execPath, ["--no-warnings", state.bundle, "bridge-login", id, dir], {
+      const child = spawn3(process.execPath, ["--no-warnings", state.bundle, "bridge-login", id, dir], {
         cwd: dir,
         windowsHide: true,
         stdio: "ignore"
@@ -26779,8 +27304,9 @@ async function superviseLoginBridge(id, dir) {
       child.once("exit", (code) => resolve7(code === 0));
     });
     if (success) return;
-    if (attempt === 3) await finishRegistration(state);
-    else await delay4(1e3);
+    if (attempt === 3) {
+      if (!await startupPortReserved(dir, state.port, id)) await finishRegistration(state);
+    } else await delay4(1e3);
   }
 }
 async function runLoginBridge(id, dir) {
@@ -26807,7 +27333,7 @@ async function runLoginBridge(id, dir) {
     try {
       address = await openClientEndpoint(state.port);
     } catch (error) {
-      if (!await listening(state)) throw error;
+      if (!await listening(state) && !await startupPortReserved(dir, state.port, id)) throw error;
       return;
     }
     const settings = loadSettings(process.env, true);
@@ -34652,7 +35178,7 @@ async function runMcpServer(bridge) {
 }
 
 // src/bridge/scoped.ts
-import { spawn as spawn2 } from "node:child_process";
+import { spawn as spawn4 } from "node:child_process";
 import { readFileSync as readFileSync5 } from "node:fs";
 import { setTimeout as delay5 } from "node:timers/promises";
 
@@ -34874,7 +35400,7 @@ function runClient(client, argv, env, endpoint) {
   const program = resolveAgyClient(client);
   const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;
   return new Promise((resolve7, reject) => {
-    const child = spawn2(program, args, {
+    const child = spawn4(program, args, {
       env,
       stdio: client === "cli" ? "inherit" : "ignore",
       windowsHide: client === "cli"
@@ -34947,6 +35473,9 @@ async function runScopedBridge(args, client = "cli") {
 async function main() {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
+  if (process.platform === "win32" && (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login")) {
+    process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
+  }
   if (cmd === "--version" || cmd === "-v") {
     console.log(ENGINE_VERSION);
     return;
@@ -35027,8 +35556,11 @@ var isDirectEntry = (() => {
     return path18.resolve(argv1) === path18.resolve(fileURLToPath4(import.meta.url));
   }
 })();
-if (!isMainThread2 && workerData3?.role === "agy-live-compact-bridge") {
+if (!isMainThread2 && workerData4?.role === "agy-live-compact-bridge") {
+  if (process.platform === "win32") process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
   await runBridgeWorker();
+} else if (!isMainThread2 && workerData4?.role === "agy-live-compact-planner") {
+  await runPlanningWorker();
 } else if (isDirectEntry) {
   main().catch((error) => {
     const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL" ? "Check Bridge settings, upstream addresses and routing backup" : error.message;

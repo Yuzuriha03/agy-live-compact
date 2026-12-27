@@ -78,7 +78,9 @@ The panel provides pause and resume controls. Advanced settings contain the sess
 
 Open **Live Compact** in the AGY App and select the intended session. The panel reports usage, peak, context window, cache hit rate, savings and counts for each layer, native compactions, reuse interval in steps (`tau`) and estimated reread probability (`offload_q`). Cache metrics use requests reporting cache reads. Measured input includes ordinary input, cache reads and cache writes.
 
-**Estimated cost savings** uses the current model's rates across the conversation. It adds the cost of new input avoided by ingress archival and a single cached read avoided by local cuts and stage folding. It deducts the extra cost of rewriting the affected suffix once per batch. A negative figure means the rewrite costs more than that reuse saves. A missing rate displays as `—`.
+**Estimated cost savings** starts with the earlier estimate when Bridge takes over an existing session. Older records lack the per-request history needed to reconstruct past reuse. Bridge prices each completed request with usable usage data at that model's rates. It credits new ingress previews at the input rate and repeated previews and shortened history at the cache-read rate. Hook-only sessions retain the single input credit for each new preview.
+
+Bridge charges overlapping suffix rewrites once per batch. The estimate caps the charge at the affected suffix and the reported uncached input, excluding new input when the preceding prompt matches. Without a cache reading, the estimate skips the first use of a rewrite whose cost is unknown. Later reuses still count. A negative balance means estimated rewrite costs exceed savings so far.
 
 Use `/live-compact` on its own line in the current `lastUserInput`, or run the CLI with an exact session ID. The default command is `status`. A blank, placeholder, path-like or unknown ID is rejected.
 

@@ -160,6 +160,13 @@ async function portAvailable(port: number) {
   }
 }
 
+// The public socket outlives worker recovery. A slow HTTP reply must not
+// start a competing supervisor or cause it to roll back a live registration.
+export async function startupPortReserved(dir: string, port: number, instance: string) {
+  const owner = liveOwner(dir, port);
+  return !!owner && owner.endsWith(":" + instance) && !await portAvailable(port);
+}
+
 // Keep contenders out of the store. Check for a released owner every half
 // second and allow a real bind every few seconds in case the PID was reused.
 async function waitForOwnerRelease(dir: string, port: number, signal: AbortSignal) {
@@ -185,11 +192,13 @@ export async function runBridgeWorker(): Promise<void> {
   const { owner, ...bridgeOptions } = options;
   const stop = new AbortController();
   const { signal } = stop;
+  const heartbeat = () => channel.postMessage("heartbeat");
   channel.on("message", command => {
     if (command === "close") stop.abort();
+    if (command === "ping") heartbeat();
   });
   channel.once("close", () => stop.abort());
-  const pulse = setInterval(() => channel.postMessage("heartbeat"), 1000);
+  const pulse = setInterval(heartbeat, 1000);
   try {
     const server = await startSpineBridge({
       ...bridgeOptions,
@@ -261,7 +270,7 @@ function installationStamp() {
 // record or routing the first public connection to it.
 async function workerHealth(socketPath: string, instance: string, digest: string, owner: string) {
   const response = await new Promise<http.IncomingMessage>((resolve, reject) => {
-    http.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(1500) }, resolve)
+    http.get({ socketPath, path: "/healthz", agent: false, signal: AbortSignal.timeout(4000) }, resolve)
       .once("error", reject);
   });
   let body = "";
@@ -314,10 +323,18 @@ function launchWorker(
   let exited = false;
   let deadline = setTimeout(terminate, 10_000);
   let lastSweep = Date.now();
+  function checkPulse() {
+    // A suspended or heavily loaded host can process the timer before a
+    // queued heartbeat. Give the worker one turn to answer before dropping
+    // its sockets. A genuinely stuck worker still has a bounded deadline.
+    if (exited || drained || signal.aborted) return;
+    deadline = setTimeout(terminate, 1000);
+    worker.postMessage("ping");
+  }
   function heartbeat() {
     if (!bound || signal.aborted || drained) return;
     clearTimeout(deadline);
-    deadline = setTimeout(terminate, 5000);
+    deadline = setTimeout(checkPulse, 4000);
   }
   const close = () => {
     if (drained || exited) return;
@@ -344,6 +361,8 @@ function launchWorker(
       // A worker may stall immediately after bind, before its first periodic pulse.
       heartbeat();
       listening.resolve();
+    } else if (event.until === 0) {
+      leases.delete(event.key);
     } else {
       leases.set(event.key, event.until);
     }
@@ -357,7 +376,9 @@ function launchWorker(
     channel.remove();
     resolve();
   })).then(async () => {
-    if (!drained && leases.size) await recoverLeases(settings, leases, instance).catch(() => {});
+    // The HTTP worker may drain normally after recovering a crashed planner.
+    // Release only leases whose owning planner never confirmed cleanup.
+    if (leases.size) await recoverLeases(settings, leases, instance).catch(() => {});
   });
   const health = () => workerHealth(socketPath, instance, build.digest, owner);
   return {

@@ -19,6 +19,7 @@ import { executeUpstreamContextTool, runMcpServer } from "./surfaces/mcp-server.
 import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-bridge.js";
 import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
 import { runBridgeWorker } from "./bridge/host.js";
+import { runPlanningWorker } from "./bridge/planning-worker.js";
 import { runLoginBridge, superviseLoginBridge } from "./bridge/startup.js";
 import { applySessionControl, effectiveSessionSettings, sessionStatus } from "./host/session-controls.js";
 
@@ -45,6 +46,11 @@ export {
 export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = (args[0] || "").trim();
+  // AGY keeps its command shell open for each hook. Avoid loading PowerShell
+  // just to check storage permissions. DSH verifies the resulting SDDL.
+  if (process.platform === "win32" && (cmd === "hook" || cmd === "mcp" || cmd === "bridge-login")) {
+    process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
+  }
 
   if (cmd === "--version" || cmd === "-v") {
     console.log(ENGINE_VERSION);
@@ -139,7 +145,10 @@ const isDirectEntry = (() => {
 })();
 
 if (!isMainThread && workerData?.role === "agy-live-compact-bridge") {
+  if (process.platform === "win32") process.env.SPINE_WINDOWS_ACL_ENGINE ??= "icacls";
   await runBridgeWorker();
+} else if (!isMainThread && workerData?.role === "agy-live-compact-planner") {
+  await runPlanningWorker();
 } else if (isDirectEntry) {
   main().catch((error: NodeJS.ErrnoException) => {
     const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL"

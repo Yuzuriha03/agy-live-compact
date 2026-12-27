@@ -4,6 +4,7 @@ import {
 } from "../economics/penro-ingress.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "../economics/penro-estimators.js";
 import { effectiveSessionSettings } from "./session-controls.js";
+import type { RequestSavings } from "../economics/request-savings.js";
 import { surfaceTokens } from "./request-meter.js";
 import { bridgeResultSequences, collectBridgeResults, inheritedBridgeResult, recordedBridgeOrdinals } from "./raw-results.js";
 import { sha256Hex } from "../cutter/encoding.js";
@@ -40,6 +41,7 @@ export function applyBridgeIngress(
   store: ISpineStore,
   runtime?: PenroRuntimeController,
   budget?: { baseTokens: number; pressureLimit: number },
+  savings?: RequestSavings,
 ): boolean {
   const activeSettings = effectiveSessionSettings(settings, sess.conversationId);
   if (activeSettings.standDown) return false;
@@ -137,11 +139,20 @@ export function applyBridgeIngress(
       if (stored) {
         // History already archived by ingress (or by an earlier Hook request):
         // deterministically replay the exact preview bytes, never re-run policy.
-        const canReuse = canReplayStoredPreview(stored, store, {
+        const binding = {
           ...inputBinding,
           resultOrdinal: part[RESULT_ORDINAL],
           resultFrom: i,
-        });
+        };
+        const canReuse = canReplayStoredPreview(stored, store, binding);
+        // A Hook may already have put the verified preview on the wire.
+        // A similar-looking footer or a reused call ID is insufficient.
+        if (savings && (canReuse || rawText.includes("[shadow:" + refId + "]"))) {
+          const verified = canReuse || canReplayStoredPreview(stored, store, { ...binding, rawText: stored.rawText });
+          if (verified && (canReuse || verified === rawText)) {
+            savings.preview(refId, JSON.parse(stored.metaJson).savedTokens, stored.createdAt);
+          }
+        }
         if (canReuse) {
           result.response = withPreview(result.response, canReuse, envelope);
           changed = true;
@@ -212,6 +223,7 @@ export function applyBridgeIngress(
       // updates persistent Penro state. Session archiveCount is persisted once
       // by applyGeminiLocalCuts after committing the whole surface.
       Object.assign(runtime, pending);
+      savings?.preview(refId, decision.savedTokens);
       result.response = withPreview(result.response, decision.previewCard, envelope);
       changed = true;
     }

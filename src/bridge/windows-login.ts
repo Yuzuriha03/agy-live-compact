@@ -1,5 +1,6 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -223,7 +224,7 @@ function Register-Login {
     if (!(Is-Owned $task)) { return 'conflict' }
     # A paused AGY service can still own its verified, pass-through
     # listener. Reuse it and register only the next logon in that case.
-    if ($operation -ne 'resume') { $null = $task.Run($null) }
+    if ($operation -ne 'resume') { return 'launch-owned' }
     return 'owned'
   } catch {
     if (Is-Owned (Find-LoginTask)) { $folder.DeleteTask($name, 0) }
@@ -328,7 +329,7 @@ if ($state -ne 'owned' -and $state -ne 'published') { return $state }
 if ($operation -eq 'run') {
   $task = Find-LoginTask
   if (!(Is-Owned $task)) { return 'conflict' }
-  if ($task.State -ne 4 -and $task.State -ne 2) { $null = $task.Run($null) }
+  if ($state -eq 'published' -and $task.State -ne 4 -and $task.State -ne 2) { return 'launch-published' }
 } elseif ($operation -eq 'publish' -and $state -eq 'owned') {
   if ((Inspect-Login) -ne 'owned') { return 'conflict' }
   [Environment]::SetEnvironmentVariable('CLOUD_CODE_URL', $url, 'User')
@@ -375,7 +376,7 @@ export async function windowsLogin(
     manage,
   ].join("\n");
   const powershell = path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
+  const { stdout } = await promisify(execFile)(powershell, ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], {
     windowsHide: true, timeout: 12_000,
     env: {
       ...process.env, AGY_LOGIN_ACTION: action, AGY_LOGIN_DIGEST: spec.taskDigest ?? "",
@@ -383,6 +384,17 @@ export async function windowsLogin(
     },
   });
   const state = stdout.trim();
+  // Starting a scheduled console action from an interactive desktop can
+  // briefly flash a window. Launch directly after the ownership check, and
+  // keep the supervisor independent of the manager's stdout and MCP pipes.
+  if (state === "launch-owned" || state === "launch-published") {
+    const child = spawn(node, ["--no-warnings", bundle, "bridge-supervise", id, dir], {
+      cwd: dir, stdio: "ignore", windowsHide: true, detached: true,
+    });
+    await once(child, "spawn");
+    child.unref();
+    return state === "launch-owned" ? "owned" : "published";
+  }
   if (state === "denied") {
     throw Object.assign(Error("Windows Task Scheduler denied registration (EACCES)"), { code: "EACCES" });
   }

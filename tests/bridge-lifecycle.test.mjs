@@ -9,6 +9,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -125,6 +126,7 @@ async function loginFixture(t, upstream) {
     import testFs from "node:fs";
     import { spawn as testSpawn } from "node:child_process";
     async function windowsLogin(action, spec) {
+      if (process.env.TEST_LOGIN_TRACE) testFs.appendFileSync(process.env.TEST_LOGIN_TRACE, action + "\\n");
       const task = ${JSON.stringify(task)};
       const route = ${JSON.stringify(route)};
       const local = "http://127.0.0.1:" + spec.port;
@@ -221,6 +223,42 @@ test("Bridge settings require an App view and one explicit switch, with stale wr
   await client.close();
 });
 
+test("MCP startup leaves the sign-in task alone while the matching listener is slow", async t => {
+  const f = await loginFixture(t);
+  const setup = await f.start();
+  const panel = await openSettings(setup);
+  const result = await panel.call({ enabled: true, revision: (await panel.read()).revision });
+  assert.equal(result.result.structuredContent.enabled, true);
+  const endpoint = fs.readFileSync(f.route, "utf8");
+  const owner = async () => (await fetch(endpoint + "/healthz")).json();
+  const original = await owner();
+  const trace = path.join(f.shadow, "task-calls");
+  // Simulate a blocked /healthz on the installed MCP side, without changing
+  // the supervisor, its recorded PID or the actual public socket.
+  const slow = path.join(f.shadow, "slow-probe.mjs");
+  fs.writeFileSync(slow, `
+    import http from "node:http";
+    import { EventEmitter } from "node:events";
+    const get = http.get;
+    http.get = (opts, callback) => {
+      if (opts.path !== "/healthz") return get(opts, callback);
+      const response = new EventEmitter();
+      queueMicrotask(() => response.emit("error", Error("probe timed out")));
+      return response;
+    };
+  `);
+  for (const options of [{}, { NODE_OPTIONS: '--import="' + pathToFileURL(slow).href + '"' }]) {
+    const client = await f.start({ CLOUD_CODE_URL: endpoint, TEST_LOGIN_TRACE: trace, ...options });
+    await client.close();
+    assert.equal(fs.existsSync(trace), false);
+    assert.equal((await owner()).pid, original.pid);
+  }
+  fs.rmSync(path.join(f.shadow, "bridge-user-" + original.instance + "-" + process.pid), { force: true });
+  await panel.call({ enabled: false, revision: result.result.structuredContent.revision });
+  await setup.close();
+  await until(() => !fs.existsSync(f.pid), "owned listener not released");
+});
+
 test("a failed publish rolls back and removing the plugin without MCP retires the login owner", async t => {
   const f = await loginFixture(t);
   const first = await f.start({ TEST_FAIL_PUBLISH: "yes" });
@@ -247,6 +285,13 @@ test("a failed publish rolls back and removing the plugin without MCP retires th
   fs.renameSync(f.plugin, f.plugin + ".removed");
   await until(() => ![f.route, f.task, f.pid].some(file => fs.existsSync(file)), "uninstall cleanup failed");
   await assert.rejects(fetch(endpoint + "/healthz"));
+  // On Windows the retiring owner still holds its cwd until process exit.
+  if (process.platform === "win32") {
+    await until(() => {
+      try { process.kill(original.pid, 0); return false; }
+      catch (error) { return error.code === "ESRCH"; }
+    }, "login owner still alive after uninstall");
+  }
 });
 
 test("AGY disable suspends an opted-in Bridge and re-enable restores the active service without a second switch", async t => {
@@ -751,6 +796,78 @@ function injectWorkerFault(f, fault) {
   fs.writeFileSync(f.bundle, source.replace(hook, inject + hook) + '\nimport testFs from "node:fs";\n');
   return marker;
 }
+
+test("idle health follows settings file replacement before any model traffic", async t => {
+  const f = await fixture(t);
+  const host = await f.start();
+  const ready = await until(f.health, "listener missing");
+  const file = path.join(f.shadow, "settings.json");
+  const settings = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(ready.layers.stageFold, false);
+  fs.writeFileSync(file + ".tmp", JSON.stringify({ ...settings, stageFold: true }));
+  fs.renameSync(file + ".tmp", file);
+  const updated = await until(async () => {
+    const health = await f.health();
+    return health?.layers.stageFold && health;
+  }, "idle status did not follow settings");
+  assert.equal(updated.receivedRequests, 0);
+  assert.equal(updated.workerStartedAt, ready.workerStartedAt);
+  await host.close();
+});
+
+test("a stalled planner cannot disconnect a stream, block discovery or replay an upload", { timeout: 35000 }, async t => {
+  const received = [];
+  const finishStream = Promise.withResolvers();
+  const upstream = http.createServer(async (req, res) => {
+    let body = "";
+    for await (const part of req) body += part;
+    received.push(body);
+    if (req.url.includes("streamGenerateContent")) {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write("data: first\n\n");
+      await finishStream.promise;
+      res.end("data: last\n\n");
+    } else {
+      res.end("{}");
+    }
+  });
+  const f = await fixture(t, { upstream: "http://127.0.0.1:" + await listen(upstream) });
+  t.after(() => { finishStream.resolve(); upstream.closeAllConnections(); upstream.close(); });
+  const source = fs.readFileSync(f.bundle, "utf8");
+  const hook = "async prepare(input) {";
+  assert.equal(source.split(hook).length, 2);
+  const marker = path.join(f.shadow, "blocked");
+  const fault = `
+    if (Buffer.from(input.body).toString() === '{"stall":true}') {
+      testFs.writeFileSync(${JSON.stringify(marker)}, "once");
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    }
+  `;
+  fs.writeFileSync(f.bundle, source.replace(hook, hook + fault) + '\nimport testFs from "node:fs";\n');
+  const host = await f.start();
+  const ready = await until(f.health, "listener missing");
+  const post = (path, body, timeout = 15000) => fetch(f.url + "/v1internal:" + path, {
+    method: "POST", body, signal: AbortSignal.timeout(timeout),
+  });
+  const stream = await post("streamGenerateContent", "{}");
+  const stalled = post("generateContent", '{"stall":true}');
+  await until(() => fs.existsSync(marker), "planner never reached the stall");
+  assert.equal((await f.health())?.activeRequests, 2);
+  assert.equal(await (await post("fetchAvailableModels", "discovery", 2000)).text(), "{}");
+  assert.equal(await (await stalled).text(), "{}");
+  finishStream.resolve();
+  assert.equal(await stream.text(), "data: first\n\ndata: last\n\n");
+  assert.deepEqual(received, ["{}", "discovery", '{"stall":true}']);
+  const recovered = await post("generateContent", '{"model":"gemini-2.5-pro","contents":[]}');
+  assert.ok(recovered.headers.has("x-spine-conversation"));
+  await recovered.text();
+  const health = await f.health();
+  assert.equal(health.workerStartedAt, ready.workerStartedAt);
+  assert.equal(health.instance, ready.instance);
+  assert.equal(health.generationRequests, 3);
+  assert.equal((await fetch(f.url + "/stats")).status, 200);
+  await host.close();
+});
 
 test("a worker crash recovers inside the same MCP process", async t => {
   const f = await fixture(t);

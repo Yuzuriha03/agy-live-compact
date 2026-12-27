@@ -21,9 +21,9 @@ class Ledger {
   rewritten = 0;
   private batches = new Map<number, Batch>();
 
-  append(rows: Entries, committed: Ledger) {
+  append(rows: Entries, committed?: Ledger) {
     for (const [time, entries] of Map.groupBy(rows, row => row.createdAt)) {
-      const batch = this.batches.get(time) ?? { cutSaved: 0, cutRewrite: 0, foldRewrite: 0, ...committed.batches.get(time) };
+      const batch = this.batches.get(time) ?? { cutSaved: 0, cutRewrite: 0, foldRewrite: 0, ...committed?.batches.get(time) };
       this.rewritten -= rewrite(batch);
       const cuts: Array<{ kind: "cut"; saved: number; afterPrefix: number }> = [];
       let saved = 0;
@@ -54,6 +54,12 @@ class Ledger {
     this.rewritten += delta.rewritten;
     for (const [time, batch] of delta.batches) this.batches.set(time, batch);
   }
+}
+
+export function rewriteExposure(rows: Entries) {
+  const ledger = new Ledger();
+  ledger.append(rows);
+  return ledger.rewritten;
 }
 
 // The AGY ledger stores one committed, already-priced operation per row.
@@ -129,7 +135,7 @@ class HistorySession {
     return restored;
   }
 
-  savings(model: string, ingressTokens: number) {
+  legacySavings(model: string, ingressTokens: number) {
     const price = modelPrice(model);
     if (!this.ready || !price) return null;
     return (ingressTokens * price.input + this.saved * price.cache -

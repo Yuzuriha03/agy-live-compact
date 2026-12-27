@@ -93,10 +93,12 @@ function statusContext(
   function report(status: Record<string, unknown> | null) {
     if (!status) throw Error("Session selection has changed");
     if (status.restoring) return status;
+    const balance = store.updateCheckpoint(sessionId, state => state.requestSavings);
+    const estimate = balance ? balance.usd : session.legacySavings(runtime.model, ingress.savedTokens);
     return {
       ...status,
       ...(!dock && { l3SinceAttach: controller.l3SinceAttach }),
-      estimatedSavingsUsd: session.savings(runtime.model, ingress.savedTokens),
+      estimatedSavingsUsd: session.ready ? estimate : null,
     };
   }
   return { engine, agent: { session }, controller, report };

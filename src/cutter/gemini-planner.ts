@@ -42,6 +42,7 @@ import { captureBridgeResults } from "../host/raw-results.js";
 import { applyLocalPrune, generateStageFoldNotice, locateFoldEvents, recordL3Diagnostics } from "../host/penro-session.js";
 import { bindRequestGuard, requestGuard, resolveRequestEngine, updateRequestGuard } from "../host/route.js";
 import { rawCallBinding } from "../economics/penro-ingress.js";
+import type { RequestSavings } from "../economics/request-savings.js";
 import {
   createGeminiDshSession, estimateContentTokens, formatGeminiToolResponseText as formatFunctionResponseBody,
   isGeminiToolError, isMixedToolResponse, isPluginNotice as isPluginInjectedNotice, pairToolResponses,
@@ -471,7 +472,8 @@ function bindPendingStageFoldsInWorking(
   conversationKey: string,
   store: ISpineStore,
   settings: LiveCompactSettings,
-  nowMs: number
+  nowMs: number,
+  savings?: RequestSavings,
 ): number {
   const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
@@ -710,6 +712,7 @@ function bindPendingStageFoldsInWorking(
       store.bindStageFold(pending.foldId, cutRecsToRecord);
       working.splice(0, working.length, ...next);
       for (const cutRec of cutRecsToRecord) {
+        savings?.cut(cutRec);
         logSpineCutJsonl(shadowDir, {
           cutId: cutRec.cutId,
           conversationKey,
@@ -987,7 +990,7 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
   return found;
 }
 
-function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord[]): number {
+function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord[], savings?: RequestSavings): number {
   if (!priorCuts.length) return 0;
   let replayedCuts = 0;
   const fps = working.map(fingerprintContent);
@@ -1022,6 +1025,7 @@ function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord
       working.splice(startIdx, endIdx - startIdx + 1, ...replacement);
       fps.splice(startIdx, endIdx - startIdx + 1, ...replacement.map(fingerprintContent));
     }
+    savings?.cut(cut);
     replayedCuts++;
   }
   return replayedCuts;
@@ -1036,6 +1040,7 @@ export function applyGeminiLocalCuts(
   payload: DualProtocolGeminiPayload, settings: LiveCompactSettings, store: ISpineStore,
   urlPath: string, nowMs: number, onGatewayLease: (session: string, until: number) => void,
   leaseOwner: { pid: number; instance: string } | undefined, mode: "bridge", signal?: AbortSignal,
+  savings?: RequestSavings,
 ): LocalCutOutcome | Promise<LocalCutOutcome>;
 export function applyGeminiLocalCuts(
   payload: DualProtocolGeminiPayload,
@@ -1047,6 +1052,7 @@ export function applyGeminiLocalCuts(
   leaseOwner?: { pid: number; instance: string },
   mode?: "bridge",
   signal?: AbortSignal,
+  savings?: RequestSavings,
 ): LocalCutOutcome | Promise<LocalCutOutcome> {
   signal?.throwIfAborted();
   const env = extractProtocolEnvelope(payload, urlPath);
@@ -1097,6 +1103,7 @@ export function applyGeminiLocalCuts(
   const sess = paused ? store.getSessionState(conversationKey, settings.mode)
     : store.touchGatewayLease(conversationKey, 600_000, settings.mode, leaseOwner);
   if (!paused) onGatewayLease?.(sess.conversationId, sess.gatewayActiveUntil);
+  savings?.begin(sess, activeModel);
 
   // Hydrate upstream `PolicyController` + `SessionEstimators` upfront so persistent `firstStepPrefixCommit`
   // and `observedModelFps` are available immediately.
@@ -1152,8 +1159,9 @@ export function applyGeminiLocalCuts(
         penro.midTurnAfterTokens = null;
       }
     }
-    const previewed = applyBridgeIngress(working, sess, settings, store);
-    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey));
+    const previewed = applyBridgeIngress(working, sess, settings, store, undefined, undefined, savings);
+    if (savings && (previewed || tagged)) savings.beforeHistory = headerTokens + surfaceTokens(working);
+    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
     if (accepted) {
       const prepared = replayedCuts ? projectionKey(working, working.map(fingerprintContent)) : alternate;
       penro.observedProjection = prepared ? { submitted, prepared } : undefined;
@@ -1352,6 +1360,7 @@ export function applyGeminiLocalCuts(
   const wireFingerprint = sha256Hex(header + prefix);
   const priorGrant = penro.grant;
   const baseTokens = headerTokens + usageAdjustment(penro, header, fingerprints, working);
+  if (savings) savings.previousPrompt = penro.usageAnchor?.prompt;
   const beforeTokens = baseTokens + surfaceTokens(working);
   const telemetry = penro.state ??= {};
   telemetry.peakTokens = Math.max(telemetry.peakTokens ?? 0, beforeTokens);
@@ -1359,8 +1368,9 @@ export function applyGeminiLocalCuts(
   if (delayed) {
     // Price the request actually sent, but retain the step and maintenance
     // cursors of the longer delivery. A different next branch is admitted.
-    applyBridgeIngress(working, sess, settings, store);
-    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey));
+    const previewed = applyBridgeIngress(working, sess, settings, store, undefined, undefined, savings);
+    if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
+    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
     const afterTokens = baseTokens + surfaceTokens(working);
     penro.wireFingerprint = wireFingerprint;
     penro.meteredRequest = {
@@ -1406,19 +1416,20 @@ export function applyGeminiLocalCuts(
   const pressureLimit = guard && settings.auto !== false && samePrefix &&
       previous.count < fingerprints.length && previous.guardedRequest
     ? routePressureLimit({ session }, settings, previous.guardedRequest) : 0;
-  applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit });
+  const previewed = applyBridgeIngress(working, sess, settings, store, penro, { baseTokens, pressureLimit }, savings);
+  if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
 
   // DSH captures original tool results on receipt, even below minTokens.
   // Only an exact original prefix can carry the capture cursor across HTTP.
   const captured = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured);
 
-  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey));
+  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
 
   let stageFoldsBound = 0;
   if (!guard && settings.stageFold) {
     const beforeFold = surfaceTokens(working);
-    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs);
+    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs, savings);
     if (stageFoldsBound) {
       onReplacement();
       rebasePenroSurface(penro, surfaceTokens(working) - beforeFold);
@@ -1458,6 +1469,7 @@ export function applyGeminiLocalCuts(
       // DSH appends the notice for this request only. Never edit the task,
       // signed assistant message or tool receipt that preceded it.
       outgoingContents = [...working, { role: "user", parts: [{ text: noticeXml }] }];
+      if (savings) savings.noticeTokens = estimateContentTokens(outgoingContents.at(-1)!);
       sess.lastFoldNoticeStep = sess.stepCountEst;
       stageFoldNoticeAttached = true;
     }
@@ -1606,7 +1618,7 @@ export function applyGeminiLocalCuts(
     }
     rawRefs.push(...protectedRefs);
 
-    const atomic = store.saveCutWithBlobs({
+    const record: SpineCutRecord = {
       cutId,
       conversationKey,
       startMsgFp,
@@ -1619,7 +1631,8 @@ export function applyGeminiLocalCuts(
       triggerType: trigger,
       stepEndSeq: chunk.endIdx,
       createdAt: nowMs,
-    }, blobs);
+    };
+    const atomic = store.saveCutWithBlobs(record, blobs);
 
     if (!atomic.ok) {
       sess.shadowWarnedOnce = true;
@@ -1627,6 +1640,7 @@ export function applyGeminiLocalCuts(
     }
 
     const beforePrune = currentTokens;
+    savings?.cut(record);
     working.splice(chunk.startIdx, chunk.endIdx - chunk.startIdx + 1, ...chunk.replacementMsgs);
     onReplacement();
     currentTokens = baseTokens + surfaceTokens(working);

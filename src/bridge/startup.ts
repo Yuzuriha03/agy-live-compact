@@ -9,7 +9,7 @@ import { probeBridgeHealth, probeStartupCandidate } from "../surfaces/bridge-man
 import type { LiveCompactSettings } from "../types.js";
 import type { I18nKey } from "../i18n/en.js";
 import { openClientEndpoint } from "./endpoint.js";
-import { isPluginDisabled, startHostedBridge, verifyInstalledWorker, watchPluginRemoval } from "./host.js";
+import { isPluginDisabled, startHostedBridge, startupPortReserved, verifyInstalledWorker, watchPluginRemoval } from "./host.js";
 import { bridgeBundleDigest, clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
 import { readStartupState, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
 import { loginTaskDigest, windowsLogin } from "./windows-login.js";
@@ -93,12 +93,18 @@ async function freePort() {
 }
 
 async function ownedListener(state: StartupRecord) {
-  const health = await probeBridgeHealth(state.port, 1500, state.dir);
+  const health = await probeBridgeHealth(state.port, undefined, state.dir);
   if (health.alive && health.owner === "startup" && health.instance === state.id) return health;
 }
 
 async function listening(state: StartupRecord) {
   return !!(await ownedListener(state));
+}
+
+async function startIfReleased(state: StartupRecord) {
+  if (!await startupPortReserved(state.dir, state.port, state.id)) {
+    await windowsLogin("run", state);
+  }
 }
 
 // Poll the current worker without invoking the Windows task manager or changing
@@ -224,7 +230,7 @@ export async function bridgePreference(
       return view(await restore(state), "bridgeReverted");
     }
     if (!await listening(state)) {
-      await windowsLogin("run", state);
+      await startIfReleased(state);
       return view(state, "bridgeRestoring");
     }
     return view(state, process.env.CLOUD_CODE_URL !== url(state) ? "bridgeRestart" : undefined);
@@ -300,6 +306,16 @@ export function startupCompanion(settings: LiveCompactSettings) {
     const state = ownState(dir);
     if (!state || state.phase === "off") return;
     trackClient(state);
+    // A normal App launch already has its verified sign-in owner. Keep the
+    // OS registration manager off this path, including repeated MCP starts.
+    if (state.phase === "on" && state.taskDigest === loginTaskDigest(state) &&
+        process.env.CLOUD_CODE_URL === url(state)) {
+      const owner = await probeStartupCandidate(state.port, dir, state.id);
+      if (owner.alive && owner.instance === state.id && owner.owner === "startup" &&
+          owner.liveUpgrade && !owner.missingRecord) return;
+      if (!owner.alive && await startupPortReserved(dir, state.port, state.id)) return;
+    }
+    if (stop.signal.aborted) return;
     const legacy = await withProfileLock(dir, async () => {
       let current = ownState(dir);
       if (current?.id !== state.id || current.phase === "off" || stop.signal.aborted ||
@@ -309,7 +325,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
         await enable(dir, current);
       } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
         const existing = await probeStartupCandidate(current.port, dir, current.id);
-        if (!existing.alive) await windowsLogin("run", current);
+        if (!existing.alive) await startIfReleased(current);
         else if (existing.owner === "startup" && existing.instance === current.id &&
                  (!existing.liveUpgrade || existing.missingRecord)) return current;
       } else if (current.phase !== "off") {
@@ -354,7 +370,7 @@ export async function superviseLoginBridge(id: string | undefined, dir: string |
   for (let attempt = 0; attempt < 4; attempt++) {
     const state = ownState(dir);
     if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
-    if (attempt && await listening(state)) return;
+    if (attempt && (await listening(state) || await startupPortReserved(dir, state.port, id))) return;
     const success = await new Promise<boolean>(resolve => {
       const child = spawn(process.execPath, ["--no-warnings", state.bundle, "bridge-login", id, dir], {
         cwd: dir, windowsHide: true, stdio: "ignore",
@@ -363,8 +379,9 @@ export async function superviseLoginBridge(id: string | undefined, dir: string |
       child.once("exit", code => resolve(code === 0));
     });
     if (success) return;
-    if (attempt === 3) await finishRegistration(state);
-    else await delay(1000);
+    if (attempt === 3) {
+      if (!await startupPortReserved(dir, state.port, id)) await finishRegistration(state);
+    } else await delay(1000);
   }
 }
 
@@ -392,7 +409,7 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
     try {
       address = await openClientEndpoint(state.port);
     } catch (error) {
-      if (!await listening(state)) throw error;
+      if (!await listening(state) && !await startupPortReserved(dir, state.port, id)) throw error;
       return;
     }
     const settings = loadSettings(process.env, true);

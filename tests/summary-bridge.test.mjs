@@ -8,7 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { estimateMessage } from "../src/upstream/token-meter/estimate.js";
 import {
-  applyGeminiLocalCuts, executeUpstreamContextTool, loadSettings, openSpineStore, startSpineBridge,
+  applyGeminiLocalCuts, executeUpstreamContextTool, loadSettings, openSpineStore, sessionStatus, startSpineBridge,
 } from "../dist/agy-live-compact.mjs";
 
 const user = text => ({ role: "user", parts: [{ text }] });
@@ -569,9 +569,16 @@ test("a cached proxy batch is recorded once by stats --review and economics acro
       { role: "model", parts: [{ functionResponse: { id, name: "read_file", response: { output: "tool text\n".repeat(1400) } } }] },
     ]);
     const contents = [first, ...work, { role: "model", parts: [{ text: "done" }] }, user("next")];
-    const cuts = Number((await post(contents)).get("x-spine-cuts-new"));
+    const cut = await post(contents);
+    const cuts = Number(cut.get("x-spine-cuts-new"));
     assert.ok(cuts > 0);
-    assert.equal(Number((await post(contents)).get("x-spine-cuts-replayed")), cuts);
+    const quote = () => sessionStatus(store, loadSettings(), conversation).estimatedSavingsUsd;
+    const firstAmount = quote();
+    const replay = await post(contents);
+    assert.equal(Number(replay.get("x-spine-cuts-replayed")), cuts);
+    const saved = Number(replay.get("x-spine-tokens-before")) - Number(replay.get("x-spine-tokens-after"));
+    assert.ok(saved > 0);
+    assert.equal(quote(), firstAmount + saved * 0.125 / 1e6);
     const cli = (...args) => JSON.parse(execFileSync(process.execPath, [
       "--no-warnings", "dist/agy-live-compact.mjs", "cli", ...args, "--json",
     ], { encoding: "utf8" }));

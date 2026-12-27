@@ -1,32 +1,21 @@
-import fs from "node:fs";
 import http from "node:http";
+import { watchFile, unwatchFile } from "node:fs";
+import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { ProxyResolver, describeRoute, isLocalHost, safeOrigin, upstreamBase, type OutboundRoute } from "../bridge/proxy.js";
 import { BridgeTransport } from "../bridge/transport.js";
 import { readStartupState } from "../bridge/startup-state.js";
 import { bridgeBundleDigest, BRIDGE_DRAIN_MS, listenerRecord, publishListenerRecord, removeListenerRecord } from "../bridge/lifecycle.js";
 import net from "node:net";
-import path from "node:path";
 import { TLSSocket } from "node:tls";
 import { URL } from "node:url";
-import zlib from "node:zlib";
-import { DEFAULT_CODE_ASSIST, ensureSecureSpineDir, loadSettings } from "../config/settings.js";
-import { applyGeminiLocalCuts, type LocalCutOutcome } from "../cutter/gemini-planner.js";
-import { officialSummaryOverflow } from "dsh:planner";
-import { observeUsage } from "../upstream/penro-economics.js";
-import { withShadowDirectory } from "../host/dsh-shadow.js";
-import { observePrompt, paused } from "../upstream/penro-controls.js";
-import { effectiveSessionSettings } from "../host/session-controls.js";
-import { detachL3Diagnostics } from "../host/penro-session.js";
-import { confirmOfficialBackup } from "../host/official-backup.js";
-import { requestProvider } from "../host/request-meter.js";
-import {
-  hydratePenroRuntime,
-  observeProviderUsage,
-  serializePenroRuntime,
-} from "../economics/penro-estimators.js";
-import { ENGINE_VERSION, openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
-import type { DualProtocolGeminiPayload, LiveCompactSettings } from "../types.js";
+import { DEFAULT_CODE_ASSIST, loadSettings } from "../config/settings.js";
+import { ENGINE_VERSION } from "../storage/shadow-db.js";
+import { openGenerationPlanner, type EncodedBody } from "../bridge/generation.js";
+import { openPlanningWorker } from "../bridge/planning-worker.js";
+import type { LiveCompactSettings } from "../types.js";
+
+export { extractGeminiUsageMetadata } from "../bridge/generation.js";
 
 export interface BridgeServerOptions {
   port?: number;
@@ -51,253 +40,6 @@ export interface SpineBridgeServer extends http.Server {
   closeAll(graceMs?: number): Promise<void>;
 }
 
-function decodeCompressedBuffer(raw: Buffer, contentEncoding: string | undefined): Buffer {
-  if (!contentEncoding) return raw;
-  const enc = contentEncoding.trim().toLowerCase();
-  if (enc === "gzip" || enc === "x-gzip") return zlib.gunzipSync(raw);
-  if (enc === "deflate") return zlib.inflateSync(raw);
-  if (enc === "br") return zlib.brotliDecompressSync(raw);
-  return raw;
-}
-
-interface ParsedUsageMetadata {
-  promptTokens: number;
-  outputTokens: number;
-}
-
-/**
- * Extracts final `usageMetadata` from either a Gemini SSE stream (`data: {...}\n\n`,
- * both Code Assist `v1internal` `{"response":{"usageMetadata":...}}` and `v1beta` `{"usageMetadata":...}`)
- * or a single JSON response body.
- */
-export function extractGeminiUsageMetadata(rawText: string): ParsedUsageMetadata | null {
-  return inspectGeneration(rawText).usage;
-}
-
-function inspectGeneration(rawText: string, checkpoint = false) {
-  let interrupted = false;
-  let prompt: number | undefined;
-  let candidates: number | undefined;
-  let thoughts: number | undefined;
-  let toolPrompt: number | undefined;
-  let cacheRead: number | undefined;
-  let cacheWrite: number | undefined;
-  let reportedTotal: number | undefined;
-  const summary: string[] = [];
-  let calls = 0;
-  const ids = new Set<string>();
-
-  // Chunks report cumulative counters independently. Preserve absent fields,
-  // replace explicit zeros, and reconcile totals only after the last chunk.
-  const counter = (value: unknown, previous?: number) => {
-    if (value == null) return previous;
-    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : NaN;
-  };
-  const inspectUsageObj = (u: Record<string, unknown>) => {
-    prompt = counter(u.promptTokenCount, prompt);
-    candidates = counter(u.candidatesTokenCount, candidates);
-    thoughts = counter(u.thoughtsTokenCount, thoughts);
-    toolPrompt = counter(u.toolUsePromptTokenCount, toolPrompt);
-    cacheRead = counter(u.cachedContentTokenCount ?? u.cacheReadTokens, cacheRead);
-    cacheWrite = counter(u.cacheWriteTokens, cacheWrite);
-    reportedTotal = counter(u.totalTokenCount, reportedTotal);
-  };
-
-  const inspectEnvelope = (obj: unknown) => {
-    if (!obj || typeof obj !== "object") return;
-    const rec = obj as Record<string, unknown>;
-    const body = (rec.response ?? rec) as {
-      error?: unknown;
-      interrupted?: boolean;
-      candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean; functionCall?: { id?: string } }> } }>;
-    };
-    if (rec.interrupted === true || body.interrupted === true || rec.error || body.error) interrupted = true;
-    const candidate = body.candidates?.[0];
-    if (checkpoint && candidate?.finishReason && candidate.finishReason !== "STOP") interrupted = true;
-    const parts = candidate?.content?.parts;
-    if (Array.isArray(parts)) {
-      for (const part of parts) {
-        if (checkpoint && !part?.thought && typeof part?.text === "string") summary.push(part.text);
-        const call = part?.functionCall;
-        if (!call) continue;
-        const id = typeof call.id === "string" ? call.id.trim() : "";
-        if (id && ids.has(id)) continue;
-        if (id) ids.add(id);
-        calls++;
-      }
-    }
-    if (rec.usageMetadata && typeof rec.usageMetadata === "object") {
-      inspectUsageObj(rec.usageMetadata as Record<string, unknown>);
-    }
-    if (rec.response && typeof rec.response === "object") {
-      const inner = rec.response as Record<string, unknown>;
-      if (inner.usageMetadata && typeof inner.usageMetadata === "object") {
-        inspectUsageObj(inner.usageMetadata as Record<string, unknown>);
-      }
-    }
-  };
-
-  const trimmed = rawText.trim();
-  let parsedBody = false;
-  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed) as unknown;
-      if (Array.isArray(parsed)) {
-        for (const item of parsed) inspectEnvelope(item);
-      } else {
-        inspectEnvelope(parsed);
-      }
-      parsedBody = true;
-    } catch {
-      // Fall through to line-by-line SSE scan
-    }
-  }
-
-  const inspectFrame = (data: string) => {
-    try {
-      inspectEnvelope(JSON.parse(data));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  if (!parsedBody) {
-    const pending: string[] = [];
-    const flush = () => {
-      if (!pending.length) return;
-      if (!inspectFrame(pending.join("\n")) && pending.length > 1) {
-        // Some proxies omit blank separators between complete JSON events.
-        for (const data of pending) inspectFrame(data);
-      }
-      pending.length = 0;
-    };
-    for (const line of trimmed.split(/\r\n?|\n/)) {
-      if (!line) {
-        flush();
-      } else if (line.startsWith("data:")) {
-        const data = line.slice(5).trim();
-        if (data === "[DONE]") continue;
-        pending.push(data);
-      } else if (line.startsWith("event:") && line.slice(6).trim() === "error") {
-        interrupted = true;
-      } else if (line.trimStart().startsWith("{")) {
-        inspectFrame(line);
-      }
-    }
-    flush();
-  }
-
-  const input = (prompt ?? 0) + (toolPrompt ?? 0);
-  const output = (candidates ?? 0) + (thoughts ?? 0);
-  const total = reportedTotal ?? 0;
-  const promptTokens = input === 0 ? Math.max(0, total - output) : input;
-  const hasOutput = candidates !== undefined || thoughts !== undefined;
-  const outputTokens = hasOutput ? output : Math.max(0, total - promptTokens);
-  const valid = !interrupted && Number.isSafeInteger(promptTokens + outputTokens);
-  return {
-    usage: valid && promptTokens + outputTokens > 0 ? { promptTokens, outputTokens } : null,
-    // A prompt alone is useful for pressure, but cannot prove a zero-cost completion.
-    measuredOutput: hasOutput || (prompt !== undefined && reportedTotal !== undefined),
-    calls,
-    callIds: [...ids],
-    observedCallId: calls === 1 ? ids.values().next().value : undefined,
-    interrupted,
-    observedCache: (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0,
-    cacheRead, cacheWrite, reportedTotal,
-    summary: checkpoint && !calls ? /<summary>([\s\S]*?)<\/summary>/.exec(summary.join(""))?.[1]?.trim() : undefined,
-  };
-}
-
-interface GenerationContext {
-  provider: string;
-  conversationKey: string;
-  activeModel: string;
-  settings: LiveCompactSettings;
-  requestFingerprint?: string;
-  checkpointId?: string;
-  officialBackupRef?: string;
-  meterOnly?: boolean;
-  observation?: ReturnType<typeof inspectGeneration>;
-}
-
-function recordObservation(
-  store: ISpineStore,
-  context: GenerationContext,
-  observation?: ReturnType<typeof inspectGeneration>,
-): void {
-  const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
-  if (observation?.interrupted) observation = undefined;
-  if (checkpointId && !observation?.summary) return;
-  if (!checkpointId && !observation?.usage && !observation?.calls && !observation?.observedCache &&
-      process.env.SPINE_OBSERVE_CUTS !== "1") return;
-  try {
-    const settings = effectiveSessionSettings(context.settings, conversationKey);
-    const meterOnly = context.meterOnly || paused(settings);
-    const sess = store.getSessionState(conversationKey, settings.mode);
-    const penro = hydratePenroRuntime(
-      settings,
-      undefined,
-      settings.contextWindow,
-      undefined,
-      sess.penroStateJson
-    );
-    if (penro.wireFingerprint !== requestFingerprint) return;
-    if (checkpointId) {
-      if (context.officialBackupRef && observation?.summary) {
-        confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
-      }
-      if (penro.checkpoint?.id === checkpointId) return;
-      penro.checkpoint = { id: checkpointId, pending: true };
-      sess.penroStateJson = serializePenroRuntime(penro, penro.model);
-      store.upsertSessionState(sess);
-      return;
-    }
-    if (penro.model !== activeModel) return;
-    if (observation?.observedCache) penro.observedCache = true;
-    if (!meterOnly) {
-      if (penro.grant && observation && observation.calls > 1) penro.grant.parallel = true;
-      if (penro.grant && observation?.observedCallId) penro.grant.observedCallId = observation.observedCallId;
-    }
-    const { usage, cacheRead, cacheWrite, reportedTotal, measuredOutput } = observation ?? {};
-    // Gemini's prompt total includes its cache reads and writes.
-    const usageEvent = usage ? {
-      type: "assistant/message",
-      data: {
-        message: { source: { provider: context.provider, model: activeModel } },
-        usage: {
-          inputTokens: usage.promptTokens - (cacheRead ?? 0) - (cacheWrite ?? 0),
-          outputTokens: measuredOutput ? usage.outputTokens : undefined, totalTokens: reportedTotal,
-          cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite,
-        },
-      },
-    } : { type: "assistant/attempt" };
-    const state = penro.state ??= {};
-    const priorPrompt = state.promptTokens;
-    observePrompt(state, usageEvent);
-    if (usage && requestFingerprint && usage.promptTokens > 0) {
-      penro.bridgeUsageEcho = {
-        request: requestFingerprint,
-        callIds: observation?.callIds ?? [],
-        prompt: usage.promptTokens,
-        counted: state.promptTokens !== priorPrompt,
-      };
-    }
-    if (process.env.SPINE_OBSERVE_CUTS === "1") {
-      withShadowDirectory(settings.shadowDir, () => observeUsage(penro.cutUsage ??= {}, {
-        surface: { contentGeneration: requestFingerprint },
-      }, usageEvent));
-    }
-    if (usage) {
-      if (!meterOnly) observeProviderUsage(penro, usage.promptTokens, usage.outputTokens);
-      if (usage.promptTokens > 0) sess.totalTokensEst = usage.promptTokens;
-    }
-    sess.penroStateJson = serializePenroRuntime(penro, activeModel);
-    store.upsertSessionState(sess);
-  } catch {
-    // Non-fatal usage observation
-  }
-}
-
 function isLoopbackAddress(addr: string | undefined): boolean {
   if (!addr) return false;
   return addr === "127.0.0.1" || addr === "::1" || addr === "::ffff:127.0.0.1";
@@ -320,7 +62,7 @@ function inspectSummaryError(
   upstream: http.IncomingMessage,
   response: http.ServerResponse,
   headers: http.OutgoingHttpHeaders,
-  retry: () => boolean,
+  retry: (failure: EncodedBody) => Promise<boolean>,
 ) {
   const chunks: Buffer[] = [];
   let size = 0;
@@ -338,20 +80,17 @@ function inspectSummaryError(
     }
   });
   upstream.once("error", () => response.destroy());
-  upstream.on("end", () => {
+  upstream.on("end", async () => {
     if (response.destroyed || response.writableEnded) return;
     if (!upstream.complete) return response.destroy();
     if (response.headersSent) return response.end();
     const raw = Buffer.concat(chunks);
     try {
-      const body = JSON.parse(decodeCompressedBuffer(raw, upstream.headers["content-encoding"]).toString("utf8"));
-      const error = body.error ?? body;
-      const cancelled = body.interrupted === true || error.interrupted === true ||
-        [error.code, error.status, error.name].some(value => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
-      if (!cancelled && officialSummaryOverflow(error) && retry()) return;
+      if (await retry({ body: raw, encoding: upstream.headers["content-encoding"] })) return;
     } catch {
       // Preserve the upstream response if decoding or local preparation fails.
     }
+    if (response.destroyed || response.writableEnded) return;
     response.writeHead(status, headers);
     response.end(raw);
   });
@@ -387,9 +126,6 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   if (!(net.isIPv4(host) && isLocalHost(host) && host !== "0.0.0.0") && host !== "::1") {
     throw Error("Bridge requires a loopback listen address");
   }
-  const store = await openSpineStore(initialSettings.shadowDir, initialSettings.shadowMaxBytes);
-
-  ensureSecureSpineDir(initialSettings.shadowDir);
   const pidFile = listenerRecord(initialSettings.shadowDir, opts.scoped ? port : undefined);
 
   const instance = opts.instance ?? randomUUID();
@@ -404,29 +140,13 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       return false;
     }
   }
-  const leaseOwner = { pid: process.pid, instance };
   // A pre-upgrade owner may load new worker bytes after a crash. Only
   // digest-aware owners publish the listener record and can replace workers.
   const privateWorker = !!opts.socketPath && !!opts.hosted && !!opts.bundleDigest;
   const bundleDigest = opts.bundleDigest ?? (port !== 0 ? bridgeBundleDigest() : undefined);
   const transport = new BridgeTransport();
   const resolver = new ProxyResolver();
-  const leases = new Map<string, number>();
-  const diagnosticSessions = new Set<string>();
-  let lastSweep = Date.now();
-  function rememberLease(session: string, until: number) {
-    const now = Date.now();
-    if (now - lastSweep > 60_000) {
-      for (const [key, expiry] of leases) if (expiry <= now) leases.delete(key);
-      lastSweep = now;
-    }
-    leases.set(session, until);
-    try {
-      opts.onLease?.(session, until);
-    } catch {
-      // The owner may already be closing. Local cleanup and the TTL still apply.
-    }
-  }
+  let healthSettings = initialSettings;
   let lastRoute: string | undefined;
   let listenPort = port;
 
@@ -434,8 +154,25 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     const cur = loadSettings(process.env, true);
     cur.codeAssistUpstream = upstreamBase(opts.codeAssistUpstream ?? cur.codeAssistUpstream);
     cur.geminiApiUpstream = upstreamBase(opts.geminiApiUpstream ?? cur.geminiApiUpstream);
+    resolver.configure(cur);
+    healthSettings = cur;
     return cur;
   }
+
+  function refreshSettings() {
+    try {
+      currentSettings();
+    } catch {
+      // Keep serving health probes while the user corrects a bad route.
+      lastRoute = "blocked: invalid Bridge settings";
+    }
+  }
+  refreshSettings();
+  const openPlanner = privateWorker ? openPlanningWorker : openGenerationPlanner;
+  const planner = await openPlanner(initialSettings, instance, opts.onLease).catch(error => {
+    resolver.close();
+    throw error;
+  });
 
   let lastActivityMs = Date.now();
   let activeRequests = 0;
@@ -444,7 +181,6 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
   let generationRequests = 0;
   let successfulGenerations = 0;
   let shortenedGenerations = 0;
-  const activeObservations = new Map<string, GenerationContext>();
   let shuttingDown = false;
   let idleTimer: NodeJS.Timeout | undefined;
   if (opts.idleExitMinutes && opts.idleExitMinutes > 0) {
@@ -469,8 +205,8 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     generation: boolean;
     originalJsonBytes?: number;
     extraRespHeaders: Record<string, string>;
-    usageTapContext?: GenerationContext;
-    retrySummary?: LocalCutOutcome["retrySummary"];
+    usageTapContext?: { response?: EncodedBody };
+    retrySummary?: number;
   }) => {
     const {
       target: targetUrl,
@@ -517,12 +253,12 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         const status = upstreamRes.statusCode ?? 200;
         const stream = upstreamRes.headers["content-type"]?.toLowerCase().includes("text/event-stream");
         if (retry && !stream && status >= 400 && status < 600 && status !== 499) {
-          inspectSummaryError(upstreamRes, res, respHeaders, () => {
-            const shorter = retry();
-            if (shorter.afterTokens >= shorter.beforeTokens) return false;
+          inspectSummaryError(upstreamRes, res, respHeaders, async failure => {
+            const shorter = await planner.retry(retry, failure);
+            if (!shorter || res.destroyed || res.writableEnded) return false;
             forwardUpstream({
               ...params, retrySummary: undefined,
-              forwardBody: Buffer.from(JSON.stringify(shorter.payload)),
+              forwardBody: Buffer.from(shorter.body),
               extraRespHeaders: {
                 ...extraRespHeaders, "x-spine-skip-reason": "native-summary-overflow-retry",
                 "x-spine-tokens-after": String(shorter.afterTokens),
@@ -567,18 +303,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           });
           upstreamRes.on("end", () => {
             if (tapOverflow || !upstreamRes.complete || tapChunks.length === 0) return;
-            try {
-              const rawResp = Buffer.concat(tapChunks);
-              const enc =
-                typeof upstreamRes.headers["content-encoding"] === "string"
-                  ? upstreamRes.headers["content-encoding"]
-                  : undefined;
-              const decoded = decodeCompressedBuffer(rawResp, enc).toString("utf8");
-              const observation = inspectGeneration(decoded, Boolean(usageTapContext.checkpointId));
-              usageTapContext.observation = observation;
-            } catch {
-              // Ignore truncated or malformed stream tap
-            }
+            usageTapContext.response = {
+              body: Buffer.concat(tapChunks),
+              encoding: upstreamRes.headers["content-encoding"],
+            };
           });
         }
 
@@ -669,15 +397,8 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     const reqUrl = req.url || "/";
 
     if (req.method === "GET" && reqUrl === "/healthz") {
-      let cur: LiveCompactSettings;
-      try {
-        cur = currentSettings();
-      } catch {
-        // Keep the management channel usable so a broken setting can be
-        // diagnosed and the daemon can still be stopped by its owner.
-        cur = initialSettings;
-        lastRoute = "blocked: invalid Bridge settings";
-      }
+      // Liveness must not depend on storage, proxy discovery or a model request.
+      const cur = healthSettings;
       res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
       res.end(
         JSON.stringify({
@@ -698,7 +419,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           proxyRoute: lastRoute ?? (cur.upstreamProxy === "auto" ? "auto (idle)" : "configured (idle)"),
           version: ENGINE_VERSION,
           pid: process.pid,
-          backend: store.backend,
+          backend: planner.backend,
           mode: cur.mode,
           layers: {
             localCut: cur.localCut,
@@ -715,9 +436,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     }
 
     if (req.method === "GET" && reqUrl === "/stats") {
-      const cur = loadSettings();
-      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(store.getStats(cur), null, 2));
+      void planner.stats(loadSettings()).then(stats => {
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify(stats, null, 2));
+      }).catch(() => res.writeHead(503).end());
       return;
     }
 
@@ -743,12 +465,10 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     }
     // Count each arrival once, even if the client disconnects or the upstream fails.
     const generation = isGenerateModelCall(req.method, reqUrl);
-    const maintenance = generation ? new AbortController() : undefined;
-    receivedRequests++;
+    const id = ++receivedRequests;
     if (generation) receivedGenerations++;
     activeRequests++;
     res.once("close", () => {
-      if (!res.writableFinished) maintenance?.abort();
       activeRequests--;
       lastActivityMs = Date.now();
       if (shuttingDown) server.closeIdleConnections();
@@ -773,84 +493,46 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         target = new URL(base + reqUrl);
         route = await resolver.select(target, curSettings, listenPort);
         lastRoute = describeRoute(route);
-      } catch {
-        lastRoute = "blocked: invalid proxy or upstream configuration";
-        failRequest(res, "INVALID_BRIDGE_ROUTE");
+      } catch (error) {
+        const readFailed = (error as NodeJS.ErrnoException).code === "WINDOWS_PROXY_UNAVAILABLE";
+        lastRoute = readFailed ? "blocked: Windows proxy unavailable" : "blocked: invalid proxy or upstream configuration";
+        failRequest(res, readFailed ? "WINDOWS_PROXY_UNAVAILABLE" : "INVALID_BRIDGE_ROUTE");
         return;
       }
       if (res.destroyed || cleanupDone) return;
       let forwardBody = rawBody;
       let bodyWasRewritten = false;
       let extraRespHeaders: Record<string, string> = {};
-      let usageTapContext: GenerationContext | undefined;
-      let retrySummary: LocalCutOutcome["retrySummary"];
-
+      let usageTapContext: { response?: EncodedBody } | undefined;
+      let retrySummary: number | undefined;
       let originalJsonBytes: number | undefined;
       if (generation && rawBody.length > 0 && allowRewrite()) {
+        const settle = () => {
+          res.off("close", settle);
+          res.off("finish", settle);
+          planner.finish(id, res.writableFinished ? usageTapContext?.response : undefined);
+        };
+        res.once("close", settle);
+        res.once("finish", settle);
         try {
-          const decodedBuf = decodeCompressedBuffer(
-            rawBody,
-            typeof req.headers["content-encoding"] === "string" ? req.headers["content-encoding"] : undefined
-          );
-          const parsed = JSON.parse(decodedBuf.toString("utf8")) as DualProtocolGeminiPayload;
-          // Compare equivalent UTF-8 JSON encodings across compression and whitespace.
-          originalJsonBytes = Buffer.byteLength(JSON.stringify(parsed));
-          const outcome = await applyGeminiLocalCuts(
-            parsed, curSettings, store, reqUrl, Date.now(), rememberLease, leaseOwner, "bridge", maintenance?.signal,
-          );
-          if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
-          if (outcome.payload !== parsed || outcome.retrySummary) {
-            forwardBody = Buffer.from(JSON.stringify(outcome.payload), "utf8");
-            retrySummary = curSettings.maxOverflowRetries === 0 ? undefined : outcome.retrySummary;
+          const plan = await planner.prepare({
+            id, settings: curSettings, reqUrl: reqUrl.split("?", 1)[0]!,
+            body: rawBody, encoding: req.headers["content-encoding"],
+          });
+          if (plan.replacement) {
+            forwardBody = Buffer.from(plan.replacement);
             bodyWasRewritten = true;
           }
-          if (outcome.checkpointId || (!outcome.thunderMode && outcome.requestFingerprint)) {
-            usageTapContext = {
-              provider: requestProvider(parsed, reqUrl),
-              conversationKey: outcome.conversationKey,
-              activeModel: outcome.activeModel,
-              requestFingerprint: outcome.requestFingerprint,
-              checkpointId: outcome.checkpointId,
-              officialBackupRef: outcome.officialBackupRef,
-              meterOnly: outcome.skipReason === "frozen" || outcome.skipReason === "session-disabled",
-              settings: curSettings,
-            };
-          }
-          extraRespHeaders = {
-            "x-spine-conversation": outcome.conversationKey,
-            "x-spine-model": outcome.activeModel,
-            "x-spine-cuts-replayed": String(outcome.replayedCuts),
-            "x-spine-cuts-new": String(outcome.newCuts),
-            "x-spine-stage-folds": String(outcome.stageFoldsBound),
-            "x-spine-fold-notice": outcome.stageFoldNoticeAttached ? "1" : "0",
-            "x-spine-tokens-before": String(outcome.beforeTokens),
-            "x-spine-tokens-after": String(outcome.afterTokens),
-            ...(outcome.thunderMode ? { "x-spine-thunder": outcome.thunderMode } : {}),
-            ...(outcome.skipReason ? { "x-spine-skip-reason": outcome.skipReason } : {}),
-          };
+          originalJsonBytes = plan.originalJsonBytes;
+          extraRespHeaders = plan.headers;
+          if (plan.retry) retrySummary = id;
+          if (plan.observe) usageTapContext = {};
         } catch {
-          forwardBody = rawBody;
-          bodyWasRewritten = false;
+          // A failed plan leaves the original request intact and still unsent.
         }
       }
 
       if (res.destroyed || cleanupDone) return;
-      // A retry can have the same wire fingerprint. Only the current request
-      // owns its anchor, and a failed attempt consumes any pending cut sample.
-      if (usageTapContext) {
-        const context = usageTapContext;
-        const key = (context.checkpointId ? "checkpoint:" : "generation:") + context.conversationKey;
-        const previous = activeObservations.get(key);
-        if (previous) recordObservation(store, previous);
-        activeObservations.set(key, context);
-        const settle = () => {
-          if (activeObservations.get(key) !== context) return;
-          activeObservations.delete(key);
-          recordObservation(store, context, res.writableFinished ? context.observation : undefined);
-        };
-        res.once("finish", settle);
-        res.once("close", settle);
-      }
       const fallback = codeAssist && curSettings.codeAssistUpstream === DEFAULT_CODE_ASSIST &&
         route.source === "direct" ? new URL(curSettings.codeAssistFallbackUpstream + reqUrl) : undefined;
       try {
@@ -865,6 +547,9 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     });
   });
 
+  // The language service reuses loopback connections between tool steps.
+  // Keep its idle socket out of the short default close/reuse race.
+  server.keepAliveTimeout = 60_000;
   try {
     await new Promise<void>((resolve, reject) => {
       server.once("error", reject);
@@ -884,7 +569,8 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     if (idleTimer) clearInterval(idleTimer);
     if (server.listening) server.close();
     transport.close();
-    store.close();
+    resolver.close();
+    await planner.close();
     throw error;
   }
 
@@ -894,30 +580,22 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     socket.once("close", () => sockets.delete(socket));
   });
 
-  let cleanupDone = false;
+  // Settings are replaced atomically. Track the path across renames so an
+  // idle panel sees layer changes without doing file I/O in /healthz.
+  const settingsFile = join(initialSettings.shadowDir, "settings.json");
+  watchFile(settingsFile, { persistent: false, interval: 1000 }, refreshSettings);
+  let cleanupDone: Promise<void> | undefined;
   const releaseResources = () => {
-    if (cleanupDone) return;
-    cleanupDone = true;
+    if (cleanupDone) return cleanupDone;
+    unwatchFile(settingsFile, refreshSettings);
     process.off("SIGINT", shutdownCleanly);
     process.off("SIGTERM", shutdownCleanly);
     if (idleTimer) clearInterval(idleTimer);
     transport.close();
     if (!privateWorker && !shuttingDown && port !== 0) removeListenerRecord(pidFile, instance);
-    for (const [key, expiry] of leases) {
-      try {
-        store.releaseGatewayLease(key, expiry, instance);
-      } catch {
-        // If storage is unavailable the existing TTL still bounds the lease.
-      }
-    }
-    for (const key of diagnosticSessions) {
-      try {
-        detachL3Diagnostics(store, key, instance);
-      } catch {
-        // The next Bridge resets counters when taking ownership.
-      }
-    }
-    store.close();
+    resolver.close();
+    cleanupDone = planner.close();
+    return cleanupDone;
   };
 
   const bridgeServer = server as SpineBridgeServer;
@@ -932,15 +610,14 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     if (idleTimer) clearInterval(idleTimer);
     // Stop accepting new work first. Keep the transport, leases and usage
     // tap alive until the last accepted response finishes or time runs out.
-    closing = new Promise<void>(resolve => {
+    closing = new Promise<void>((resolve, reject) => {
       const abortRemaining = () => {
         for (const socket of sockets) socket.destroy();
       };
       const timer = graceMs > 0 ? setTimeout(abortRemaining, graceMs) : undefined;
       server.close(() => {
         clearTimeout(timer);
-        releaseResources();
-        resolve();
+        releaseResources().then(resolve, reject);
       });
       if (!timer) abortRemaining();
     });
@@ -956,7 +633,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     process.on("SIGINT", shutdownCleanly);
     process.on("SIGTERM", shutdownCleanly);
   }
-  server.once("close", releaseResources);
+  server.once("close", () => { void releaseResources().catch(() => {}); });
 
   return bridgeServer;
 }

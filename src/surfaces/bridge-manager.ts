@@ -38,7 +38,7 @@ export interface BridgeHealthStatus {
 }
 
 export async function probeBridgeHealth(
-  port: number, timeoutMs = 450, shadowDir = resolveSpineHome()
+  port: number, timeoutMs = 4000, shadowDir = resolveSpineHome()
 ): Promise<BridgeHealthStatus> {
   return probeListener(port, timeoutMs, shadowDir);
 }

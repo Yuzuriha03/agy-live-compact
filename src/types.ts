@@ -120,6 +120,12 @@ export interface ProgressAnchor {
 // Updated independently from the request planner. A late Bridge response
 // must never overwrite a newly saved anchor or rearm a delivered notice.
 export interface CheckpointState {
+  requestSavings?: {
+    usd: number | null;
+    // Operations before this boundary are already in the opening balance.
+    since: number;
+    charged: Array<[time: number, operation: string]>;
+  };
   anchor?: ProgressAnchor;
   officialBackups?: Array<{
     target: string;

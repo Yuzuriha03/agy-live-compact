@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import net from "node:net";
-import path from "node:path";
-import { promisify } from "node:util";
 import type { LiveCompactSettings } from "../types.js";
 import { readIdeProxy } from "./ide-settings.js";
+import { openWindowsProxyReader, proxyUnavailable, WindowsProxyMonitor } from "./windows-proxy.js";
 
 export type ProxySource = "settings" | "environment" | "windows" | "bypass" | "direct";
 export interface OutboundRoute {
@@ -133,30 +131,40 @@ export function selectWindowsProxy(config: WindowsProxy, target: URL): OutboundR
   return { source: "direct" };
 }
 
-const run = promisify(execFile);
-async function readWindowsProxy(): Promise<WindowsProxy> {
-  const registry = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "reg.exe");
-  const { stdout } = await run(registry, [
-    "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
-  ], { windowsHide: true, timeout: 2500, maxBuffer: 256 * 1024 });
-  const fields = new Map<string, string>();
-  for (const line of stdout.split(/\r?\n/)) {
-    const entry = /^\s*(ProxyEnable|ProxyServer|ProxyOverride|AutoConfigURL)\s+REG_\w+\s+(.+)$/i.exec(line);
-    if (entry) fields.set(entry[1]!.toLowerCase(), entry[2]!.trim());
-  }
-  return {
-    enabled: Number(fields.get("proxyenable") ?? 0) !== 0,
-    server: fields.get("proxyserver"),
-    bypass: fields.get("proxyoverride"),
-    pac: Boolean(fields.get("autoconfigurl")),
-  };
+function environmentProxy(target: URL) {
+  const env = process.env;
+  const scheme = target.protocol === "https:" ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY;
+  return scheme || env.all_proxy || env.ALL_PROXY;
+}
+
+function bypass(target: URL, settings: LiveCompactSettings) {
+  return bypassesProxy(target, settings.noProxy) ||
+    bypassesProxy(target, process.env.no_proxy ?? process.env.NO_PROXY ?? "");
 }
 
 export class ProxyResolver {
-  private snapshot?: Promise<WindowsProxy>;
-  private refreshedAt = 0;
+  private monitor?: WindowsProxyMonitor;
 
-  constructor(private readonly readSystem = process.platform === "win32" ? readWindowsProxy : undefined) {}
+  constructor(private readonly openReader = process.platform === "win32" ? openWindowsProxyReader : undefined) {}
+
+  // Warm the system route at bind time, in parallel with opening storage.
+  // Explicit proxy settings and loopback-only deployments need no reader.
+  configure(settings: LiveCompactSettings) {
+    if (!this.openReader) return;
+    const automatic = settings.upstreamProxy === "auto" &&
+      [settings.codeAssistUpstream, settings.geminiApiUpstream].some(base => {
+        const target = new URL(base);
+        return !isLocalHost(hostname(target)) && !environmentProxy(target) && !bypass(target, settings);
+      });
+    if (automatic && this.monitor?.interval === settings.proxyRefreshIntervalMs) return;
+    this.close();
+    if (automatic) this.monitor = new WindowsProxyMonitor(settings.proxyRefreshIntervalMs, this.openReader);
+  }
+
+  close() {
+    this.monitor?.close();
+    this.monitor = undefined;
+  }
 
   async select(target: URL, settings: LiveCompactSettings, listenPort: number): Promise<OutboundRoute> {
     const host = hostname(target);
@@ -166,9 +174,7 @@ export class ProxyResolver {
     }
     const configured = settings.upstreamProxy;
     if (configured === "direct") return { source: "direct" };
-    const env = process.env;
-    if (bypassesProxy(target, settings.noProxy) ||
-        bypassesProxy(target, env.no_proxy ?? env.NO_PROXY ?? "")) return { source: "bypass" };
+    if (bypass(target, settings)) return { source: "bypass" };
 
     let route: OutboundRoute;
     if (configured === "ide") {
@@ -178,17 +184,12 @@ export class ProxyResolver {
     } else if (configured !== "auto") {
       route = { source: "settings", proxy: parseProxy(configured) };
     } else {
-      const scheme = target.protocol === "https:" ? env.https_proxy || env.HTTPS_PROXY : env.http_proxy || env.HTTP_PROXY;
-      const value = scheme || env.all_proxy || env.ALL_PROXY;
+      const value = environmentProxy(target);
       if (value) {
         route = { source: "environment", proxy: parseProxy(value.trim()) };
-      } else if (this.readSystem) {
-        const now = Date.now();
-        if (!this.snapshot || now - this.refreshedAt >= settings.proxyRefreshIntervalMs) {
-          this.refreshedAt = now;
-          this.snapshot = this.readSystem();
-        }
-        route = selectWindowsProxy(await this.snapshot, target);
+      } else if (this.openReader) {
+        if (!this.monitor) throw proxyUnavailable();
+        route = selectWindowsProxy(await this.monitor.read(), target);
       } else {
         route = { source: "direct" };
       }

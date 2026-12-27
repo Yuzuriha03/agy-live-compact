@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 import tls from "node:tls";
 import { buildHost } from "../scripts/build.mjs";
@@ -184,38 +185,83 @@ test("IDE JSONC editing preserves comments, nested keys and proxy URLs", () => {
   assert.equal(api.parseIdeSettings(removed.changeEndpoint("http://localhost:1234")).endpoint, "http://localhost:1234");
 });
 
-test("auto respects bypass rules and rechecks system proxy settings without changing them", async t => {
-  const original = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(https?|no|all)_proxy$/i.test(key)));
-  for (const key in original) delete process.env[key];
+function systemRoute(t) {
+  const original = { ...process.env };
+  for (const key of Object.keys(original)) {
+    if (/^(https?|no|all)_proxy$/i.test(key)) delete process.env[key];
+  }
+  const readers = [];
+  const resolver = new api.ProxyResolver(() => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), exitCode: null,
+      kill() { this.killed = true; },
+    });
+    readers.push(child);
+    return child;
+  });
   t.after(() => {
+    resolver.close();
     delete process.env.HTTPS_PROXY;
     delete process.env.NO_PROXY;
     Object.assign(process.env, original);
   });
-  let reads = 0;
-  const windows = { enabled: true, server: "localhost:8080", bypass: "skip.invalid" };
-  const resolver = new api.ProxyResolver(async () => {
-    reads++;
-    return { ...windows };
-  });
-  const settings = { upstreamProxy: "auto", noProxy: "local.invalid", proxyRefreshIntervalMs: 2000 };
+  const settings = {
+    upstreamProxy: "auto", noProxy: "local.invalid", proxyRefreshIntervalMs: 2000,
+    codeAssistUpstream: "https://inventory.invalid", geminiApiUpstream: "https://models.invalid",
+  };
   const select = (host = "inventory.invalid") => resolver.select(new URL("https://" + host), settings, 18765);
+  const publish = value => readers.at(-1).stdout.write(JSON.stringify(value) + "\n");
+  return { resolver, readers, settings, select, publish };
+}
+
+test("auto uses one live Windows proxy snapshot, respects overrides and closes an unused reader", async t => {
+  const { readers, settings, resolver, select, publish } = systemRoute(t);
   assert.equal((await select("localhost")).source, "bypass");
   assert.equal((await select("local.invalid")).source, "bypass");
-  assert.equal(reads, 0);
+  assert.equal(readers.length, 0);
+  resolver.configure(settings);
+  assert.equal(readers.length, 1);
+  const windows = { enabled: true, server: "localhost:8080", bypass: "skip.invalid", pac: false };
+  publish(windows);
   assert.equal((await select()).proxy.port, "8080");
-  windows.server = "localhost:8181";
   assert.equal((await select("skip.invalid")).source, "bypass");
-  assert.equal(reads, 1);
-  settings.proxyRefreshIntervalMs = 0;
+  resolver.configure(settings);
+  publish({ ...windows, server: "localhost:8181" });
   assert.equal((await select()).proxy.port, "8181");
-  windows.enabled = false;
+  publish({ ...windows, enabled: false });
   assert.equal((await select()).source, "direct");
+  assert.equal(readers.length, 1);
   process.env.HTTPS_PROXY = "socks5h://127.0.0.1:11080";
   process.env.NO_PROXY = ".example.net";
+  resolver.configure(settings);
+  assert.equal(readers[0].killed, true);
   assert.equal((await select()).proxy.protocol, "socks5h:");
   assert.equal((await select("a.example.net")).source, "bypass");
-  assert.equal(reads, 3);
+  assert.equal(readers.length, 1);
+});
+
+test("Windows discovery waits for one sample, rejects broken data and recovers without a direct fallback", async t => {
+  const { readers, resolver, settings, select, publish } = systemRoute(t);
+  resolver.configure(settings);
+  const requests = [select(), select()];
+  assert.equal(readers.length, 1);
+  publish(null);
+  for (const request of requests) await assert.rejects(request, { code: "WINDOWS_PROXY_UNAVAILABLE" });
+  const proxy = { enabled: true, server: "localhost:8181", bypass: "", pac: false };
+  publish(proxy);
+  assert.equal((await select()).proxy.port, "8181");
+  publish({ ...proxy, pac: true });
+  await assert.rejects(select(), /PAC/);
+  readers[0].emit("exit", 1);
+  const recovering = select();
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(readers.length, 2);
+  publish(proxy);
+  assert.equal((await recovering).proxy.port, "8181");
+  settings.upstreamProxy = "direct";
+  resolver.configure(settings);
+  assert.ok(readers.every(reader => reader.killed));
+  assert.equal((await select()).source, "direct");
 });
 
 test("CONNECT denial and a broken reverse proxy fail closed with no fallback POST", async t => {

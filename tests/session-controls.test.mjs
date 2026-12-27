@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { importHost } from "./import-host.mjs";
 import {
   applyGeminiLocalCuts, applySessionControl, effectiveSessionSettings, executeUpstreamContextTool,
   hydratePenroRuntime, loadSettings, openSpineStore, serializePenroRuntime, sessionStatus, startSpineBridge,
@@ -436,7 +437,7 @@ test("MCP Apps session controls require the owning view, validate drafts, and pr
   }
 });
 
-test("session savings price one cached reuse and charge overlapping rewrites only once", async t => {
+test("legacy savings price one cached reuse and charge overlapping rewrites only once", async t => {
   const { store, settings, id } = await fixture(t);
   const session = store.getSessionState(id);
   const quote = model => {
@@ -463,6 +464,111 @@ test("session savings price one cached reuse and charge overlapping rewrites onl
   record("fold_b", 5_000, 12_000, 3, "stage-fold");
   assert.ok(quote("gemini-4-neon") < 0);
   assert.equal(quote("unknown-model"), null);
+});
+
+test("request savings freeze the opening balance and bound a fold charge by measured cache misses", async t => {
+  const { RequestSavings } = await importHost("../economics/request-savings");
+  const { store, settings, id, dir } = await fixture(t);
+  const session = store.getSessionState(id);
+  session.penroStateJson = serializePenroRuntime(hydratePenroRuntime(settings, "gemini-3.1-pro-high"));
+  store.upsertSessionState(session);
+  store.recordCut({
+    cutId: "legacy", conversationKey: id, savedTokens: 7000, rewriteTokens: 2300, createdAt: 1,
+    triggerType: "turn-end", startMsgFp: "a", endMsgFp: "b", cardText: "", pointerOnly: true, stepEndSeq: 0,
+  });
+  const quote = () => sessionStatus(store, settings, id).estimatedSavingsUsd;
+  const opening = quote();
+  const closeTo = expected => assert.ok(Math.abs(quote() - expected) < 1e-12, quote() + " vs " + expected);
+  const apply = (name, model, cacheRead, promptTokens = 171088, previousPrompt = 230005) => {
+    const bill = new RequestSavings(store, 100);
+    bill.begin(session, model);
+    bill.previousPrompt = previousPrompt;
+    bill.cut({ cutId: name, createdAt: 100, triggerType: "stage-fold", savedTokens: 37540, rewriteTokens: 70010 });
+    bill.measure(208628, 171088, false);
+    bill.settle({ promptTokens, cacheRead });
+  };
+  const neon = "gemini-4-neon-xhigh";
+  apply("first", neon, 62486);
+  let expected = opening + (37540 * 0.15 - 70010 * 2.85) / 1e6;
+  closeTo(expected);
+  for (let i = 1; i < 36; i++) apply("first", neon, 169039);
+  expected += 35 * 37540 * 0.15 / 1e6;
+  closeTo(expected);
+  assert.ok(quote() > opening);
+  // Of 5,100 non-read tokens only 100 fit in the old, retained prompt.
+  apply("second", neon, 165988, 171088, 203628);
+  expected += (37540 * 0.15 - 100 * 2.85) / 1e6;
+  closeTo(expected);
+  apply("third", neon, 171088);
+  expected += 37540 * 0.15 / 1e6;
+  apply("third", "gemini-3.1-pro-high", 0);
+  expected += 37540 * 0.2 / 1e6;
+  apply("unknown", neon, undefined);
+  apply("invalid", neon, 200000);
+  closeTo(expected);
+  const reopened = await openSpineStore(dir);
+  try {
+    assert.equal(sessionStatus(reopened, settings, id).estimatedSavingsUsd, quote());
+    assert.equal(sessionStatus(reopened, settings, "sessiona").estimatedSavingsUsd, 0);
+  } finally { reopened.close(); }
+});
+
+test("Bridge settles only completed uploads, including parallel SSE replies with the same prompt", async t => {
+  const { store, settings, id, dir } = await fixture(t);
+  const previous = process.env.SPINE_SHADOW_DIR;
+  process.env.SPINE_SHADOW_DIR = dir;
+  const pending = Promise.withResolvers();
+  const sent = [];
+  const usage = 'data: {"usageMetadata":{"promptTokenCount":4000,"cachedContentTokenCount":3000}}\n\n';
+  const upstream = createServer(async (req, res) => {
+    let text = "";
+    for await (const chunk of req) text += chunk;
+    sent.push(text);
+    if (sent.length === 1) return res.writeHead(429).end(usage);
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (sent.length === 2) return res.end(usage + 'event: error\ndata: {"code":500}\n\n');
+    if (sent.length === 3) return res.end('data: {"response":{}}\n\n');
+    if (sent.length === 4) return pending.resolve(res);
+    res.end(usage + usage);
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const bridge = await startSpineBridge({ port: 0, geminiApiUpstream: "http://127.0.0.1:" + upstream.address().port });
+  try {
+    const post = async (model = "gemini-4-neon-xhigh") => {
+      const endpoint = "http://127.0.0.1:" + bridge.address().port + "/v1beta/models/" + model + ":streamGenerateContent";
+      const response = await fetch(endpoint, { method: "POST", body: JSON.stringify(request(id)) });
+      await response.text();
+      return response.status;
+    };
+    const quote = () => sessionStatus(store, settings, id).estimatedSavingsUsd;
+    assert.equal(await post(), 429);
+    assert.equal(await post(), 200);
+    assert.equal(await post(), 200);
+    assert.equal(quote(), 0);
+    const saved = sessionStatus(store, settings, id).savedByLayer.offloads;
+    assert.ok(saved > 0);
+    const older = post();
+    const delayed = await Promise.race([pending.promise, older]);
+    try {
+      assert.equal(await post(), 200);
+      assert.equal(quote(), saved * 3 / 1e6);
+    } finally {
+      delayed.end(usage);
+    }
+    assert.equal(await older, 200);
+    const both = saved * 3 / 1e6 + saved * 0.15 / 1e6;
+    assert.equal(quote(), both);
+    assert.equal(await post("gemini-3.1-pro-high"), 200);
+    assert.equal(quote(), both + saved * 0.2 / 1e6);
+    assert.equal(new Set(sent).size, 1);
+    assert.match(sent[0], /shadow:ingress:large/);
+  } finally {
+    await bridge.closeAll();
+    await new Promise(resolve => upstream.close(resolve));
+    if (previous === undefined) delete process.env.SPINE_SHADOW_DIR;
+    else process.env.SPINE_SHADOW_DIR = previous;
+  }
 });
 
 test("Bridge replays committed previews during a pause and forwards unmodified requests byte-for-byte", async t => {
@@ -523,6 +629,8 @@ test("Bridge replays committed previews during a pause and forwards unmodified r
     await applySessionControl(store, settings, id, "freeze");
     await send();
     assert.equal(bodies[3], bodies[2]);
+    const reuse = status.savedTokens * 0.2 / 1e6;
+    assert.equal(sessionStatus(store, settings, id).estimatedSavingsUsd, status.estimatedSavingsUsd + reuse);
     await applySessionControl(store, settings, id, "disable");
     await applySessionControl(store, settings, id, "unfreeze");
     const extended = JSON.parse(body);
@@ -537,6 +645,8 @@ test("Bridge replays committed previews during a pause and forwards unmodified r
     await send(edited);
     assert.equal(bodies[5], edited);
     assert.equal(sessionStatus(store, settings, id).offloads, 1);
+    const expected = status.estimatedSavingsUsd + reuse + reuse;
+    assert.equal(sessionStatus(store, settings, id).estimatedSavingsUsd, expected);
     await applySessionControl(store, settings, id, "enable");
     const replay = applyGeminiLocalCuts(extended, { ...settings, ingressOffload: false }, store);
     assert.deepEqual(replay.payload.contents, received);

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { loadSettings } from "../config/settings.js";
+import { creditHookIngress } from "../economics/request-savings.js";
 import { decodeToolBuffer } from "../cutter/encoding.js";
 import { readTranscriptDelta } from "../cutter/token-estimator.js";
 import {
@@ -118,6 +119,13 @@ async function onToolResult(
     if (commitIngress(store, request, decision, { stepIdx })) {
       output = decision.previewCard;
       newOffload = sess.archiveCount > count;
+      if (newOffload && !bridgeActive) {
+        try {
+          creditHookIngress(store, sess.conversationId, input.modelName || settings.activeModel, decision.refId, decision.savedTokens);
+        } catch {
+          // Accounting is independent of delivering a committed preview.
+        }
+      }
     }
   }
   if (output === rawText && settings.localCut && stableId) {
