@@ -5,7 +5,7 @@ import { engineSource, synchronousMethod, unique, variable } from "./engine.mjs"
 // state (reservations, cache evidence, symbols) in one generated ESM module.
 const exports = [
   "reserveStep", "makeSpineCheckpoint", "CHECKPOINT_PREAMBLE", "MARK",
-  "classifyUserEvent", "orderFirstStep", "visibleTodoUpdates", "protectedTodoIndex", "midTurnSkipReason",
+  "classifyUserEvent", "orderFirstStep", "firstStepKind", "visibleTodoUpdates", "protectedTodoIndex", "midTurnSkipReason",
   "turnEndGainFloor", "roomToDefer", "routePressureLimit", "projectedDrain", "lowGainBatch",
   "CUT_SKIPPED", "TODO_SPLIT", "URGENT_TOKENS", "MAX_TAIL", "MID_TURN_MIN_GAIN",
   "MID_TURN_WINDOW", "MID_TURN_STEP_GAP", "MID_TURN_MAX_CUTS", "MID_TURN_REWRITE_LIMIT",
@@ -134,7 +134,7 @@ function generate(source) {
 
   const supplied = new Set([
     "freshShadowFile", "CompactionId", "createUserMessage", "toolPairingBalancedBefore",
-    "toolPairingBalancedAfter", "commandFromCall", "selectNewestChunk", "observeBatch", "shadowDirectory",
+    "toolPairingBalancedAfter", "commandFromCall", "selectNewestChunk", "observeBatch", "shadowDirectory", "windowPressure",
     ...status.map(node => node.name.text),
   ]);
   const module = dependencies([
@@ -149,7 +149,10 @@ function generate(source) {
   ], supplied);
   const original = node => node.getText();
 
-  return `${module}
+  // AGY supplies the full context window separately from maxOutputTokens.
+  // Bind the DSH 0.4 RC pressure contract without loading a desktop peer.
+  return `const windowPressure = true;
+${module}
 
 import {
   CompactionId, createUserMessage, toolPairingBalancedBefore, toolPairingBalancedAfter,

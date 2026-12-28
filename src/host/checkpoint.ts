@@ -6,6 +6,7 @@ import { validArchiveId } from "../upstream/penro-ids.js";
 import { isOfficialTarget } from "./read.js";
 import { recordReplacement } from "./dsh-history.js";
 import { summaryBody } from "./official-backup.js";
+import { recordStepUsage } from "./first-step.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { CheckpointState, LiveCompactSettings, ProgressAnchor, SessionRuntimeState } from "../types.js";
 
@@ -69,6 +70,7 @@ export function checkpointTool(
 interface Step {
   index: number;
   prompt?: number;
+  usage?: { inputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
   summaryHash?: string;
 }
 
@@ -94,7 +96,7 @@ function recentSteps(file?: string): Step[] {
       try { row = JSON.parse(line); } catch { continue; }
       const index = row?.step_index;
       if (!Number.isSafeInteger(index) || index < 0 || row.error || row.is_error || row.isError) continue;
-      if (row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status)) continue;
+      if (row.interrupted || (row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status))) continue;
       if (row.type === "CHECKPOINT" && row.source !== "USER" && row.source !== "TOOL") {
         const text = typeof row.content === "string" && summaryBody(row.content);
         steps.push({ index, summaryHash: text ? sha256Hex(text) : undefined });
@@ -102,7 +104,11 @@ function recentSteps(file?: string): Step[] {
         const counts = [row.input_tokens ?? 0, row.cache_read_tokens ?? 0, row.cache_write_tokens ?? 0];
         if (counts.some(n => !Number.isSafeInteger(n) || n < 0)) continue;
         const prompt = counts[0] + counts[1] + counts[2];
-        if (Number.isSafeInteger(prompt) && prompt > 0) steps.push({ index, prompt });
+        if (Number.isSafeInteger(prompt) && prompt > 0) steps.push({
+          index, prompt, usage: {
+            inputTokens: row.input_tokens, cacheReadTokens: row.cache_read_tokens, cacheWriteTokens: row.cache_write_tokens,
+          },
+        });
       }
     }
   } catch {
@@ -189,6 +195,11 @@ export function checkpointMessage(
         step: checkpoint.index, summaryHash: checkpoint.summaryHash,
         receipt: matches && (hasReceipt || pendingWire) ? receipt : undefined,
       });
+    }
+    if (!bridge && state.afterCompact?.state === "pending" && state.nativeReplacement?.step !== undefined) {
+      const boundary = state.nativeReplacement.step;
+      const reply = steps.find(step => step.index > boundary && step.usage);
+      if (reply) recordStepUsage(state, reply.usage, undefined, state.nativeReplacement.count);
     }
     const confirmed = hasReceipt && matches && receipt !== state.bridgeCheckpoint;
     // A successful summary response can precede the transcript append.

@@ -1,9 +1,10 @@
 {
   "name": "agy-live-compact",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "Antigravity host adapter for DSH Live Compact",
   "type": "module",
   "exports": {
+    "./icon": "./src/upstream/icon.svg",
     "./tool-operation": "./src/upstream/penro-tool-operation.js",
     "./*": "./*"
   },

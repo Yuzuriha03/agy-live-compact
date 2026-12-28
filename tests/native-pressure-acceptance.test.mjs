@@ -156,6 +156,7 @@ async function aboveThresholdScenario() {
     const restoredPressured = x.meter.measure(restored).totalTokens;
     assert.ok(restoredPressured > 3000, 'restored fixture must exceed threshold again: ' + restoredPressured);
     const agent2 = { ...x.agent, session: restored };
+    autoEngine.stateFor(agent2, { created: true });
     const second = await autoEngine.compactIfNeeded(agent2, 'pressure', new AbortController().signal);
     assert.ok(second, 'restored session must compact under pressure');
     const restoredAfter = x.meter.measure(restored).totalTokens;
@@ -275,7 +276,7 @@ test("the upstream engine triggers native compaction under context pressure", { 
   }
 
   const manifest = JSON.parse(readFileSync(join(refDir, "package.json"), "utf8"));
-  assert.equal(manifest.version, "1.3.3", "reference checkout must be the pinned dsh-live-compact 1.3.3 tree");
+  assert.equal(manifest.version, "1.3.4", "reference checkout must be the pinned dsh-live-compact 1.3.4 tree");
   const source = JSON.parse(readFileSync(new URL("../src/upstream/source.json", import.meta.url), "utf8"));
   assert.equal(manifest.version, source.version);
   for (const [file, hash] of Object.entries(source.files)) {

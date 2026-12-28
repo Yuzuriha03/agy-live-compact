@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { Worker } from "node:worker_threads";
 import { loadSettings } from "../config/settings.js";
 import { creditHookIngress } from "../economics/request-savings.js";
 import { decodeToolBuffer } from "../cutter/encoding.js";
@@ -15,8 +16,9 @@ import { captureToolResults } from "../host/raw-results.js";
 import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { observeForkLineage } from "../host/fork-lineage.js";
+import { registerSubagent } from "../host/first-step.js";
 import { applySessionControl, clearSessionGrant, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
-import { recordL3Diagnostics } from "../host/penro-session.js";
+import { recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
 import { paused } from "../upstream/penro-controls.js";
 import { logSpineMaintenanceJsonl } from "../storage/jsonl-logs.js";
 import { openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
@@ -68,7 +70,13 @@ async function onToolResult(
   const callId = stableId || `call_${input.stepIdx ?? sess.stepCountEst}`;
   const stepIdx = Number.isSafeInteger(input.stepIdx) && input.stepIdx! >= 0 ? input.stepIdx : undefined;
   const recall = isRecallTool(toolName, toolArgs);
+  const id = sess.conversationId;
+  const attachment = sessionAttachment(store, id);
+  function current() {
+    return store.resolveCanonicalSessionId(id) === id && sessionAttachment(store, id) === attachment;
+  }
   const request = {
+    current,
     callId,
     toolName,
     toolArgs,
@@ -82,6 +90,7 @@ async function onToolResult(
     sessionState: sess,
   };
   const decision = await evaluateHookIngressOffload(request);
+  if (!current()) throw Error("Superseded Hook attachment");
   const dispatches = dispatchesFor(request);
   if (stableId && ingressHint(input.resultMeta) && toolName !== "run_code" &&
       decision.readLike && !decision.shouldArchive) {
@@ -116,7 +125,9 @@ async function onToolResult(
   let newOffload = false;
   if (!recall && decision.shouldArchive && decision.previewCard) {
     const count = sess.archiveCount;
-    if (commitIngress(store, request, decision, { stepIdx })) {
+    const active = effectiveSessionSettings(settings, id);
+    if (!paused(active) && active.ingressOffload && active.preset === settings.preset &&
+        commitIngress(store, request, decision, { stepIdx })) {
       output = decision.previewCard;
       newOffload = sess.archiveCount > count;
       if (newOffload && !bridgeActive) {
@@ -205,6 +216,9 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     if (event === "pre-tool-use") return {};
 
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
+    if (event === "session-start" || event === "pre-invocation") {
+      registerSubagent(store, conversationId, input);
+    }
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);
     sess.transcriptByteCursor = delta.newByteCursor;
@@ -216,7 +230,7 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
     // compression is paused. A panel poll cannot claim this attachment.
     if (!bridgeActive && (event === "session-start" || event === "pre-invocation") &&
         recordL3Diagnostics(store, conversationId, { requests: 0 }, "hook", true)) {
-      clearSessionGrant(sess, active);
+      clearSessionGrant(sess, active, true);
     }
     if (!bridgeActive && !paused(active)) {
       sess.totalTokensEst += delta.addedTokens;
@@ -267,11 +281,34 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
   }
 }
 
+// AGY runs one Hook event per process. The Bridge already serializes store
+// operations on its planning worker. Move large Hook inputs and their quota
+// scans off the CLI thread, including results read from the transcript.
+export async function runIngressWorker(input: PostToolUseInput) {
+  return dispatchHook("post-tool-use", input);
+}
+
+async function backgroundIngress(input: PostToolUseInput): Promise<PostToolUseOutput> {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { role: "agy-live-compact-ingress", input },
+    execArgv: ["--no-warnings"],
+  });
+  return new Promise((resolve, reject) => {
+    let result: PostToolUseOutput | undefined;
+    worker.once("message", value => { result = value; });
+    worker.once("error", reject);
+    worker.once("exit", code => resolve(code === 0 && result ? result : {}));
+  });
+}
+
 export async function runHookCommand(eventArg: string | undefined): Promise<void> {
   let output: PostToolUseOutput = {};
   try {
-    const input = JSON.parse(decodeToolBuffer(fs.readFileSync(0)));
-    output = await dispatchHook((eventArg ?? "").trim().toLowerCase(), input);
+    const body = fs.readFileSync(0);
+    const input = JSON.parse(decodeToolBuffer(body));
+    const event = (eventArg ?? "").trim().toLowerCase();
+    output = event === "post-tool-use" && (body.length > 200000 || (input.transcriptPath && input.result == null))
+      ? await backgroundIngress(input) : await dispatchHook(event, input);
   } catch {
     // An empty reply leaves the original result in Antigravity.
   }

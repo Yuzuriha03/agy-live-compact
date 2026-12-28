@@ -47,10 +47,10 @@ async function buildHookRunner(dir) {
       {
         name: "fork-lineage-test-stub",
         setup(b) {
-          b.onResolve({ filter: /fork-lineage\.js$/ }, () => ({
+          b.onResolve({ filter: /fork-lineage\.js$/ }, ({ importer }) => path.basename(importer) === "hook-handler.ts" ? {
             path: "fork-lineage-stub",
             namespace: "fork-hook-test",
-          }));
+          } : undefined);
           b.onLoad({ filter: /.*/, namespace: "fork-hook-test" }, () => ({
             contents: [
               'import fs from "node:fs";',

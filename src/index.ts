@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isMainThread, workerData } from "node:worker_threads";
+import { isMainThread, parentPort, workerData } from "node:worker_threads";
 import { loadSettings, preferFastWindowsAcl } from "./config/settings.js";
 import { applyGeminiLocalCuts, midTurnSkipReason } from "./cutter/gemini-planner.js";
 import {
@@ -14,7 +14,7 @@ import {
 import { evaluateIngressOffload } from "./economics/penro-ingress.js";
 import { ENGINE_VERSION, createSqliteSpineStoreWithDriver, openSpineStore } from "./storage/shadow-db.js";
 import { runCliCommand } from "./surfaces/cli.js";
-import { runHookCommand } from "./surfaces/hook-handler.js";
+import { runHookCommand, runIngressWorker } from "./surfaces/hook-handler.js";
 import { executeUpstreamContextTool, runMcpServer } from "./surfaces/mcp-server.js";
 import { extractGeminiUsageMetadata, startSpineBridge } from "./surfaces/spine-bridge.js";
 import { runScopedBridge, startMcpBridge } from "./bridge/scoped.js";
@@ -146,6 +146,9 @@ if (!isMainThread && workerData?.role === "agy-live-compact-bridge") {
 } else if (!isMainThread && workerData?.role === "agy-live-compact-planner") {
   preferFastWindowsAcl();
   await runPlanningWorker();
+} else if (!isMainThread && workerData?.role === "agy-live-compact-ingress") {
+  preferFastWindowsAcl();
+  parentPort!.postMessage(await runIngressWorker(workerData.input));
 } else if (isDirectEntry) {
   main().catch((error: NodeJS.ErrnoException) => {
     const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL"

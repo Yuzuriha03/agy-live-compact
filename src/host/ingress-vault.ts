@@ -5,20 +5,24 @@ export interface IngressStageExtra {
 }
 
 export interface IngressEngine {
+  current(): boolean;
+  ctx: { tokenMeter: { measure(): { totalTokens: number } } };
   observeIngress(threshold: number, read: boolean, ptcSearch: boolean, large: boolean): void;
   appendOnlyGuard?: () => boolean | undefined;
   avoidsGuardedPressure?: (agent: unknown, request: unknown, original: number, preview: number) => boolean;
   stage: (target: string, text: string, lengths: number[], extra?: IngressStageExtra) => void;
 }
 
-// DSH calls archive synchronously before registering a reread. Each invocation
-// stages its own original. Only publish the preview after the host store commits.
-export function archive(
-  engine: IngressEngine,
-  _agent: unknown,
-  target: string,
-  text: string,
-  metadata: { lengths: number[] } & IngressStageExtra
-): void {
-  engine.stage(target, text, metadata.lengths, metadata);
+export interface IngressArchive {
+  target: string;
+  body: string;
+  extra: { lengths: number[] } & IngressStageExtra;
+}
+
+// The AGY store commits the staged original and the rendered preview as
+// a single row. Neither Hook nor Bridge publishes a preview before commit.
+export function archiveIngress(session: Pick<IngressEngine, "stage">, archive: IngressArchive) {
+  const { target, body, extra } = archive;
+  session.stage(target, body, extra.lengths, extra);
+  return true;
 }

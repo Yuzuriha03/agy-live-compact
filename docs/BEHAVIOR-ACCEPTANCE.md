@@ -1,10 +1,20 @@
-# Verification results · agy-live-compact v1.3.3
+# Verification results · agy-live-compact v1.3.4
 
 [简体中文](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
 ## Reading these results
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## v1.3.4 upstream integration on Windows
+
+On Windows with Node.js 24.22.1, 548 tests passed across 43 files. The two Linux login lifecycle tests were skipped. TypeScript, the build and strict AGY plugin validation passed. The reference Shadow worker pool test exceeded its deadline during concurrent testing and passed with the Windows `icacls` verifier under the original deadline.
+
+The 33 JavaScript modules, icon, tool operation type declaration and Shadow worker matched [DSH Live Compact v1.3.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/bf03be8dcc0e1493d916d712e9c07230dc692dcd) byte for byte. The bundle's SHA-256 was `0045710eab28b34ad093739f91de3293abb8cf5e3cc9beda66d89a5957d358a7`.
+
+The adapter and the upstream pressure functions agreed on all 5,040 combinations of window size, output reserve, threshold ratio, summary floor, model policy and replay protection. Of these, 900 adjusted the default budget. All 32 metering checks and 336 upstream tests passed with the DSH 0.4.0-rc.1 host dependencies.
+
+Local tests covered tool result archival, signed savings across merged summaries and separate cache readings after native compaction. A panel test used synthetic direct subagents with 810 of 900 and 30 of 300 input tokens read from cache. The combined rate was 70% in all 30 locales for both panel variants. Inherited and pending children contributed no samples.
 
 ## v1.3.3 upstream integration on Windows
 
@@ -442,7 +452,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.3 checkout with dependencies and test/helpers/hybrid.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.4 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

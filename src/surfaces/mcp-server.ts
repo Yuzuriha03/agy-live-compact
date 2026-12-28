@@ -16,7 +16,7 @@ import {
 import { ENGINE_VERSION, openSpineStore, type ISpineStore } from "../storage/shadow-db.js";
 import type { CommittedFoldSpanPlan, LiveCompactSettings, SearchMatchItem, SerializedSurfaceGroup, ShadowBlobRecord } from "../types.js";
 import { parseArchiveTargetSpec } from "../host/read.js";
-import { executeFold, findGroups, readContext, recordL3Diagnostics } from "../host/penro-session.js";
+import { executeFold, findGroups, readContext, recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
 import { readArchive, resolveRawReadTarget, runWithFoldVaultScope } from "../host/fold-vault.js";
 import { mcpBindingFingerprint, mcpTransportIdentity, resolveMcpBinding } from "../host/mcp-binding.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
@@ -212,7 +212,7 @@ function correctionSurfaceHash(groups: SerializedSurfaceGroup[], callId?: string
 }
 
 function hasPendingCorrection(
-  store: ISpineStore, conversationId: string, groups: SerializedSurfaceGroup[], active: boolean,
+  store: ISpineStore, conversationId: string, groups: SerializedSurfaceGroup[], active: boolean, attachment?: string,
 ): boolean {
   let busy = false;
   for (const pending of store.listUnboundStageFolds(conversationId)) {
@@ -226,7 +226,7 @@ function hasPendingCorrection(
     const matches = plan?.receiptSurfaceHash
       ? plan.receiptSurfaceHash === correctionSurfaceHash(groups, plan.receiptCallId, plan.receiptSurfaceHash.startsWith("v2:"))
       : plan?.receiptUserHash === issuingUserHash(groups) && groups.some(group => group.id === plan?.startId);
-    if (active && plan?.append && matches) {
+    if (active && plan?.append && matches && (!plan.receiptAttachment || plan.receiptAttachment === attachment)) {
       busy = true;
     } else {
       // DSH cancels a staged correction on the next user turn, another
@@ -463,6 +463,7 @@ export async function executeUpstreamContextTool(
       flights.set(activeConv, flight);
       try {
         const expected = sess.penroStateJson;
+        const attachment = sessionAttachment(store, activeConv);
         const bridge = sess.gatewayActiveUntil > Date.now();
         // The native controller mutates estimates as it completes a fold. Keep
         // them local until the archives, grant and pending replacement commit.
@@ -470,7 +471,7 @@ export async function executeUpstreamContextTool(
         let validated = false;
         try {
           const pendingCorrection = hasPendingCorrection(
-            store, activeConv, groups, bridge && sessionSettings.preset === "experimental",
+            store, activeConv, groups, bridge && sessionSettings.preset === "experimental", attachment,
           );
           const { plans, staged, correction, reply } = await executeFold(
             action, args.changes, next, groups, sessionSettings, activeConv, store, exec, pendingCorrection,
@@ -486,7 +487,7 @@ export async function executeUpstreamContextTool(
           const receiptUserHash = issuingUserHash(groups);
           const planRows = (correction ? [correction] : plans).map(plan => ({
             ...plan, receiptCallId, receiptAction: action, receiptFingerprint, receiptUserHash,
-            ...(correction ? { receiptSurfaceHash: correctionSurfaceHash(groups, receiptCallId) } : {}),
+            ...(correction ? { receiptAttachment: attachment, receiptSurfaceHash: correctionSurfaceHash(groups, receiptCallId) } : {}),
           }));
           const foldId = correction?.compactionId ?? plans[0]?.compactionId;
           // Queue host-surface edits only when the Bridge can observe and bind
@@ -518,6 +519,7 @@ export async function executeUpstreamContextTool(
           }));
           // Last synchronous guards before the atomic SQLite commit.
           throwIfExecutionAborted(exec);
+          if (sessionAttachment(store, activeConv) !== attachment) throw Error("Session busy");
           const currentSettings = effectiveSessionSettings(settings, activeConv);
           if (paused(currentSettings) || currentSettings.preset !== sessionSettings.preset) {
             throw Error("Live Compact session settings changed");
@@ -541,7 +543,8 @@ export async function executeUpstreamContextTool(
           const aborted = exec?.aborted || exec?.signal?.aborted || (err as { name?: string })?.name === "AbortError";
           const fresh = store.getSessionState(activeConv, sessionSettings.mode);
           const lostRace = validated && err instanceof Error && err.message === "Session busy";
-          if (!aborted && !lostRace && !flight.concurrent && fresh.penroStateJson === expected) {
+          if (!aborted && !lostRace && !flight.concurrent && fresh.penroStateJson === expected &&
+              sessionAttachment(store, activeConv) === attachment) {
             // Rejected validations retain only the permitted retry. A SQLite
             // refusal happens after the DSH commit was staged in memory.
             if (validated) {

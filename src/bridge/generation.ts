@@ -6,8 +6,9 @@ import { observeUsage } from "../upstream/penro-economics.js";
 import { withShadowDirectory } from "../host/dsh-shadow.js";
 import { observePrompt, paused } from "../upstream/penro-controls.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
-import { detachL3Diagnostics } from "../host/penro-session.js";
+import { detachL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
 import { confirmOfficialBackup } from "../host/official-backup.js";
+import { recordStepUsage } from "../host/first-step.js";
 import { requestProvider } from "../host/request-meter.js";
 import { RequestSavings } from "../economics/request-savings.js";
 import {
@@ -178,6 +179,9 @@ function inspectGeneration(rawText: string, checkpoint = false) {
 }
 
 interface GenerationContext {
+  firstStepInstructions?: boolean;
+  replacement?: number;
+  attachment?: string;
   savings: RequestSavings;
   provider: string;
   conversationKey: string;
@@ -197,7 +201,8 @@ function recordObservation(
   const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
   if (observation?.interrupted) observation = undefined;
   if (checkpointId && !observation?.summary) return;
-  if (!checkpointId && !observation?.usage && !observation?.calls && !observation?.observedCache &&
+  if (!checkpointId && !context.replacement && context.firstStepInstructions === undefined &&
+      !observation?.usage && !observation?.calls && !observation?.observedCache &&
       process.env.SPINE_OBSERVE_CUTS !== "1") return;
   try {
     const settings = effectiveSessionSettings(context.settings, conversationKey);
@@ -210,7 +215,7 @@ function recordObservation(
       undefined,
       sess.penroStateJson
     );
-    if (penro.wireFingerprint !== requestFingerprint) return;
+    if (penro.wireFingerprint !== requestFingerprint || sessionAttachment(store, conversationKey) !== context.attachment) return;
     if (checkpointId && observation?.summary) {
       if (context.officialBackupRef) {
         confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
@@ -221,7 +226,7 @@ function recordObservation(
       store.upsertSessionState(sess);
       return;
     }
-    if (penro.model !== activeModel) return;
+    if (penro.model !== activeModel || (penro.state?.provider && penro.state.provider !== context.provider)) return;
     if (observation?.observedCache) penro.observedCache = true;
     if (!meterOnly) {
       if (penro.grant && observation && observation.calls > 1) penro.grant.parallel = true;
@@ -243,6 +248,12 @@ function recordObservation(
     const state = penro.state ??= {};
     const priorPrompt = state.promptTokens;
     observePrompt(state, usageEvent);
+    if (observation && (context.firstStepInstructions !== undefined || context.replacement !== undefined)) {
+      store.updateCheckpoint(conversationKey, checkpoint => {
+        if (context.replacement === undefined && checkpoint.nativeReplacement) return;
+        recordStepUsage(checkpoint, usageEvent.data?.usage, context.firstStepInstructions, context.replacement);
+      });
+    }
     if (usage && requestFingerprint && usage.promptTokens > 0) {
       penro.bridgeUsageEcho = {
         request: requestFingerprint,
@@ -398,8 +409,13 @@ export async function openGenerationPlanner(
         }
         observations.set(key, id);
         savings.measure(outcome.beforeTokens, outcome.afterTokens, !!outcome.checkpointId);
+        const binding = store.updateCheckpoint(outcome.conversationKey, state => ({
+          attachment: state.l3?.attachment,
+          replacement: state.afterCompact?.state === "pending" ? state.nativeReplacement?.count : undefined,
+        }));
         entry.context = {
-          savings,
+          savings, ...binding,
+          firstStepInstructions: outcome.firstStepInstructions,
           provider: requestProvider(parsed, reqUrl),
           conversationKey: outcome.conversationKey,
           activeModel: outcome.activeModel,

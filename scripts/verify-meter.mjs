@@ -457,7 +457,7 @@ if (officialLive) {
       );
       builder.onLoad({ filter: /.*/, namespace: "meter-stub" }, () => ({
         contents:
-          "export function archive(engine, _agent, target, text, meta) { engine.stage(target, text, meta.lengths); }",
+          "export function archiveIngress() { return true; }",
       }));
     },
   };

@@ -723,7 +723,7 @@ test("upstream Penro soloCall accepts solo direct and solo nested run_code fold 
 
   for (const [label, cfg, exec, shouldPassSolo, priorEvents = [], prefixEvents = []] of cases) {
     const h = makeSoloCallHarness({ ...cfg, priorEvents, prefixEvents });
-    const controller = new PenroSessionController(h.engine, {}, h.pairing);
+    const controller = new PenroSessionController(h.engine, {}, h.pairing).configure({ session: h.session });
     const nodesBefore = [...h.session.surface.nodes];
     let message = "";
     try {
@@ -742,7 +742,7 @@ test("upstream Penro soloCall accepts solo direct and solo nested run_code fold 
 
 test("upstream PTC seal after nested fold rejects later fold, find and read in the same outer program", async () => {
   const h = makeSoloCallHarness({ outerParts: [tc("outer1")] });
-  const controller = new PenroSessionController(h.engine, {}, h.pairing);
+  const controller = new PenroSessionController(h.engine, {}, h.pairing).configure({ session: h.session });
   // Mirror the exact state set by upstream commit() before returning to the program.
   controller.sealedOuterIds.add("outer1");
   for (const args of [

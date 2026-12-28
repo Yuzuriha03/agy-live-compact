@@ -102,7 +102,7 @@ declare module "*/upstream/penro-ingress.js" {
       policy: import("*/upstream/penro-policy.js").PolicyController;
       estimate: (text: string) => number;
       sealed: () => boolean;
-      log: (kind: string, details: { target: string; ingressSavedTokens: number; reason?: "append-only-pressure" }) => void;
+      log: (kind: string, details: { target: string; ingressSavedTokens: number; reason?: "append-only-pressure" }, record?: () => void) => void;
       state?: { frozen?: boolean; enabled?: boolean; guardedRequest?: unknown };
     },
     settings: { ingressOffload: boolean; ingressMinTokens: number }
@@ -162,12 +162,21 @@ declare module "*/upstream/penro-presets.js" {
 }
 
 declare module "*/upstream/penro-history.js" {
+  export function firstStepFromHistory(session: object, events: object[], classify: (event: unknown) => unknown): import("../types.js").StepReading;
+  export function observeNativeStep(state: object, session: object, event: object): void;
   export function recordNativeCompaction(state: object, session: object): void;
   export function appendCutCheckpoint(session: object, message: object, options: object): unknown;
   export function recordLocalCut(state: object, session: object, saved: number): void;
   export function bindStats(state: object, session: object): void;
-  export function observePrompt(state: Record<string, unknown>, event: Record<string, unknown>): void;
+  export function observePrompt(state: object, event: object, session?: object): void;
   export function restoreStats(state: object, session: object, meter: object, logger?: object, options?: { dock?: boolean }): Promise<boolean | null>;
+}
+
+declare module "*/upstream/penro-subagents.js" {
+  export function prefixInspector(classify: (event: unknown) => unknown): {
+    children(engine: object, parentId: string, catalog: Map<string, object>):
+      Promise<Array<import("../types.js").StepReading & { name?: string }>>;
+  };
 }
 
 declare module "*/upstream/penro-controls.js" {

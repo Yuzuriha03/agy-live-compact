@@ -6,6 +6,7 @@ import type { LiveCompactSettings } from "../types.js";
 import { withShadowDirectory } from "./dsh-shadow.js";
 import { createUserMessage } from "./dsh-planner.js";
 import { weakToken } from "../upstream/penro-ingress-kind.js";
+import { archiveIngress, type IngressArchive } from "./ingress-vault.js";
 
 type Ingress = Parameters<typeof offload>;
 type ToolExec = Ingress[1] & { definition?: object; token?: unknown };
@@ -64,7 +65,7 @@ interface PreparedRequest {
 const llm = { stream: (request: PreparedRequest) => request };
 const requests = new WeakSet<object>();
 const engine = {
-  ctx: {},
+  ctx: { tokenMeter: { measure: () => active().ingress!.ctx.tokenMeter.measure() } },
   hostService(name: string) {
     if (name === "tools") return tools;
     if (name === "llm") return llm;
@@ -91,8 +92,18 @@ const engine = {
     const binding = active();
     return binding.appendOnly || binding.ingress?.appendOnlyGuard?.();
   },
-  stage(...args: Parameters<Ingress[0]["stage"]>) {
-    return active().ingress!.stage(...args);
+  saveIngressAsync(agent: Agent, archive: IngressArchive) {
+    const binding = active();
+    const ingress = binding.ingress;
+    if (binding.agent !== agent || !ingress) return;
+    const session = agent.session;
+    return {
+      current: () => active() === binding && binding.agent === agent && agent.session === session &&
+        ingress.current(),
+      // AGY stores the pricing receipt and original together. Only adopt
+      // the staged text after DSH's final ownership and abort checks.
+      record: () => () => { archiveIngress(ingress, archive); },
+    };
   },
   observeIngress(...args: Parameters<Ingress[0]["observeIngress"]>) {
     active().ingress!.observeIngress(...args);

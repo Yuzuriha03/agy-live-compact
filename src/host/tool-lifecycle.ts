@@ -36,7 +36,15 @@ export function setFoldProvider(runtime: PenroRuntimeController, value: unknown)
   const state = runtime.state ??= {};
   if (provider !== (state.provider ?? "antigravity")) {
     runtime.grant = null;
+    runtime.deferredGrant = undefined;
     runtime.noticeFingerprint = undefined;
+    runtime.latest = 0;
+    runtime.latestFromUsage = false;
+    runtime.lastOutputTokens = undefined;
+    runtime.usageAnchor = undefined;
+    runtime.meteredRequest = undefined;
+    runtime.bridgeUsageEcho = undefined;
+    runtime.policy.resetStepBaseline();
   }
   state.provider = provider;
 }

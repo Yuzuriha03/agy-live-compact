@@ -44,6 +44,10 @@ export function readL3Diagnostics(store: ISpineStore, sessionId: string): L3Diag
   return store.updateCheckpoint(sessionId, state => ({ ...(state.l3?.counts ?? emptyL3Diagnostics()) }));
 }
 
+export function sessionAttachment(store: ISpineStore, sessionId: string): string | undefined {
+  return store.updateCheckpoint(sessionId, state => state.l3?.attachment);
+}
+
 // Bridge, Hook and MCP reconstruct controllers in separate processes. Keep
 // the counters under the checkpoint lock, outside policy snapshots and the
 // historical cut ledger. Only a request can take over from another Bridge.
@@ -89,6 +93,7 @@ interface Message {
     kind: string;
     compactionId?: string;
     foldId?: string;
+    foldTokenDelta?: number;
     backupName?: string;
     isDeleted?: boolean;
   };
@@ -315,7 +320,14 @@ function openSession(
     eventAt: (seq: number) => seq === context?.seq ? context : events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
     snapshotEvents: () => [...events.values(), ...snapshotDispatches],
     deriveMessages: () => nodes.map(seq => events.get(seq)!.message),
-    deriveEventMessage: (event: ViewerEvent) => event.message,
+    deriveEventMessage: (event: ViewerEvent) => {
+      const message = event.message;
+      if (message.role !== "assistant" || runtime.grant?.retryAction !== "find") return message;
+      const content = message.content.map(block =>
+        block.type === "tool-call" && isSpineContextTool(block.name)
+          ? { ...block, name: "live_compact_context" } : block);
+      return { ...message, content };
+    },
     append(
       type: string,
       data: Message | { shadowedTokenCount: number },
@@ -349,6 +361,7 @@ function openSession(
             startMsgFp: first.startMsgFp, endMsgFp: last.endMsgFp,
             msgFps: span.flatMap(g => g.eventFps ?? g.msgFps),
             checkpointText: foldContent(data),
+            foldTokenDelta: data.source?.foldTokenDelta,
             ...(data.source?.isDeleted && { isDeleted: true }),
           });
         } else {
@@ -390,6 +403,7 @@ function openSession(
   // Hydration already configured this policy. Restore the priced route so
   // notice() can run its own configure() without invalidating a valid retry.
   Object.assign(controller, {
+    session: new WeakRef(session), provider: runtime.state?.provider ?? "antigravity",
     model: runtime.model, contextWindow: runtime.contextWindow,
     routeKey: foldRoute(runtime), tier: runtime.tier, rates: runtime.rates, cacheWriteMultiplier: runtime.cacheWriteMultiplier,
     latestSurfaceGen: 0, requestGeneration: 0,
@@ -410,11 +424,22 @@ function openSession(
         spans.set(key, seqs.get(key)!.join(","));
       }
     }
-    if (spans.size === saved.spans.length) controller.grant = {
-      decision: saved.decision, retry: saved.retry, provider: agent.options.provider, window: saved.window, notice: saved.notice,
-      allowed: new Set(saved.allowed), spans, user: userSeq,
-      session: new WeakRef(session), retryStep: retryStep(saved, groups),
-    };
+    if (spans.size === saved.spans.length) {
+      const retry = retryStep(saved, groups);
+      const end = saved.end ?? retry ?? (pendingCall ? nextSeq - 1 : nextSeq);
+      controller.requestSeq = end;
+      controller.requestUser = userSeq;
+      controller.requestStep = saved.step;
+      controller.grant = {
+        decision: saved.decision, retry: saved.retry, provider: agent.options.provider,
+        model: runtime.model, step: saved.step ?? runtime.steps, end, window: saved.window, notice: saved.notice,
+        bypass: saved.bypass, minimumRelief: saved.minimumRelief,
+        searchId: saved.retryAction === "find" && retry !== undefined && !saved.retryNested
+          ? groups.at(-1)?.messages[0]?.calls?.[0]?.id : saved.searchId,
+        allowed: new Set(saved.allowed), spans, user: userSeq,
+        session: new WeakRef(session), retryStep: retry,
+      };
+    }
   }
   return { agent, controller, plans, callId, lastUser, engine };
 }
@@ -485,11 +510,13 @@ export function generateStageFoldNotice(
     return;
   }
   const notice = text?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
+  retainFoldRejections(runtime, controller);
   if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;
   runtime.noticeFingerprint = key;
-  runtime.grant = grant && notice ? {
+  runtime.grant = grant ? {
     window: grant.window, retry: grant.retry, decision: grant.decision, notice,
+    step: grant.step, end: grant.end, bypass: grant.bypass, minimumRelief: grant.minimumRelief,
     userGroupId: lastUser?.id, userFp: lastUser?.startMsgFp, allowed: [...grant.allowed],
     spans: groups.filter(g => grant.spans.has(g.id)).map(g => [g.id, (g.eventFps ?? g.msgFps).join(",")]),
   } : null;
@@ -557,6 +584,8 @@ export async function findGroups(
   throwIfExecutionAborted(exec);
   if (runtime.grant && controller.grant?.retryStep !== undefined &&
       (!mirrored || tail?.messages[0]?.calls?.[0]?.id === outerId)) {
+    retainFoldRejections(runtime, controller);
+    runtime.grant.searchId = controller.grant.searchId;
     rememberRetry(runtime.grant, groups, mirrored, "find", exec);
   }
   return result as FindResult;

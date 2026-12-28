@@ -8,7 +8,8 @@ import { resolvePreset } from "../upstream/penro-presets.js";
 import { estimateMessage } from "../upstream/token-meter/estimate.js";
 import { changeControls, controlSnapshot, readControls } from "./dsh-controls.js";
 import { sessionHistory } from "./dsh-history.js";
-import { readL3Diagnostics } from "./penro-session.js";
+import { readL3Diagnostics, sessionAttachment } from "./penro-session.js";
+import { childReadings } from "./first-step.js";
 
 export function effectiveSessionSettings(settings: LiveCompactSettings, conversationId: string): LiveCompactSettings {
   if (!conversationId || !settings.shadowDir) return settings;
@@ -47,7 +48,7 @@ function checkedSession(store: ISpineStore, id: string) {
 }
 
 function historyOnly(store: ISpineStore, id: string): boolean {
-  const attachment = store.updateCheckpoint(id, state => state.l3?.attachment);
+  const attachment = sessionAttachment(store, id);
   if (attachment) return attachment === "detached";
   // Older profiles have no attachment marker. Hook-only sessions can have
   // a complete runtime snapshot without ever holding a gateway lease.
@@ -58,9 +59,11 @@ function historyOnly(store: ISpineStore, id: string): boolean {
     store.sessionIngress(id).offloads || store.cutHistory(id).count);
 }
 
-function historyPreview(settings: LiveCompactSettings, sessionId: string) {
+function historyPreview(store: ISpineStore, settings: LiveCompactSettings, sessionId: string) {
   if (settings.showStatusPill === false) throw Error("Unknown Live Compact session");
-  return { sessionId, cold: true };
+  const child = store.updateCheckpoint(sessionId, state => Boolean(state.parentAgent));
+  return { sessionId, cold: true, ...(child && { storedChild: true }),
+    ...((child || settings.firstStepPrefix) && { inspectStored: true }) };
 }
 
 function statusContext(
@@ -72,19 +75,22 @@ function statusContext(
   const snapshot = store.getSessionState(sessionId, active.mode);
   const runtime = hydratePenroRuntime(active, undefined, active.contextWindow, undefined, snapshot.penroStateJson);
   const ingress = store.sessionIngress(sessionId);
-  const native = store.updateCheckpoint(sessionId, state => state.nativeReplacement?.count);
+  const snapshotStats = store.updateCheckpoint(sessionId, state => ({
+    native: state.nativeReplacement?.count, first: state.firstStep, after: state.afterCompact,
+    parent: state.parentAgent, childCount: state.childAgents?.length ?? 0,
+  }));
   // AGY already persists these totals, including rotated ingress receipts.
   // Replace the seed on every poll, never add it to replayed L2/L3 entries.
   const state = Object.assign(session.state, {
     preset: controls.preset, enabled: active.enabled, frozen: active.frozen,
-    peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: native ?? runtime.state?.nativeCompactions ?? 0,
+    peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: snapshotStats.native ?? runtime.state?.nativeCompactions ?? 0,
     cacheReads: runtime.state?.cacheReads ?? 0,
     promptTokens: runtime.state?.promptTokens ?? 0,
     ingressOffloadCount: ingress.offloads, ingressSavedTokens: ingress.savedTokens,
   });
   const engine = {
     sessionState: new Map([[sessionId, state]]),
-    liveConfig: { penroPreset: settings.preset, showStatusPill: active.showStatusPill },
+    liveConfig: { penroPreset: settings.preset, showStatusPill: active.showStatusPill, firstStepPrefix: active.firstStepPrefix },
     ctx: { tokenMeter: { estimateMessage, measure: () => ({ totalTokens: Math.max(0, snapshot.totalTokensEst) }) } },
   };
   const controller = {
@@ -95,9 +101,15 @@ function statusContext(
     if (!status) throw Error("Session selection has changed");
     if (status.restoring) return status;
     const balance = store.updateCheckpoint(sessionId, state => state.requestSavings);
+    const { first, parent, childCount, after } = snapshotStats;
+    const showFirst = active.firstStepPrefix || first?.state === "observed";
     const estimate = balance ? balance.usd : session.legacySavings(runtime.model, ingress.savedTokens);
     return {
       ...status,
+      ...(parent && { subagent: true }),
+      ...(showFirst && { firstStepPrefix: parent?.seeded ? { state: "inherited" } : first ?? status.firstStepPrefix }),
+      ...(showFirst && !parent && childCount > 0 && { childCount }),
+      ...(active.firstStepPrefix && after && { afterCompact: after }),
       ...(!dock && { l3SinceAttach: controller.l3SinceAttach }),
       estimatedSavingsUsd: session.ready ? estimate : null,
     };
@@ -121,7 +133,7 @@ async function restoredStatus(store: ISpineStore, settings: LiveCompactSettings,
     if (!session.ready) await session.restore(dock);
   }
   if (store.resolveCanonicalSessionId(id) !== id) throw Error("Session selection has changed");
-  if (loading && dock && historyOnly(store, id)) return historyPreview(settings, id);
+  if (loading && dock && historyOnly(store, id)) return historyPreview(store, settings, id);
   const { engine, agent, controller, report } = statusContext(store, settings, session, dock);
   // restore(dock) already resolved command retry semantics. Both AGY views
   // expose DSH's full display counters from the same bound prefix.
@@ -132,17 +144,19 @@ export function formatSessionStatus(status: Record<string, unknown>) {
   return "Live Compact " + JSON.stringify(status, null, 2);
 }
 
-export function clearSessionGrant(session: SessionRuntimeState, settings: LiveCompactSettings) {
+export function clearSessionGrant(session: SessionRuntimeState, settings: LiveCompactSettings, rebound = false) {
   const runtime = hydratePenroRuntime(settings, undefined, settings.contextWindow, undefined, session.penroStateJson);
   runtime.grant = null;
   runtime.deferredGrant = undefined;
   runtime.noticeFingerprint = undefined;
+  if (rebound) runtime.foldRejections = undefined;
+  else if (runtime.foldRejections) runtime.foldRejections.invitation = null;
   session.penroStateJson = serializePenroRuntime(runtime);
 }
 
 export async function applySessionControl(
   store: ISpineStore, settings: LiveCompactSettings, id: string, action: string, value?: string,
-  { dock = false } = {},
+  { dock = false, details = false } = {},
 ) {
   if (settings.standDown) {
     if (dock && action === "status" && value === undefined && checkedSession(store, id) === id) {
@@ -158,8 +172,19 @@ export async function applySessionControl(
   if (command.action !== action || command.preset !== value) throw Error(CONTROL_USAGE);
   if (dock && sessionId !== id) throw Error("Session selection has changed");
   if (action === "status") {
-    if (dock && historyOnly(store, sessionId)) return historyPreview(settings, sessionId);
-    return restoredStatus(store, settings, sessionId, dock);
+    const cold = dock && historyOnly(store, sessionId);
+    if (cold) {
+      const preview = historyPreview(store, settings, sessionId);
+      if (!details || !preview.inspectStored) return preview;
+    }
+    const status: Record<string, unknown> = await restoredStatus(store, settings, sessionId, dock && !cold);
+    if (dock && details && status.childCount) {
+      const children = store.updateCheckpoint(sessionId, state => state.childAgents ?? []);
+      status.children = await childReadings(store, sessionId, children);
+      if (store.resolveCanonicalSessionId(sessionId) !== sessionId) throw Error("Session selection has changed");
+    }
+    if (cold) return { ...status, cold: true, readOnly: true };
+    return status;
   }
   await withProfileLock(settings.shadowDir, async () => {
     // An App action may have waited while the selected session was detached

@@ -244,7 +244,7 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
   };
 
   const agent = { session, status: "running", ctx: { compaction: engine } };
-  const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst);
+  const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst, state);
   if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   function finish() {
     if (midTurn) {

@@ -120,7 +120,7 @@ function normalizeEventName(value: unknown): string | undefined {
   return names[compact];
 }
 
-function hasExplicitSubagentSignal(input: JsonRecord): boolean {
+export function hasExplicitSubagentSignal(input: JsonRecord): boolean {
   const scopes: JsonRecord[] = [input];
   if (isRecord(input._meta)) scopes.push(input._meta);
   for (const scope of scopes) {

@@ -16,6 +16,74 @@ import {
 
 const bundle = fileURLToPath(new URL("../dist/agy-live-compact.mjs", import.meta.url));
 
+test("first-step cache receipts stay separate across direct, inherited and nested subagents and compaction", async t => {
+  const { dir, env, id, store, settings } = await fixture(t);
+  const config = { ...settings, firstStepPrefix: true };
+  const old = process.env.SPINE_SHADOW_DIR;
+  process.env.SPINE_SHADOW_DIR = dir;
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ firstStepPrefix: true, stageFold: false }));
+  const sent = [];
+  const usage = [[100, 50], [900, 810], [300, 30], [200, 100], [800, 80], [600, 420]];
+  const target = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    sent.push(JSON.parse(body));
+    const [promptTokenCount, cachedContentTokenCount] = usage.shift();
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ usageMetadata: { promptTokenCount, cachedContentTokenCount, candidatesTokenCount: 2 } }));
+  });
+  target.listen(0, "127.0.0.1");
+  await once(target, "listening");
+  const bridge = await startSpineBridge({ port: 0, codeAssistUpstream: "http://127.0.0.1:" + target.address().port });
+  const hook = (child, parent, seeded = false) => execFileSync(process.execPath, ["--no-warnings", bundle, "hook", "session-start"], {
+    env, windowsHide: true, input: JSON.stringify({
+      conversationId: child, parentConversationId: parent, origin: "subagent", subagentName: child, isSeeded: seeded,
+    }),
+  });
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const send = async (conversation_id, contents = [user("Inspect"), user("<SYSTEM_MESSAGE>Shared rules</SYSTEM_MESSAGE>")]) => {
+    const result = await fetch("http://127.0.0.1:" + bridge.address().port + "/v1internal:generateContent", {
+      method: "POST", body: JSON.stringify({ conversation_id, model: "gemini-2.5-pro", contents }),
+    });
+    await result.text();
+    assert.equal(result.status, 200);
+  };
+  try {
+    await send(id);
+    assert.match(sent[0].contents[0].parts[0].text, /Shared rules/);
+    hook("first", id);
+    hook("second", id);
+    hook("seeded", id, true);
+    hook("nested", "first");
+    hook("first", id);
+    await send("first");
+    await send("second");
+    await send("nested");
+    const status = details => applySessionControl(store, config, id, "status", undefined, { dock: true, details });
+    const collapsed = await status(false);
+    assert.equal(collapsed.firstStepPrefix.cacheReadTokens, 50);
+    assert.equal(collapsed.childCount, 3);
+    assert.equal(collapsed.children, undefined);
+    const expanded = await status(true);
+    assert.deepEqual(expanded.children.map(row => [row.name, row.state, row.cacheReadTokens]), [
+      ["first", "observed", 810], ["second", "observed", 30], ["seeded", "inherited", undefined],
+    ]);
+    assert.equal(expanded.measuredPromptTokens, 100);
+    await send(id, [user("<CONTEXT_SUMMARY>replaced</CONTEXT_SUMMARY>"), user("resume")]);
+    await send(id, [user("<CONTEXT_SUMMARY>replaced</CONTEXT_SUMMARY>"), user("resume"), { role: "model", parts: [{ text: "ok" }] }]);
+    const after = await status(false);
+    assert.equal(after.afterCompact.cacheReadTokens, 80);
+    assert.equal(after.afterCompact.measuredPromptTokens, 800);
+    assert.equal(after.firstStepPrefix.cacheReadTokens, 50);
+  } finally {
+    bridge.closeAllConnections();
+    await new Promise(resolve => bridge.close(resolve));
+    target.close();
+    if (old === undefined) delete process.env.SPINE_SHADOW_DIR;
+    else process.env.SPINE_SHADOW_DIR = old;
+  }
+});
+
 async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "agy-session-"));
   const env = { ...process.env, GEMINI_HOME: join(dir, "home"), SPINE_SHADOW_DIR: dir };

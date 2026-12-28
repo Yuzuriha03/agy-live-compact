@@ -69,6 +69,9 @@ test("protected replay adjusts only an implicit pressure budget on the same mode
   assert.equal(send(prepare({ headroomTokens: 65536 }), checkpoint).maxOutputTokens, undefined);
   const policy = { provider: "antigravity", model: checkpoint.model };
   assert.equal(send(prepare({ modelPolicies: [{ ...policy, maxTokens: 12000 }] }), checkpoint).maxOutputTokens, 12000);
+  assert.equal(send(prepare({ minSummaryTokens: 30000 }), checkpoint).maxOutputTokens, 40000);
+  assert.equal(send(prepare({ minSummaryTokens: 30000, modelPolicies: [{ ...policy, minSummaryTokens: 24000 }] }),
+    checkpoint).maxOutputTokens, 32000);
   assert.equal(send(prepare({ modelPolicies: [{ ...policy, headroomTokens: 65536 }] }), checkpoint).maxOutputTokens, undefined);
 });
 

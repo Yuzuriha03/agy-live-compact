@@ -1,10 +1,20 @@
-# agy-live-compact v1.3.3 验收记录
+# agy-live-compact v1.3.4 验收记录
 
 [English](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
 ## 如何阅读记录
 
 各表按当时的构建和运行条件记录结果。请求缩短比较成功发出的正文所占字节数，预计节省按本地账本统计，供应商缓存命中和实际费用另需用量数据。下文的构建摘要用于定位原始样本。
+
+## v1.3.4 上游同步验收
+
+使用 Windows 和 Node.js 24.22.1，43 个测试文件共通过 548 项，跳过 2 项 Linux 专用登录生命周期测试。类型检查、构建和 AGY 插件严格校验均通过。上游 Shadow 工作线程池测试在并行验收时超时，使用 Windows 的 `icacls` 权限校验方式后按原限时复跑通过。
+
+33 份 JavaScript 源码、图标、工具操作类型声明及 Shadow 后台线程源码均与 [DSH Live Compact v1.3.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/bf03be8dcc0e1493d916d712e9c07230dc692dcd) 逐字节一致。构建的 SHA-256 摘要为 `0045710eab28b34ad093739f91de3293abb8cf5e3cc9beda66d89a5957d358a7`。
+
+压力预算对照覆盖窗口大小、输出预留量、阈值比例、摘要下限、模型策略与回放保护。5,040 组结果与上游一致，其中 900 组触发默认预算调整。使用 DSH 0.4.0-rc.1 宿主依赖，32 项词元计量检查和 336 项上游测试全部通过。
+
+本地测试覆盖工具原文归档、多段摘要合并的净节省量及原生压缩后的首步缓存统计。面板测试中，两名直属子代理的首步缓存读取量与输入量分别为 810 / 900、30 / 300。30 种语言在提供和隐藏 Bridge 开关的两种视图中均显示合计命中率 70%。继承上下文和等待回复的子代理均未计入样本。
 
 ## v1.3.3 上游同步验收
 
@@ -442,7 +452,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.3 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.4 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

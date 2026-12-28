@@ -14,7 +14,7 @@ declare module "*/upstream/penro-fold.js" {
     messages: unknown[];
     tool: boolean;
   }
-  export function groupsOf(engine: unknown, session: unknown, pairing: unknown): FoldGroup[];
+  export function groupsOf(controller: { engine: object; pairing: object }, session: unknown, measurement: object): FoldGroup[];
   export function cue(text: string): string;
   export function content(message: { content: Array<{ type: string; text?: string; name?: string; arguments?: string }> }): string;
   export function rangeTitle(group: FoldGroup): string;
@@ -54,6 +54,18 @@ declare module "*/upstream/penro-fold.js" {
     pending: Map<string, number>;
     recalledThisTurn: Set<string>;
     routeKey: string;
+    session?: WeakRef<object>;
+    provider?: string;
+    postFoldUntil: number;
+    exchangeTokens: number;
+    detachedSteps: number;
+    ignoreStreak: number;
+    noticeCooldown: number;
+    urgentCooldown: number;
+    detachedRepeatStep?: number;
+    invitation?: { step: number; end: number; urgent: boolean; searchAttempted?: boolean } | null;
+    requestUser?: number;
+    requestStep?: number;
     sealedOuterIds: Set<string>;
     steps: number;
     lastRead: Map<string, number>;
@@ -91,11 +103,17 @@ declare module "*/upstream/penro-fold.js" {
     recordFoldRejection(reason: string, alreadyPaused?: boolean): void;
     grant: {
       provider?: string;
+      model?: string;
+      step: number;
+      end: number;
+      bypass?: boolean;
+      minimumRelief?: number;
+      searchId?: string;
       retryStep?: number;
       retry: boolean;
       decision: import("../upstream/penro-policy.js").PolicyDecision;
       window: number;
-      notice: string;
+      notice?: string;
       allowed: Set<string>;
       spans: Map<string, string>;
       session: WeakRef<object>;

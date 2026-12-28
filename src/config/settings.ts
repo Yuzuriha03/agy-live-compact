@@ -506,6 +506,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
       thresholdRatio: ratio(policy.thresholdRatio),
       headroomTokens: tokenCount(policy.headroomTokens),
       maxTokens: tokenCount(policy.maxTokens),
+      minSummaryTokens: tokenCount(policy.minSummaryTokens),
       retainTokens: tokenCount(policy.retainTokens),
       retainRatio: ratio(policy.retainRatio),
       retainTail: typeof policy.retainTail === "boolean" ? policy.retainTail : undefined,
@@ -563,6 +564,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     headroomTokens,
     implicitHeadroomTokens: configuredHeadroom === undefined,
     maxTokens: tokenCount(cfg.maxTokens),
+    minSummaryTokens: tokenCount(cfg.minSummaryTokens),
     retainTail: typeof cfg.retainTail === "boolean" ? cfg.retainTail : undefined,
     retainTokens,
     ...(retainRatio !== undefined && finiteNumber(cfg.retainTokens) === undefined

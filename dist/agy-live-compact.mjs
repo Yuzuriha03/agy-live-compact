@@ -5,7 +5,7 @@ import fs19 from "node:fs";
 import os8 from "node:os";
 import path19 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
-import { isMainThread as isMainThread2, workerData as workerData4 } from "node:worker_threads";
+import { isMainThread as isMainThread2, parentPort as parentPort3, workerData as workerData4 } from "node:worker_threads";
 
 // src/config/settings.ts
 import { execFileSync as execFileSync2 } from "node:child_process";
@@ -62,7 +62,7 @@ function startupPort(dir) {
 }
 
 // src/upstream/adapter.js
-import { realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { createRequire, registerHooks } from "node:module";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -251,6 +251,9 @@ var finite = (value) => {
   const number = Number(source);
   return Number.isFinite(number) ? number : void 0;
 };
+function forceCurrentModel(config) {
+  return plain(config?.forceCurrentModel) === true;
+}
 function turnEndGainSetting(config = {}, env = process.env) {
   for (const raw of [config?.turnEndMinGain, env?.[ENV.turnEndMinGain]]) {
     const value = finite(raw);
@@ -372,7 +375,7 @@ async function withProfileLock(dir, work, waitMs = 0, name = "bridge-wiring.lock
 
 // src/upstream/raw.js
 import { createHash as createHash3 } from "node:crypto";
-import { closeSync as closeSync2, constants as fsConstants2, existsSync as existsSync2, fstatSync as fstatSync2, lstatSync as lstatSync2, openSync as openSync2, readFileSync as readFileSync2, readlinkSync, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
+import { closeSync as closeSync2, constants as fsConstants2, existsSync as existsSync2, fstatSync as fstatSync2, lstatSync as lstatSync2, openSync as openSync2, readFileSync as readFileSync3, readlinkSync, realpathSync as realpathSync3, statSync as statSync3 } from "node:fs";
 import { basename as basename2, dirname as dirname3, join as join3, parse, resolve as resolve2 } from "node:path";
 
 // src/upstream/shadow.js
@@ -393,7 +396,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
+  readFileSync as readFileSync2,
   readSync,
   readdirSync,
   realpathSync as realpathSync2,
@@ -1476,7 +1479,7 @@ function sessionDir(root2, key) {
 }
 function ownerPid(dir) {
   try {
-    const text2 = readFileSync(join2(dir, "owner"), "utf8").trim();
+    const text2 = readFileSync2(join2(dir, "owner"), "utf8").trim();
     const pid = Number(text2);
     return /^[1-9]\d*$/.test(text2) && Number.isSafeInteger(pid) ? pid : null;
   } catch (error) {
@@ -1493,7 +1496,7 @@ function pathDefinitelyAbsent(path20) {
 }
 function readStrictProcessToken(file) {
   try {
-    const text2 = readFileSync(file, "utf8");
+    const text2 = readFileSync2(file, "utf8");
     const match = /^([1-9]\d*):([0-9a-f]{48})\n?$/.exec(text2);
     if (!match) return null;
     const pid = Number(match[1]);
@@ -2100,7 +2103,7 @@ function appendDecision(dir, record2 = {}, { protectPaths = [], rotationIO = {} 
 }
 function readCutStats(dir) {
   try {
-    const parsed = JSON.parse(readFileSync(join2(dir, STATS_NAME), "utf8"));
+    const parsed = JSON.parse(readFileSync2(join2(dir, STATS_NAME), "utf8"));
     return {
       ...Object.fromEntries(["ingressOffloadCount", "ingressSavedTokens", "stageFoldCount", "recallCount"].filter((k) => Number.isSafeInteger(parsed[k]) && parsed[k] > 0).map((k) => [k, parsed[k]])),
       cuts: Number(parsed.cuts) || 0,
@@ -2205,7 +2208,7 @@ function acquireStatsLock(lock) {
       let observedText = "";
       let observedStat;
       try {
-        observedText = readFileSync(lock, "utf8").trim();
+        observedText = readFileSync2(lock, "utf8").trim();
         pid = /^[1-9]\d*$/.test(observedText) ? Number(observedText) : null;
         observedStat = statSync2(lock);
       } catch {
@@ -2235,7 +2238,7 @@ function acquireStatsLock(lock) {
           if (recoveryError?.code === "EEXIST") {
             let recoveryPid = null;
             try {
-              const text2 = readFileSync(recovery, "utf8").trim();
+              const text2 = readFileSync2(recovery, "utf8").trim();
               recoveryPid = /^[1-9]\d*$/.test(text2) ? Number(text2) : null;
             } catch {
             }
@@ -2253,7 +2256,7 @@ function acquireStatsLock(lock) {
           let current3 = "";
           let currentStat;
           try {
-            current3 = readFileSync(lock, "utf8").trim();
+            current3 = readFileSync2(lock, "utf8").trim();
             currentStat = statSync2(lock);
           } catch {
           }
@@ -2653,7 +2656,7 @@ function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 })
     const verifyFile = join2(tmpdir(), `dsh-shadow-acl-verify-${randomBytes(8).toString("hex")}.sddl`);
     try {
       execFile3(icaclsPath, [canonical, "/save", verifyFile], opts);
-      const sddl = decodeWindowsSddl(readFileSync(verifyFile));
+      const sddl = decodeWindowsSddl(readFileSync2(verifyFile));
       const verdict2 = verifyWindowsSddlDacl(sddl, sid, kind);
       if (verdict2.ok || !sddl.includes(";;;LA)") || !/^S-1-5-21-\d+-\d+-\d+-500$/.test(sid)) return verdict2;
       const expanded = verifyWindowsSddlDacl(sddl.replace(";;;LA)", `;;;${sid})`), sid, kind);
@@ -3835,7 +3838,7 @@ function readExistingSafe(file, toolCallId, { includeText = false } = {}) {
     }
     let rawMeta;
     try {
-      rawMeta = readFileSync2(metaFd, "utf8");
+      rawMeta = readFileSync3(metaFd, "utf8");
     } catch (error) {
       return { ok: false, reason: "unreadable-meta", toolCallId, retryable: transientCaptureError(error) };
     }
@@ -3850,7 +3853,7 @@ function readExistingSafe(file, toolCallId, { includeText = false } = {}) {
     }
     let stored;
     try {
-      stored = readFileSync2(rawFd);
+      stored = readFileSync3(rawFd);
     } catch (error) {
       return { ok: false, reason: "unreadable-file", toolCallId, retryable: transientCaptureError(error) };
     }
@@ -4199,11 +4202,11 @@ function verifyRawText(record2, text2) {
   }
   return { ok: false, toolCallId: id };
 }
-function verifiedRaw(record2, readFile = readFileSync2) {
+function verifiedRaw(record2, readFile = readFileSync3) {
   const id = record2?.toolCallId || "";
   if (!record2?.ok || !record2.path || !record2.sha256 || !id) return { ok: false, toolCallId: id };
   let stored;
-  if (readFile === readFileSync2) {
+  if (readFile === readFileSync3) {
     const openFlags = fsConstants2.O_RDONLY | (fsConstants2.O_NOFOLLOW || 0) | (fsConstants2.O_NONBLOCK || 0);
     let fd = null;
     try {
@@ -4217,7 +4220,7 @@ function verifiedRaw(record2, readFile = readFileSync2) {
       if (!st.isFile() || pre && (st.dev !== pre.dev || st.ino !== pre.ino)) {
         return { ok: false, toolCallId: id };
       }
-      stored = readFileSync2(fd);
+      stored = readFileSync3(fd);
     } catch (error) {
       const retryable = transientCaptureError(error);
       return { ok: false, toolCallId: id, ...retryable ? { reason: "unreadable-file", retryable: true } : {} };
@@ -4383,7 +4386,7 @@ function listPluginShadows2(dir) {
   const scope = current.getStore();
   return scope && dir === directory ? [scope.file] : [];
 }
-function readFileSync3(file, encoding) {
+function readFileSync4(file, encoding) {
   const scope = current.getStore();
   if (!scope || file !== scope.file.path || encoding !== "utf8") throw Error("Unknown or unavailable session archive");
   return scope.body.includes("# spine-session ") ? scope.body.replace(/(^|\n)(?=# spine-session )/g, "$1\0") : scope.body;
@@ -4516,7 +4519,7 @@ function searchShadow(options = {}) {
     }
     let text2;
     try {
-      text2 = readFileSync3(file.path, "utf8");
+      text2 = readFileSync4(file.path, "utf8");
     } catch {
       skipped += 1;
       continue;
@@ -4561,8 +4564,8 @@ function resolveTargetDirectory(options) {
 // src/upstream/source.json
 var source_default = {
   repository: "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
-  version: "1.3.3",
-  revision: "d60a4397263a15908d719e482b54f7c16cdd9676",
+  version: "1.3.4",
+  revision: "bf03be8dcc0e1493d916d712e9c07230dc692dcd",
   tokenMeter: {
     package: "@deepseek-ai/dsh-token-meter",
     version: "0.3.0-rc.5",
@@ -4570,30 +4573,31 @@ var source_default = {
     sha256: "96aa2a125ad194286a6aa7935a9a0508752c3e8f0efbd35b13573bbaa0d72c8d"
   },
   files: {
-    "adapter.js": "f374f077cd9f056e1d6f1e6719e5e85b7137ce0d",
-    "client.js": "09a034ca503d0f8e74813522687e07921fb65399",
+    "adapter.js": "a15485f527230847e8962bd3352070a41fc87e2f",
+    "client.js": "3fe6b4d895a37fc006ecdf96513c2ad143478877",
     "cooldown.js": "bb1be04e1a0094cf078781a644b1eda830caa967",
     "gate.js": "64e2ee57552db7d68c5886da2654561267f27e44",
-    "index.js": "3a0584358ad21dd90bf3ecde4e7f5d27a061d5dc",
-    "penro-controls.js": "ff3a739af185c94331f071ef941fee6feedbf2d0",
-    "penro-dock.js": "2e2a25b26b0ca4193d23898228788f034da848eb",
+    "index.js": "cc32d36189deb4487edd7b42fe938423fe4ac281",
+    "penro-controls.js": "fdaffa26407d23f4d5199a866da1c9d95d4ca98b",
+    "penro-dock.js": "dd944ae1fa777845699ef086dc63c5879ab6929e",
     "penro-economics.js": "8e35483a1841fcefb2a75f2081527bc1b114d93c",
     "penro-estimators.js": "14465caaf1e77bdc9631209a85e9f43749757e21",
-    "penro-fold.js": "58d6a27baf6bc90d28e4bc969fd806e4d5d8ba39",
-    "penro-history.js": "a9b2045474c9bf06d7f001c7f34e7f49c96a5748",
-    "penro-host.js": "f77a121c6aa2aeb74fce0e37d55140012523311b",
+    "penro-fold.js": "0209ecfb0e84bc69cd4939e1d65b69f0784ab2c5",
+    "penro-history.js": "e195e45f87dacce6cc3e7cf50544f7dcd0a6ac34",
+    "penro-host.js": "6acefb40ae6bd8fa996aa77fb92c12f664b7a43a",
     "penro-ids.js": "af6d61c5a2fadb5308a2a4e1c14838548c4b4160",
     "penro-ingress-kind.js": "9b4f587ccb33c8222600cb975ce447c81802aecb",
-    "penro-ingress.js": "cbb3f7e570a2944feac5d741e7a179a456202d47",
+    "penro-ingress.js": "a051fb30cfad1266a1144fe6223f73ed1ea65140",
     "penro-inheritance.js": "7130dbc9362664e2c40b54ead4528bc6e200e35b",
-    "penro-policy.js": "ef2aeb44f74186e932df78bcb8b6e23308562e13",
+    "penro-policy.js": "43630f55b68abe0d52057e2f375caff5cc871105",
     "penro-presets.js": "c51a9d841e25b38595fe58dc5875fd629373056b",
-    "penro-rates.js": "de041f6d8826405049d9ea82faa5e084adc4ad62",
+    "penro-rates.js": "0347b3803d93282aa3efb21ddf6fc41889cef436",
     "penro-read-targets.js": "51b1e0c9f80035efa7623ddbe02cbd25bf7065a8",
     "penro-route.js": "1521022ccd7f410ccf43d1b8104b299a5972400f",
     "penro-structure-view.js": "598041b0ec68994a50fa8b4ccd625a5852e372b7",
+    "penro-subagents.js": "6c44d275163dfdc446c428e0c2fee9ad460147b8",
     "penro-tool-operation.js": "2980832397e12a7d75b639d6d9d3fbf23f5013d3",
-    "penro-vault.js": "6c3e1bb3f91fbc4a8c0a7ae54f23193e05e78698",
+    "penro-vault.js": "9a9d38cfa29ae7377b2172446595a59fa79c4f6f",
     "plan.js": "7937b638ab972c4c9b2bcbd1290f987cf52c3b52",
     "prune-marker.js": "4bcd6a63a7f19c547952c8cd25ed3117e47aa978",
     "raw.js": "682ddd3545658d3d8a19d82642720408218aa6e2",
@@ -4602,6 +4606,11 @@ var source_default = {
     "shadow.js": "96bc4ee1ad3c3651c3cc95a2c9517c5e54ef4d2a",
     "summary-profile.js": "20a7143a4f41e3841b43904c19c3ab7a15b25fc0",
     "thunder.js": "3932da0a09019d9d347379d6b3599d581d3a3bff"
+  },
+  resources: {
+    "icon.svg": "989f3c91e7e910073852f03f4d31d6691f91038f",
+    "penro-tool-operation.d.ts": "46ae182b48e8035a1b8382deac180561e72ef13a",
+    "shadow-save-worker.mjs": "3d74186dbe875604295aaf487bb2c86b8451d3f4"
   }
 };
 
@@ -9381,12 +9390,13 @@ function buildSurfaceGroups(working, fingerprintFn, estimateMsgFn) {
       }))
     }
   };
-  const groups = groupsOf({ ctx: { tokenMeter: meter } }, session, {
+  const boundaries = {
     before: toolPairingBalancedBefore,
     after: toolPairingBalancedAfter,
     visibleTodoUpdates,
     genuineUser: (_session, seq) => classifyUserEvent(session, seq).isGenuineUserBoundary
-  });
+  };
+  const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, meter.measure());
   const result = [];
   for (const group of groups) {
     const startIdx = workingIndexOfSeq(group.start);
@@ -9546,8 +9556,10 @@ function shadowDirectory3() {
 }
 
 // src/host/ingress-vault.ts
-function archive(engine2, _agent, target, text2, metadata) {
-  engine2.stage(target, text2, metadata.lengths, metadata);
+function archiveIngress(session, archive) {
+  const { target, body, extra } = archive;
+  session.stage(target, body, extra.lengths, extra);
+  return true;
 }
 
 // src/host/fold-vault.ts
@@ -10548,9 +10560,9 @@ function readTargets(tool, raw, root2) {
           if (full.startsWith(prefix)) offload2 = full.slice(prefix.length).match(/^(tool-out\/[^/]+)$/);
         }
       } else offload2 = full.match(/(?:^|\/)(tool-out\/[^/]+)$/);
-      const archive2 = full.match(/(?:^|\/)\.penro\/(?:[^/]+\/)?(history\.txt|catalog(?:\/.*)?)$/);
+      const archive = full.match(/(?:^|\/)\.penro\/(?:[^/]+\/)?(history\.txt|catalog(?:\/.*)?)$/);
       if (offload2) targets.add(offload2[1]);
-      else if (archive2) targets.add(archive2[1]);
+      else if (archive) targets.add(archive[1]);
       else if (inside) targets.add("shadow:" + full.slice(".penro/".length));
       else if (/(?:^|\/)(?:compaction-spine\/shadow|spine-shadow)(?:\/|$)/i.test(full))
         targets.add("shadow:" + full);
@@ -10675,7 +10687,7 @@ function syncLive(state, session) {
   syncCuts(state, session);
   syncNative(state, session);
 }
-function bindStats(state, session) {
+function bindStats(state, session, classify) {
   if (!session || typeof session !== "object") return;
   const previous = state.statsPrefix;
   if (previous?.session.deref() === session && (previous.end == null || session.seq >= previous.end)) return;
@@ -10689,11 +10701,84 @@ function bindStats(state, session) {
       if (!boundary || candidate.end < boundary.end || candidate.end === boundary.end && candidate.cuts.count + candidate.native < boundary.cuts.count + boundary.native) boundary = candidate;
     }
   }
-  state.statsPrefix = { session: new WeakRef(session), ...boundary ?? livePrefix(session) };
+  const start2 = boundary ?? livePrefix(session);
+  state.statsPrefix = {
+    session: new WeakRef(session),
+    ...start2,
+    nativeNext: start2.end,
+    first: classify && session.header?.isSeeded === false && session.inheritedEventCount === 0 ? { classify, kinds: [], next: start2.end } : void 0
+  };
 }
-function observePrompt(state, event) {
-  if (!state || event.type !== "assistant/message" || event.data?.interrupted) return;
-  if (event.seq < state.statsPrefix?.end) return;
+function observeFirstStep(first, event) {
+  if (!first || first.result) return;
+  const { type, data } = event;
+  if (event.seq !== first.next || event.surfaceOp?.op === "replace" || type === "step/end" || type === "turn/end" || type === "turn/start" && data?.turn !== 1 || type === "step/start" && (data?.turn !== 1 || data?.step !== 1)) {
+    first.result = { state: "unavailable" };
+    return;
+  }
+  first.next++;
+  if (type === "user/message" && first.kinds.length < 3 && !first.kinds.includes("task")) {
+    first.kinds.push(event.surfaceOp === "append" ? first.classify(data) : void 0);
+  }
+  if (type !== "assistant/message") return;
+  if (data?.turn !== 1 || data?.step !== 1 || data.interrupted || event.surfaceOp !== "append") {
+    first.result = { state: "unavailable" };
+    return;
+  }
+  first.result = stepUsage(data.usage);
+}
+function stepUsage(usage) {
+  const { inputTokens: inputTokens2, cacheReadTokens, cacheWriteTokens = 0 } = usage ?? {};
+  const valid3 = [inputTokens2, cacheReadTokens, cacheWriteTokens].every((n) => Number.isSafeInteger(n) && n >= 0);
+  const total = valid3 && inputTokens2 + cacheReadTokens + cacheWriteTokens;
+  return positive(total) ? { cacheReadTokens, measuredPromptTokens: total } : { cacheReadTokens: null, measuredPromptTokens: null };
+}
+function observeCatalog(target, event) {
+  const { type, data } = event;
+  if (type === "subagent/catalog" && ["continuable", "one-shot", "unknown"].includes(data?.mode)) {
+    const { childId: id, childCreatedAt: createdAt, name } = data;
+    if (typeof id !== "string" || !id || id.length > 200 || /[\\/\x00-\x1f\x7f:]/.test(id) || id === "." || id === ".." || !Number.isSafeInteger(createdAt) || createdAt < 0) return;
+    target.children ??= /* @__PURE__ */ new Map();
+    if (!target.children.has(id)) target.children.set(id, {
+      id,
+      createdAt,
+      name: typeof name === "string" && name.length <= 96 && !/[\x00-\x1f\x7f]/.test(name) ? name : void 0
+    });
+  }
+}
+function firstStepFromHistory(session, events, classify) {
+  if (session.header?.isSeeded !== false || session.inheritedEventCount !== 0 || !classify)
+    return { state: "unavailable" };
+  const first = { classify, kinds: [], next: 0 };
+  for (const event of events) {
+    observeFirstStep(first, event);
+    if (first.result) break;
+  }
+  return firstResult(first, session.seq);
+}
+function firstStepStatus(state) {
+  const prefix = state.statsPrefix;
+  return firstResult(prefix?.first, prefix?.session?.deref()?.seq);
+}
+function firstResult(first, seq) {
+  if (!first || first.result?.state === "unavailable") return { state: "unavailable" };
+  if (!first.result) return { state: first.next === seq ? "pending" : "unavailable" };
+  const { kinds } = first;
+  if (kinds[0] === "task") return { state: "absent" };
+  let i = 0;
+  const instructions = kinds[i] === "agent-instructions";
+  if (instructions) i++;
+  const skills = kinds[i] === "skill-catalog";
+  if (skills) i++;
+  if (kinds[i] !== "task") return { state: "unavailable" };
+  return { state: "observed", instructions, skills, ...first.result };
+}
+function observePrompt(state, event, session) {
+  if (!state || event.seq < state.statsPrefix?.end) return;
+  if (session && state.statsPrefix?.session.deref() !== session) return;
+  observeFirstStep(state.statsPrefix?.first, event);
+  if (state.statsPrefix) observeCatalog(state.statsPrefix, event);
+  if (event.type !== "assistant/message" || event.data?.interrupted) return;
   const u = event.data?.usage;
   if (!u) return;
   const prompt = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
@@ -10725,6 +10810,56 @@ function ingressReceipt(event, estimate) {
   const cost = estimate({ role: "user", content: [{ type: "text", text: text2 }] });
   return positive(cost) && cost < original2 ? original2 - cost : hint2;
 }
+function replacementKind(event, previous) {
+  const src = event.data?.source, op = event.surfaceOp, refs = event.sourceEventSeqs;
+  if (typeof src?.compactionId !== "string" || !src.compactionId || !Array.isArray(refs)) return;
+  if (op?.op !== "replace" || !["compaction/prune", "compaction/summary"].includes(previous?.type)) return;
+  const price = previous.data, seqs = price?.shadowedSeqs;
+  if (!Array.isArray(seqs) || !seqs.length || !price.shadowedRange || refs.at(-seqs.length - 1) !== previous.seq || price.shadowedRange.start !== op.startSeq || price.shadowedRange.end !== op.endSeq || !seqs.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n < previous.seq && n === refs.at(i - seqs.length))) return;
+  const summary = previous.type === "compaction/summary";
+  if (summary && price.compactionId !== src.compactionId) return;
+  const cut = src.kind === "spine-checkpoint" && (!summary || price.provider === "local" && price.model === "spine-extract");
+  if (cut) return "cut";
+  if (!summary && src.kind === "spine-fold" && src.foldId === src.compactionId) return "fold";
+  if (summary && (src.kind === "compact-checkpoint" || src.kind === "spine-checkpoint")) return "native";
+}
+function settleNext(target, event) {
+  if (event.type !== "assistant/message" || event.surfaceOp !== "append" || event.data?.interrupted) return;
+  const pending = target.afterCompact?.state === "pending";
+  const joining = target.end > 0 && !target.restored && !target.firstLiveReply;
+  if (!pending && !joining) return;
+  const receipt = { state: "observed", ...stepUsage(event.data?.usage) };
+  if (joining) target.firstLiveReply = receipt;
+  if (pending) target.afterCompact = receipt;
+}
+function observeNativeEvent(prefix, session, event) {
+  if (event.type !== "user/message") return settleNext(prefix, event);
+  if (event.surfaceOp?.op !== "replace" || event.seq <= (session.inheritedEventCount ?? 0)) return;
+  const previous = session.eventAt?.(event.seq - 1);
+  if (replacementKind(event, previous) === "native") prefix.afterCompact = { state: "pending" };
+}
+function recoverNativeSteps(prefix, session, end) {
+  while (prefix.nativeNext < end) {
+    const missed = session.eventAt?.(prefix.nativeNext);
+    if (missed?.seq !== prefix.nativeNext) return false;
+    observeNativeEvent(prefix, session, missed);
+    prefix.nativeNext++;
+  }
+  return true;
+}
+function observeNativeStep(state, session, event) {
+  const prefix = state?.statsPrefix;
+  if (!prefix || prefix.session.deref() !== session || !Number.isSafeInteger(event.seq) || event.seq < prefix.nativeNext) return;
+  try {
+    if (event.seq - prefix.nativeNext <= HISTORY_PAGE && recoverNativeSteps(prefix, session, event.seq)) {
+      observeNativeEvent(prefix, session, event);
+      prefix.nativeNext++;
+      return;
+    }
+  } catch {
+  }
+  prefix.nativeEnd = event.seq + 1;
+}
 function checkpoint(stats, event, previous, lastTool, estimate) {
   const src = event.data?.source, op = event.surfaceOp, refs = event.sourceEventSeqs;
   if (typeof src?.compactionId !== "string" || !src.compactionId || !Array.isArray(refs)) return;
@@ -10733,33 +10868,41 @@ function checkpoint(stats, event, previous, lastTool, estimate) {
     stats.stageFoldCount++;
     return;
   }
-  if (op?.op !== "replace" || !["compaction/prune", "compaction/summary"].includes(previous?.type)) return;
-  const price = previous.data, seqs = price?.shadowedSeqs;
-  if (!Array.isArray(seqs) || !seqs.length || !price.shadowedRange || refs.at(-seqs.length - 1) !== previous.seq || price.shadowedRange.start !== op.startSeq || price.shadowedRange.end !== op.endSeq || !seqs.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n < previous.seq && n === refs.at(i - seqs.length))) return;
-  const summary = previous.type === "compaction/summary";
-  if (summary && price.compactionId !== src.compactionId) return;
-  const cut = src.kind === "spine-checkpoint" && (!summary || price.provider === "local" && price.model === "spine-extract");
-  if (cut || fold && !summary) {
+  const kind = replacementKind(event, previous);
+  const cut = kind === "cut";
+  const price = previous?.data;
+  if (cut || kind === "fold") {
     stats[cut ? "localCutCount" : "stageFoldCount"]++;
+    if (kind === "fold" && Number.isSafeInteger(src.foldTokenDelta)) return src.foldTokenDelta;
     const card = estimate(event.data);
     if (positive(price.shadowedTokenCount) && positive(card)) {
-      stats[cut ? "cutSavedTokens" : "foldSavedTokens"] += Math.max(0, price.shadowedTokenCount - card);
+      const change = price.shadowedTokenCount - card;
+      if (fold) return change;
+      stats.cutSavedTokens += Math.max(0, change);
     }
-  } else if (summary && (src.kind === "compact-checkpoint" || src.kind === "spine-checkpoint")) {
+  } else if (kind === "native") {
     stats.nativeCompactions++;
+    stats.afterCompact = { state: "pending" };
   }
 }
 var HISTORY_PAGE = 1024;
 var yieldToHost = () => new Promise((resolve7) => setImmediate(resolve7));
-async function summarize(session, end, meter) {
+async function summarize(session, end, meter, classify) {
   const start2 = session.inheritedEventCount ?? 0;
   if (!Number.isSafeInteger(start2) || start2 < 0 || start2 > end) throw Error("Invalid session boundary");
   const stats = Object.fromEntries(totals.map((key) => [key, 0]));
+  const first = classify && { classify, kinds: [], next: start2 };
+  const catalog = {};
+  stats.first = first;
+  stats.catalog = catalog;
   const estimate = (message) => meter.estimateMessage(message);
   let previous, lastTool;
+  let lastFoldSeq, foldNet = 0;
   const seen = /* @__PURE__ */ new Set();
   const consume = (event, seq) => {
     if (event?.seq !== seq) throw Error("Incomplete session history");
+    observeFirstStep(first, event);
+    observeCatalog(catalog, event);
     if (event.type === "assistant/message") observePrompt(stats, event);
     else if (event.type === "tool/result") {
       const saving = ingressReceipt(event, estimate);
@@ -10768,8 +10911,19 @@ async function summarize(session, end, meter) {
         stats.ingressOffloadCount++;
         stats.ingressSavedTokens += saving;
       }
-    } else if (event.type === "user/message") checkpoint(stats, event, previous, lastTool, estimate);
+    } else if (event.type === "user/message") {
+      const change = checkpoint(stats, event, previous, lastTool, estimate);
+      if (change !== void 0) {
+        if (lastFoldSeq !== seq - 2) {
+          stats.foldSavedTokens += Math.max(0, foldNet);
+          foldNet = 0;
+        }
+        foldNet += change;
+        lastFoldSeq = seq;
+      }
+    }
     if (event.surfaceOp) lastTool = event.type === "tool/result" ? seq : void 0;
+    settleNext(stats, event);
     previous = event;
   };
   const paged = typeof session.readEvents === "function";
@@ -10782,6 +10936,7 @@ async function summarize(session, end, meter) {
     if (events.length !== to - from) throw Error("Incomplete session page");
     for (let i = 0; i < events.length; i++) consume(events[i], from + i);
   }
+  stats.foldSavedTokens += Math.max(0, foldNet);
   return stats;
 }
 async function restoreStats(state, session, meter, logger, { dock = false } = {}) {
@@ -10789,17 +10944,40 @@ async function restoreStats(state, session, meter, logger, { dock = false } = {}
   if (!prefix || !Number.isSafeInteger(prefix.end) || prefix.end < 0) return false;
   if (prefix.session.deref() !== session || state.key !== session.id) return false;
   syncLive(state, session);
+  const nativeEnd = typeof session.eventAt === "function" ? session.seq : prefix.nativeEnd;
+  while (prefix.nativeNext < nativeEnd) {
+    await yieldToHost();
+    if (state.statsPrefix !== prefix || session.seq < nativeEnd) return false;
+    try {
+      if (!recoverNativeSteps(prefix, session, Math.min(nativeEnd, prefix.nativeNext + HISTORY_PAGE))) return false;
+    } catch {
+      return false;
+    }
+  }
   if (prefix.restored || prefix.end === 0) {
     return true;
   }
   if (dock && prefix.warned && !prefix.pending) {
     return false;
   }
-  prefix.pending ??= summarize(session, prefix.end, meter).then((stats) => {
+  prefix.pending ??= summarize(session, prefix.end, meter, prefix.first?.classify).then((stats) => {
+    const { first, catalog } = stats;
     if (state.statsPrefix !== prefix || session.seq < prefix.end) return false;
     if (totals.some((key) => !Number.isSafeInteger((state[key] ?? 0) + stats[key]))) throw Error("Invalid session totals");
+    prefix.afterCompact ??= stats.afterCompact?.state === "pending" && prefix.firstLiveReply ? prefix.firstLiveReply : stats.afterCompact;
+    delete prefix.firstLiveReply;
     for (const key of totals) state[key] = (state[key] ?? 0) + stats[key];
     state.peakTokens = Math.max(state.peakTokens ?? 0, stats.peakTokens ?? 0);
+    if (first && !first.result) {
+      first.kinds = [...first.kinds, ...prefix.first.kinds].slice(0, 3);
+      first.result = prefix.first.result;
+      first.next = prefix.first.next;
+    }
+    prefix.first = first;
+    if (catalog.children) {
+      for (const [id, child] of prefix.children ?? []) if (!catalog.children.has(id)) catalog.children.set(id, child);
+      prefix.children = catalog.children;
+    }
     prefix.restored = true;
     return true;
   }).catch(() => {
@@ -10901,6 +11079,17 @@ function applyControls(state, agent, next, action) {
   }
   if (action === "preset") state.penro?.refreshPreset(agent);
 }
+function dockStatistics(state, session, sessionTotals, firstStepPrefix) {
+  const child = session.header?.origin === "subagent";
+  const prefix = child && (session.header.isSeeded || session.inheritedEventCount) ? { state: "inherited" } : sessionTotals ? firstStepStatus(state) : { state: "unavailable" };
+  const visible = firstStepPrefix || prefix.state === "observed";
+  const { children } = state.statsPrefix ?? {};
+  return {
+    firstStepPrefixEnabled: firstStepPrefix,
+    ...visible && { firstStepPrefix: prefix },
+    ...visible && children?.size && !child && { childCount: children.size }
+  };
+}
 async function controlStatus(engine2, agent, controller, { dock = false } = {}) {
   const state = controller.state;
   const session = agent.session;
@@ -10916,8 +11105,9 @@ async function controlStatus(engine2, agent, controller, { dock = false } = {}) 
   };
   const activeTokens = engine2.ctx.tokenMeter.measure(agent.session).totalTokens;
   state.peakTokens = Math.max(state.peakTokens ?? 0, activeTokens);
-  const defaultPreset = hybridSettings(engine2.liveConfig).penroPreset;
+  const { penroPreset: defaultPreset, showStatusPill, firstStepPrefix } = hybridSettings(engine2.liveConfig);
   return {
+    ...dock && session.header?.origin === "subagent" && { subagent: true },
     sessionId: state.key,
     preset: state.preset ?? defaultPreset,
     frozen: !!state.frozen,
@@ -10927,11 +11117,13 @@ async function controlStatus(engine2, agent, controller, { dock = false } = {}) 
     savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
     cacheHitRate: state.promptTokens ? state.cacheReads / state.promptTokens : null,
     ...dock ? {
-      showStatusPill: hybridSettings(engine2.liveConfig).showStatusPill,
+      showStatusPill,
+      ...dockStatistics(state, session, sessionTotals, firstStepPrefix),
       sessionTotals,
       savedByLayer,
       defaultPreset,
       presetOverride: state.preset != null,
+      ...state.statsPrefix.afterCompact && firstStepPrefix && { afterCompact: state.statsPrefix.afterCompact },
       cacheReadTokens: state.promptTokens ? state.cacheReads : null,
       measuredPromptTokens: state.promptTokens || null
     } : {},
@@ -10947,6 +11139,7 @@ async function controlStatus(engine2, agent, controller, { dock = false } = {}) 
 }
 function controlSnapshot(engine2, agent, controller, { dock, sessionTotals }) {
   const state = controller.state;
+  const session = agent.session;
   const savedByLayer = {
     offloads: state.ingressSavedTokens ?? 0,
     cuts: state.cutSavedTokens ?? 0,
@@ -10954,8 +11147,9 @@ function controlSnapshot(engine2, agent, controller, { dock, sessionTotals }) {
   };
   const activeTokens = engine2.ctx.tokenMeter.measure(agent.session).totalTokens;
   state.peakTokens = Math.max(state.peakTokens ?? 0, activeTokens);
-  const defaultPreset = hybridSettings(engine2.liveConfig).penroPreset;
+  const { penroPreset: defaultPreset, showStatusPill, firstStepPrefix } = hybridSettings(engine2.liveConfig);
   return {
+    ...dock && session.header?.origin === "subagent" && { subagent: true },
     sessionId: state.key,
     preset: state.preset ?? defaultPreset,
     frozen: !!state.frozen,
@@ -10965,11 +11159,13 @@ function controlSnapshot(engine2, agent, controller, { dock, sessionTotals }) {
     savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
     cacheHitRate: state.promptTokens ? state.cacheReads / state.promptTokens : null,
     ...dock ? {
-      showStatusPill: hybridSettings(engine2.liveConfig).showStatusPill,
+      showStatusPill,
+      ...dockStatistics(state, session, sessionTotals, firstStepPrefix),
       sessionTotals,
       savedByLayer,
       defaultPreset,
       presetOverride: state.preset != null,
+      ...state.statsPrefix.afterCompact && firstStepPrefix && { afterCompact: state.statsPrefix.afterCompact },
       cacheReadTokens: state.promptTokens ? state.cacheReads : null,
       measuredPromptTokens: state.promptTokens || null
     } : {},
@@ -11289,7 +11485,7 @@ var MODEL_CATALOG = {
   "glm-5.3-flash": { rates: [0.15, 0.03, 0.5] },
   "qwen3.8-flash": { rates: [0.15, 0.016, 0.47] },
   hy3: { rates: [0.14, 0.035, 0.58] },
-  "hy4-preview": { rates: [0.834, 0.042, 2.501] },
+  hy4: { rates: [0.834, 0.042, 2.501] },
   "step-3.7-flash": { rates: [0.2, 0.04, 1.15] },
   "claude-opus-4-6": { rates: [5, 0.5, 25] },
   "claude-opus-4-7": { rates: [5, 0.5, 25] },
@@ -11332,7 +11528,7 @@ function resolvePriceRates(model, explicit, cost) {
     if (valid3(host)) return host;
   }
   const key = normalizeModelId(model);
-  const proxy = /^gemini-4-./.test(key) ? key.includes("flash") ? "gemini-4-flash" : "gemini-4-pro" : /^step-5\b/.test(key) ? "step-3.7-flash" : /^(?:tencent-)?hy4\b/.test(key) ? "hy4-preview" : void 0;
+  const proxy = /^gemini-4-./.test(key) ? key.includes("flash") ? "gemini-4-flash" : "gemini-4-pro" : /^step-5\b/.test(key) ? "step-3.7-flash" : /^(?:tencent-)?hy4\b/.test(key) ? "hy4" : void 0;
   const card = Object.hasOwn(MODEL_CATALOG, key) ? MODEL_CATALOG[key] : MODEL_CATALOG[proxy];
   return card ? [...card.rates] : [10, 1, 50];
 }
@@ -11470,6 +11666,7 @@ var PolicyController = class {
   updateConfig(cfg) {
     const settings = policySettings({ ...cfg, preset: cfg.preset ?? this.settings.preset });
     if (settings.preset !== this.settings.preset) throw Error("Create a new controller to switch presets");
+    this.#generation++;
     this.settings = settings;
     if (cfg.usableWindow !== this.cfg.usableWindow) this.lastUrgentHeadroom = void 0;
     if (cfg.cliff !== this.cfg.cliff) this.lastCliffHeadroom = void 0;
@@ -11494,7 +11691,9 @@ var PolicyController = class {
     return this.est.getSummaryRatio();
   }
   onUserTurn() {
+    this.#generation++;
     this.est.onUserTurn();
+    this.foldAuthorized = false;
     this.foldOnlyLatch = false;
     this.rentActive = 0;
     this.activeSplitUnlocked = false;
@@ -11515,12 +11714,14 @@ var PolicyController = class {
   }
   // A deterministic extract retires only the rent carried by the removed work.
   onLocalWorkPruned(pool, remainingTokens, removedTokens) {
+    this.#generation++;
     const priorTokens = remainingTokens + Math.max(0, removedTokens);
     const fraction = Math.min(1, Math.max(0, remainingTokens / Math.max(1, priorTokens)));
     if (pool === "done") this.rentDone *= fraction;
     else this.rentActive *= fraction;
   }
   onCompacted(ev) {
+    this.#generation++;
     this.justCompacted = true;
     const reset = ev.kind === "native" || ev.kind === "append" && ev.removedTokens === 0 && ev.summaryTokens === 0;
     if (ev.kind !== "native") this.est.observeCompaction(ev);
@@ -11543,13 +11744,27 @@ var PolicyController = class {
     this.lastUrgentHeadroom = void 0;
     this.lastCliffHeadroom = void 0;
   }
-  decide(nodes, latestTokens) {
-    const postCompactionCooldown = this.justCompacted;
+  // Keep proposed grants private. A filtered notice must leave the last
+  // delivered authorization and all accrued rent available to the next step.
+  #deliveries = /* @__PURE__ */ new WeakMap();
+  #generation = 0;
+  onNoticeDelivered(decision) {
+    const pending = this.#deliveries.get(decision);
+    if (pending?.generation !== this.#generation) return;
+    this.#generation++;
+    this.#deliveries.delete(decision);
+    Object.assign(this, pending.changes);
+  }
+  decide(nodes, latestTokens, { quiet = false, allowUrgent = true, minimumRelief = 0, deferNotice = false } = {}) {
+    const generation = ++this.#generation;
+    const postCompactionCooldown = this.justCompacted || quiet;
     this.justCompacted = false;
     const readHardCap = this.cfg.readHardCapTokens ?? POLICY_PRIORS.DEFAULT_READ_HARD_CAP;
     const cw = this.cfg.cacheWriteMultiplier ?? 1;
     this.est.observeStep(latestTokens, readHardCap);
     const inv = inventoryContext(nodes);
+    const completedNodes = inv.completedNodes.filter((n) => n.foldable !== false);
+    const completedTokens = completedNodes.reduce((sum, n) => sum + n.tokens, 0);
     const tau = this.est.getTau();
     const { gMean, gP90, gMax } = this.est.getStepStats();
     const brakingMargin = this.est.getBrakingMargin(this.cfg.usableWindow, readHardCap);
@@ -11586,9 +11801,9 @@ var PolicyController = class {
     const protectedNodes = inv.activeWorkNodes.slice(bestK);
     const activeOlderTokens = activeOlderNodes.reduce((s, n) => s + n.tokens, 0);
     const protectedTokens = protectedNodes.reduce((s, n) => s + n.tokens, 0);
-    const netDone = Math.max(0, inv.completedTokens - this.est.expectedSummaryOut(inv.completedTokens));
+    const netDone = Math.max(0, completedTokens - this.est.expectedSummaryOut(completedTokens));
     const netActiveOnly = Math.max(0, activeOlderTokens - this.est.expectedSummaryOut(activeOlderTokens));
-    const doneAndOlderTokens = inv.completedTokens + activeOlderTokens;
+    const doneAndOlderTokens = completedTokens + activeOlderTokens;
     const netDoneAndOlder = Math.max(0, doneAndOlderTokens - this.est.expectedSummaryOut(doneAndOlderTokens));
     const foldOut = this.est.expectedFoldOut(inv.summaryTokens);
     const { preset, lambda, rentCost } = this.settings;
@@ -11611,15 +11826,16 @@ var PolicyController = class {
     const activeRent = rent("active", netActiveOnly);
     const foldRent = rent("fold", netFold);
     const mixedRent = mixedNet === netFold ? foldRent : rent("fold", mixedNet);
+    const delivery = {};
     this.rentDone += doneRent;
     this.rentActive += activeRent;
     if (inv.summaryCount >= 2) {
       this.rentSummary += foldRent;
       this.rentMixed += mixedRent;
     } else {
-      this.rentSummary = this.rentMixed = 0;
-      this.foldAuthorized = false;
-      this.foldOnlyLatch = false;
+      delivery.rentSummary = delivery.rentMixed = 0;
+      delivery.foldAuthorized = false;
+      delivery.foldOnlyLatch = false;
     }
     const compactOut = this.est.getCompactOut();
     const suffixDone = POLICY_PRIORS.SUFFIX_TEXT_TOKENS + inv.postDoneNonWorkTokens + inv.activeTotalTokens;
@@ -11643,7 +11859,7 @@ var PolicyController = class {
       doneMissRate * computeReworkCost(
         this.cfg.rates,
         cw,
-        Math.max(0, latestTokens - inv.completedTokens),
+        Math.max(0, latestTokens - completedTokens),
         POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS
       )
     ) : 0;
@@ -11664,50 +11880,43 @@ var PolicyController = class {
       return this.rentMixed >= lambda * Math.max(1, deltaCost);
     };
     const hardHeadroom = this.cfg.usableWindow - latestTokens;
-    const hardUrgent = hardHeadroom <= brakingMargin && (this.lastUrgentHeadroom === void 0 || hardHeadroom <= this.lastUrgentHeadroom - Math.max(POLICY_PRIORS.USER_TURN_PADDING, Math.round(gP90)) || hardHeadroom <= gMax + POLICY_PRIORS.USER_TURN_PADDING);
+    const hardUrgent = allowUrgent && hardHeadroom <= brakingMargin && (this.lastUrgentHeadroom === void 0 || hardHeadroom <= this.lastUrgentHeadroom - Math.max(POLICY_PRIORS.USER_TURN_PADDING, Math.round(gP90)) || hardHeadroom <= gMax + POLICY_PRIORS.USER_TURN_PADDING);
     const cliff = this.cfg.cliff;
     const cliffMult = this.cfg.cliffMultiplier ?? POLICY_PRIORS.DEFAULT_CLIFF_MULT;
     const cliffHeadroom = cliff !== void 0 ? cliff - latestTokens : Infinity;
-    const cliffEligible = cliff !== void 0 && cliff < this.cfg.usableWindow && cliffMult > 1 && cliffHeadroom <= brakingMargin && (this.lastCliffHeadroom === void 0 || cliffHeadroom <= this.lastCliffHeadroom - Math.max(POLICY_PRIORS.USER_TURN_PADDING, Math.round(gP90)));
+    const cliffEligible = !quiet && cliff !== void 0 && cliff < this.cfg.usableWindow && cliffMult > 1 && cliffHeadroom <= brakingMargin && (this.lastCliffHeadroom === void 0 || cliffHeadroom <= this.lastCliffHeadroom - Math.max(POLICY_PRIORS.USER_TURN_PADDING, Math.round(gP90)));
     let mode = "none";
     let selected = [];
-    let protectedTailStartId = protectedNodes[0]?.id;
     let piggybackFold = false;
     let emergencyTailRelaxed = false;
     if (hardUrgent) {
       const neededRelief = Math.max(
+        minimumRelief,
         gP90,
         latestTokens - (this.cfg.usableWindow - brakingMargin) + POLICY_PRIORS.USER_TURN_PADDING
       );
       if (netDone >= neededRelief) {
         mode = "urgent";
-        selected = inv.completedNodes;
-        protectedTailStartId = activeOlderNodes[0]?.id ?? protectedNodes[0]?.id;
-        this.rentDone = 0;
+        selected = completedNodes;
+        delivery.rentDone = 0;
       } else if (netDoneAndOlder >= neededRelief) {
         mode = "urgent";
-        this.activeSplitUnlocked = true;
-        selected = [...inv.completedNodes, ...activeOlderNodes];
-        protectedTailStartId = protectedNodes[0]?.id;
-        this.rentDone = 0;
-        this.rentActive = 0;
+        selected = [...completedNodes, ...activeOlderNodes];
+        delivery.rentDone = 0;
+        delivery.rentActive = 0;
       } else if (netDoneAndOlder > 0 && inv.summaryCount >= 2 && netDoneAndOlder + mixedNet >= neededRelief) {
         mode = "urgent";
-        if (activeOlderTokens > 0) this.activeSplitUnlocked = true;
-        selected = [...inv.completedNodes, ...activeOlderNodes];
-        protectedTailStartId = protectedNodes[0]?.id;
+        selected = [...completedNodes, ...activeOlderNodes];
         piggybackFold = true;
-        this.foldAuthorized = true;
-        this.foldOnlyLatch = false;
-        this.rentDone = 0;
-        this.rentActive = 0;
-        this.rentSummary = this.rentMixed = 0;
+        delivery.rentDone = 0;
+        delivery.rentActive = 0;
+        delivery.rentSummary = delivery.rentMixed = 0;
       } else {
         let emergencyPool;
         let emergencyTailStart;
         let emergencyNet = 0;
         if (protectedNodes.length > 1) {
-          const pool = [...inv.completedNodes, ...activeOlderNodes];
+          const pool = [...completedNodes, ...activeOlderNodes];
           let gross = doneAndOlderTokens;
           let peel = 0;
           while (peel < protectedNodes.length - 1 && gross - this.est.expectedSummaryOut(gross) < neededRelief) {
@@ -11722,46 +11931,39 @@ var PolicyController = class {
             emergencyNet = net6;
           }
         }
+        const extra = inv.summaryCount >= 2 ? Math.max(0, mixedNet) : 0;
         if (inv.summaryCount >= 2 && netFold >= neededRelief && netFold > Math.max(emergencyNet, netDoneAndOlder)) {
           mode = "fold";
           selected = inv.summaryNodes;
-          this.foldAuthorized = true;
-          this.rentSummary = this.rentMixed = 0;
-        } else if (emergencyPool && emergencyNet > netDoneAndOlder) {
+          delivery.rentSummary = delivery.rentMixed = 0;
+        } else if (emergencyPool && emergencyNet > netDoneAndOlder && emergencyNet + extra >= minimumRelief) {
           mode = "urgent";
           emergencyTailRelaxed = true;
-          this.activeSplitUnlocked = true;
-          this.emergencyTailStartId = emergencyTailStart;
+          delivery.emergencyTailStartId = emergencyTailStart;
           selected = emergencyPool;
-          protectedTailStartId = emergencyTailStart;
-          this.rentDone = 0;
-          this.rentActive = 0;
+          delivery.rentDone = 0;
+          delivery.rentActive = 0;
           if (emergencyNet < neededRelief && inv.summaryCount >= 2 && mixedNet > 0) {
             piggybackFold = true;
-            this.foldAuthorized = true;
-            this.rentSummary = this.rentMixed = 0;
+            delivery.rentSummary = delivery.rentMixed = 0;
           }
-        } else if (netDoneAndOlder > 0) {
+        } else if (netDoneAndOlder > 0 && netDoneAndOlder + extra >= minimumRelief) {
           mode = "urgent";
-          if (activeOlderTokens > 0) this.activeSplitUnlocked = true;
-          selected = [...inv.completedNodes, ...activeOlderNodes];
-          protectedTailStartId = protectedNodes[0]?.id;
-          this.rentDone = 0;
-          this.rentActive = 0;
+          selected = [...completedNodes, ...activeOlderNodes];
+          delivery.rentDone = 0;
+          delivery.rentActive = 0;
           if (netDoneAndOlder < neededRelief && inv.summaryCount >= 2 && mixedNet > 0) {
             piggybackFold = true;
-            this.foldAuthorized = true;
-            this.rentSummary = this.rentMixed = 0;
+            delivery.rentSummary = delivery.rentMixed = 0;
           }
-        } else if (inv.summaryCount >= 2 && netFold > 0) {
+        } else if (inv.summaryCount >= 2 && netFold > 0 && netFold >= minimumRelief) {
           mode = "fold";
           selected = inv.summaryNodes;
-          this.foldAuthorized = true;
-          this.rentSummary = this.rentMixed = 0;
+          delivery.rentSummary = delivery.rentMixed = 0;
         }
       }
-      if (mode !== "none") this.lastUrgentHeadroom = hardHeadroom;
     }
+    const urgent = mode !== "none";
     if (mode === "none" && cliffEligible && cliff !== void 0) {
       const cliffDeltaPerTurn = latestTokens * (cliffMult - 1);
       const tryCliff = (net6, cost) => {
@@ -11771,80 +11973,72 @@ var PolicyController = class {
       };
       if (tryCliff(netDone, lambda * cFixDone)) {
         mode = "cliff";
-        selected = inv.completedNodes;
-        protectedTailStartId = activeOlderNodes[0]?.id ?? protectedNodes[0]?.id;
-        this.rentDone = 0;
+        selected = completedNodes;
+        delivery.rentDone = 0;
       } else if (tryCliff(netDoneAndOlder, activeTotalCost)) {
         mode = "cliff";
-        this.activeSplitUnlocked = true;
-        selected = [...inv.completedNodes, ...activeOlderNodes];
-        protectedTailStartId = protectedNodes[0]?.id;
-        this.rentDone = 0;
-        this.rentActive = 0;
+        selected = [...completedNodes, ...activeOlderNodes];
+        delivery.rentDone = 0;
+        delivery.rentActive = 0;
       } else if (inv.summaryCount >= 2 && tryCliff(netFold, cFixFold)) {
         mode = "fold";
         selected = inv.summaryNodes;
-        this.foldAuthorized = true;
-        this.rentSummary = this.rentMixed = 0;
+        delivery.rentSummary = delivery.rentMixed = 0;
       }
-      if (mode !== "none") this.lastCliffHeadroom = cliffHeadroom;
+      if (mode !== "none") delivery.lastCliffHeadroom = cliffHeadroom;
     }
     if (mode === "none") {
       if (doneDue) {
         mode = "done";
-        selected = inv.completedNodes;
-        protectedTailStartId = activeOlderNodes[0]?.id ?? protectedNodes[0]?.id;
-        this.rentDone = 0;
-        if (canPiggyback(inv.completedTokens, suffixDone)) {
+        selected = completedNodes;
+        delivery.rentDone = 0;
+        if (canPiggyback(completedTokens, suffixDone)) {
           piggybackFold = true;
-          this.foldAuthorized = true;
-          this.rentSummary = this.rentMixed = 0;
+          delivery.rentSummary = delivery.rentMixed = 0;
         }
       } else if (activeDue || this.activeSplitUnlocked && !postCompactionCooldown && activeOlderTokens > 0 && netDoneAndOlder > 0 && this.rentActive >= activeTotalCost && combinedRent * maxPaybackCalls >= activeTotalCost) {
         mode = "active";
-        this.activeSplitUnlocked = true;
-        selected = [...inv.completedNodes, ...activeOlderNodes];
-        protectedTailStartId = protectedNodes[0]?.id;
-        this.rentDone = 0;
-        this.rentActive = 0;
+        selected = [...completedNodes, ...activeOlderNodes];
+        delivery.rentDone = 0;
+        delivery.rentActive = 0;
         if (canPiggyback(doneAndOlderTokens, suffixActive)) {
           piggybackFold = true;
-          this.foldAuthorized = true;
-          this.rentSummary = this.rentMixed = 0;
+          delivery.rentSummary = delivery.rentMixed = 0;
         }
       } else if (foldDue) {
         mode = "fold";
         selected = inv.summaryNodes;
-        this.foldAuthorized = true;
-        this.rentSummary = this.rentMixed = 0;
+        delivery.rentSummary = delivery.rentMixed = 0;
       }
     }
     const removableTokens = selected.reduce((s, n) => s + n.tokens, 0);
     const shouldNotify = mode !== "none" && selected.length > 0 && removableTokens > 0;
     const candidateIds = shouldNotify ? selected.map((n) => n.id) : [];
-    const stateTailStartId = this.activeSplitUnlocked ? this.emergencyTailStartId ?? protectedNodes[0]?.id : activeOlderNodes[0]?.id ?? protectedNodes[0]?.id;
-    const effectiveTailStartId = shouldNotify && mode !== "fold" ? protectedTailStartId : stateTailStartId;
-    const authorizedWorkNodes = this.activeSplitUnlocked ? [
-      ...inv.completedNodes,
-      ...activeOlderNodes,
-      ...this.emergencyTailStartId ? protectedNodes.slice(
-        0,
-        Math.max(
-          0,
-          protectedNodes.findIndex((n) => n.id === this.emergencyTailStartId)
-        )
-      ) : []
-    ] : inv.completedNodes;
-    if (mode === "fold") this.foldOnlyLatch = true;
-    else if (mode !== "none") this.foldOnlyLatch = false;
-    const authorizedWorkIds = this.foldOnlyLatch ? [] : authorizedWorkNodes.map((n) => n.id);
-    const authorizedSummaryIds = this.foldAuthorized && inv.summaryCount >= 2 ? inv.summaryNodes.map((n) => n.id) : [];
-    const authorizedIds = mode === "fold" || this.foldOnlyLatch ? authorizedSummaryIds : [...authorizedSummaryIds, ...authorizedWorkIds];
+    if (shouldNotify) {
+      delivery.foldOnlyLatch = mode === "fold";
+      delivery.foldAuthorized = delivery.foldOnlyLatch || piggybackFold;
+      delivery.activeSplitUnlocked = !delivery.foldOnlyLatch && selected.length > completedNodes.length;
+      if (!emergencyTailRelaxed) delivery.emergencyTailStartId = void 0;
+    }
+    const activeSplitUnlocked = delivery.activeSplitUnlocked ?? this.activeSplitUnlocked;
+    const foldAuthorized = delivery.foldAuthorized ?? this.foldAuthorized;
+    const foldOnlyLatch = delivery.foldOnlyLatch ?? this.foldOnlyLatch;
+    const emergencyTailStartId = Object.hasOwn(delivery, "emergencyTailStartId") ? delivery.emergencyTailStartId : this.emergencyTailStartId;
+    let tailIndex = activeSplitUnlocked ? bestK : 0;
+    if (emergencyTailStartId != null) {
+      const offset = protectedNodes.findIndex((n) => n.id === emergencyTailStartId);
+      if (offset < 0) delivery.emergencyTailStartId = void 0;
+      else tailIndex += offset;
+    }
+    const effectiveTailStartId = inv.activeWorkNodes[tailIndex]?.id;
+    const authorizedWorkIds = foldOnlyLatch ? [] : [...completedNodes, ...inv.activeWorkNodes.slice(0, tailIndex)].map((n) => n.id);
+    const authorizedSummaryIds = foldAuthorized && inv.summaryCount >= 2 ? inv.summaryNodes.map((n) => n.id) : [];
+    const authorizedIds = mode === "fold" || foldOnlyLatch ? authorizedSummaryIds : [...authorizedSummaryIds, ...authorizedWorkIds];
     const allowedUpToId = shouldNotify ? candidateIds[candidateIds.length - 1] : authorizedIds[authorizedIds.length - 1];
     const decision = {
       shouldNotify,
       mode: shouldNotify ? mode : "none",
-      urgent: shouldNotify && hardUrgent,
+      urgent: shouldNotify && urgent,
       piggybackFold: shouldNotify && piggybackFold,
       emergencyTailRelaxed,
       tauSteps: +tau.toFixed(2),
@@ -11858,12 +12052,21 @@ var PolicyController = class {
       authorizedIds,
       authorizedWorkIds,
       authorizedSummaryIds,
-      foldOnlyAuthorized: mode === "fold" || this.foldOnlyLatch,
+      foldOnlyAuthorized: mode === "fold" || foldOnlyLatch,
       allowedUpToId,
       protectedTailStartId: effectiveTailStartId,
       notice: ""
     };
     decision.notice = renderDecisionNotice(decision);
+    if (decision.urgent) {
+      delivery.lastUrgentHeadroom = hardHeadroom;
+      if (deferNotice) decision.urgentHeadroom = hardHeadroom;
+    }
+    if (deferNotice) {
+      if (shouldNotify) this.#deliveries.set(decision, { generation, changes: delivery });
+    } else {
+      Object.assign(this, delivery);
+    }
     return decision;
   }
 };
@@ -11913,7 +12116,11 @@ function resolveModelConservatism(model, override = "auto") {
 
 // src/upstream/penro-fold.js
 var MAX_FOLD_CHANGES = 8;
+var URGENT_GAP = 4;
+var POST_FOLD_GAP = 8;
+var MIN_URGENT_RELIEF = 256;
 var minimumSaving = (tokens) => Math.max(256, Math.ceil(tokens * 0.01));
+var routeKeyOf = (provider, model) => JSON.stringify([provider, model]);
 function foldCheckpoint(pairing, compactionId, text2, directory4) {
   if (text2 === null) return pairing.createUserMessage({
     content: [{ type: "text", text: `<live_compact_deleted/> [shadow:fold:${compactionId}]` }],
@@ -11983,7 +12190,8 @@ function rangeTitle(group) {
   const hint2 = input?.path ?? input?.file_path ?? input?.command ?? "";
   return cue(call.name + " " + (typeof hint2 === "string" ? hint2 : "")).slice(0, 48);
 }
-function groupsOf(engine2, session, pairing, measurement = engine2.ctx.tokenMeter.measure(session)) {
+function groupsOf(controller, session, measurement = controller.measure(session)) {
+  const { engine: engine2, pairing } = controller;
   const result = [];
   const nodes = session.surface.nodes;
   const meter = engine2.ctx.tokenMeter;
@@ -12001,10 +12209,10 @@ function groupsOf(engine2, session, pairing, measurement = engine2.ctx.tokenMete
     const message = session.deriveEventMessage(e);
     const kind = checkpoint2(message) ? "summary" : e.type === "user/message" ? "user" : "work";
     const seqs = [start2];
-    let complete = pairing.before(session, start2);
+    let settled = true;
     while (!pairing.after(session, nodes[i])) {
       if (i + 1 >= nodes.length || session.eventAt(nodes[i + 1]).type !== "tool/result") {
-        complete = false;
+        settled = false;
         break;
       }
       seqs.push(nodes[++i]);
@@ -12016,7 +12224,8 @@ function groupsOf(engine2, session, pairing, measurement = engine2.ctx.tokenMete
       end: nodes[i++],
       id: groupId(kind, start2),
       kind,
-      complete,
+      settled,
+      complete: settled && pairing.before(session, start2),
       tokens,
       seqs,
       messages,
@@ -12028,8 +12237,38 @@ function groupsOf(engine2, session, pairing, measurement = engine2.ctx.tokenMete
   }
   return result;
 }
+function foldRanges(groups, include) {
+  const ranges = [];
+  let range;
+  for (const g of groups) {
+    if (!g.complete || g.kind === "user" || !include(g)) {
+      range = void 0;
+    } else if (range?.last.kind === g.kind) {
+      range.groups.push(g);
+      range.last = g;
+      range.tokens += g.tokens;
+    } else {
+      range = { first: g, last: g, tokens: g.tokens, groups: [g] };
+      ranges.push(range);
+    }
+  }
+  return ranges;
+}
 function activeUserSeq(groups) {
-  return groups.findLast((g) => g.kind === "user" && g.genuineUser !== false)?.start ?? groups.findLast((g) => g.kind === "user")?.start;
+  return groups.findLast((g) => g.kind === "user" && g.genuineUser !== false)?.start;
+}
+function successfulSearch(session, work, innerId) {
+  const [outer] = calls(work.messages[0]);
+  if (!outer || failedCalls(work.messages).has(outer.id)) return false;
+  if (outer.name !== "run_code") return outer.name === "live_compact_context" && outer.id === innerId;
+  const events = ptcDispatches(session, outer.id);
+  if (!events.length) return true;
+  const settled = /* @__PURE__ */ new Set();
+  for (const { type, data } of events) {
+    if (data.name !== "live_compact_context" || inputOf(data)?.action !== "find") return false;
+    if (type === "tool/ptc-dispatch") settled.add(data.subCallId ?? data.callId);
+  }
+  return settled.has(innerId) && !failedCalls(events).size && events.every(({ data }) => settled.has(data.subCallId ?? data.callId));
 }
 function ptcOnly(engine2, agent, schemas) {
   try {
@@ -12133,13 +12372,16 @@ function inheritedCopy(session, target) {
     if (e.type === "tool/result" && kind === "ingress" && e.data.message.toolCallId === id && content(session.deriveEventMessage(e)).includes(`[shadow:ingress:${id}]`)) return "preview";
   }
 }
+var newL3Counters = () => ({ requests: 0, evaluations: 0, notices: 0, submissions: 0, commits: 0 });
 var PenroSessionController = class {
   // Transient observations only. Historical checkpoints are counted separately.
-  l3SinceAttach = { requests: 0, evaluations: 0, notices: 0, submissions: 0, commits: 0 };
+  l3SinceAttach = newL3Counters();
   pending = /* @__PURE__ */ new Map();
   recalledThisTurn = /* @__PURE__ */ new Set();
   sealedOuterIds = /* @__PURE__ */ new Set();
   steps = 0;
+  detachedSteps = 0;
+  observedAssistants = /* @__PURE__ */ new Set();
   lastRead = /* @__PURE__ */ new Map();
   readSteps = /* @__PURE__ */ new Map();
   latest = 0;
@@ -12157,21 +12399,49 @@ var PenroSessionController = class {
     };
   }
   configure(agent, options = {}) {
+    if (this.session?.deref() !== agent.session) {
+      if (this.session) {
+        this.l3SinceAttach = newL3Counters();
+        this.busy = false;
+        this.correctionFlush = void 0;
+        this.cancelCorrection();
+        this.onSurfaceChanged();
+        this.resetFoldRejections();
+        this.pending.clear();
+        this.recalledThisTurn.clear();
+        this.sealedOuterIds.clear();
+        this.lastRead.clear();
+        this.readSteps.clear();
+        this.lastOutputTokens = this.requestUser = this.policy = this.implicitUsageRoute = void 0;
+        this.steps = this.detachedSteps = 0;
+        this.clockSeq = void 0;
+        this.observedAssistants.clear();
+      }
+      this.session = new WeakRef(agent.session);
+    }
     this.configureOptions = Object.fromEntries(["model", "contextWindow", "cacheWriteMultiplier", "priceRates", "cost"].filter((key) => options[key] !== void 0).map((key) => [key, options[key]]));
     const route = agent.session.requestHeader?.()?.config ?? agent.options ?? {};
+    const provider = options.provider ?? route.provider;
     const model = options.model ?? route.model;
     const settings = hybridSettings(this.engine.liveConfig);
     const tier = resolveModelConservatism(model, settings.foldConservatism);
     const preset = resolvePreset(this.state.preset ?? settings.penroPreset ?? "latest");
     const window = options.contextWindow ?? agent.session.requestContext?.()?.contextWindow ?? route.contextWindow ?? agent.options?.contextWindow ?? this.state.contextWindow ?? 2e5;
+    if (this.contextWindow !== window) this.revokeGrant();
     this.contextWindow = window;
     const reserve = Number.isFinite(route.maxTokens) && route.maxTokens > 0 && route.maxTokens < window / 2 ? route.maxTokens : Math.min(16384, Math.floor(window * 0.15));
     this.rates = resolvePriceRates(model, options.priceRates, options.cost);
     const cw = options.cacheWriteMultiplier ?? (options.cost?.cacheWrite && options.cost.input > 0 ? options.cost.cacheWrite / options.cost.input : 1);
     this.cacheWriteMultiplier = Number.isFinite(cw) && cw > 0 ? cw : 1;
-    const routeKey = JSON.stringify([options.provider ?? route.provider, model]);
-    if (this.routeKey !== routeKey) this.invalidateGrant();
-    this.routeKey = routeKey;
+    const routeKey = routeKeyOf(provider, model);
+    if (this.routeKey !== routeKey) {
+      this.revokeGrant();
+      this.resetUsageBaseline();
+      if (this.implicitUsageRoute) this.implicitUsageRoute = false;
+      this.lastOutputTokens = void 0;
+      this.routeKey = routeKey;
+    }
+    this.provider = provider;
     this.model = model;
     this.tier = { ...tier, fidelityContract: preset !== "paper-v1" && tier.fidelityContract };
     const config = {
@@ -12197,42 +12467,75 @@ var PenroSessionController = class {
     else this.policy = new PolicyController(config);
     return this;
   }
+  measure(session, { provider, model } = this.grant ?? this) {
+    const meter = this.engine.ctx.tokenMeter;
+    const header = session.requestHeader?.();
+    if (!provider || !model || header?.config?.provider === provider && header.config.model === model)
+      return meter.measure(session);
+    return meter.measure(session, { ...header, config: { ...header?.config, provider, model } });
+  }
   refreshPreset(agent) {
-    return this.configure(agent, this.configureOptions ?? {});
+    return this.configure(agent, this.session?.deref() === agent.session ? { ...this.configureOptions, provider: this.provider } : {});
   }
   cancelCorrection() {
     this.pendingCorrection = void 0;
   }
+  detach(session) {
+    if (this.session?.deref() !== session) return;
+    this.session = new WeakRef(session);
+    this.cancelCorrection();
+    this.correctionFlush = void 0;
+    this.busy = false;
+    this.invalidateGrant();
+  }
   flushCorrection(session, event) {
+    const attachment = this.session;
+    if (attachment?.deref() !== session) return;
     const pending = this.pendingCorrection;
     if (!pending) return;
-    const inactive = paused(this.state) || this.engine.disposed || this.engine.standDown() || this.state.opPin || this.state.maintenanceJob || this.engine.appendOnlyGuard(pending.agent) || resolvePreset(this.state.preset ?? hybridSettings(this.engine.liveConfig).penroPreset ?? "latest") !== "experimental";
-    if (inactive || pending.signal?.aborted || session !== pending.session || event.type === "assistant/message" && event.seq !== pending.outerSeq || event.type === "turn/start") {
+    const inactive = () => pending.signal?.aborted || paused(this.state) || this.engine.disposed || this.engine.standDown() || this.state.opPin || this.state.maintenanceJob || this.engine.appendOnlyGuard(pending.agent) || resolvePreset(this.state.preset ?? hybridSettings(this.engine.liveConfig).penroPreset ?? "latest") !== "experimental";
+    if (inactive() || session !== pending.session || event.type === "user/message" || event.type === "step/start" || event.type === "turn/start" || event.type === "turn/end" || event.type === "assistant/message" && event.seq !== pending.outerSeq) {
       this.cancelCorrection();
       return;
     }
-    if (event.type !== "tool/result" || event.data.message.toolCallId !== pending.outerId) return;
-    this.cancelCorrection();
+    if (event.type !== "tool/result" || event.data.message.toolCallId !== pending.outerId || pending.queued) return;
     const result = event.data.message;
-    const nodes = session.surface.nodes;
-    const at = nodes.indexOf(pending.outerSeq);
-    const source = groupsOf(this.engine, session, this.pairing).find((g) => g.id === pending.sourceId);
-    if (failedCalls([result]).has(pending.outerId) || result.isError || failedCalls(ptcDispatches(session, pending.outerId)).has(pending.innerId) || at < 0 || nodes[at + 1] !== event.seq || nodes.at(-1) !== event.seq || pending.generation !== session.surface.contentGeneration || !source?.complete || source.seqs.join(",") !== pending.sourceSeqs) return;
-    session.append("user/message", pending.message, {
-      surfaceOp: "append",
-      sourceEventSeqs: [pending.outerSeq, event.seq, ...source.seqs]
-    });
-    this.state.foldCorrectionCount = (this.state.foldCorrectionCount ?? 0) + 1;
-    this.onSurfaceChanged();
-    this.log("stage-fold", { target: pending.target, kind: "correction", corrected: pending.sourceId });
-    this.correctionFlush = Promise.resolve().then(() => this.engine.ctx.sessions.flush(session)).catch((error) => {
-      this.engine.ctx.logger?.warn?.("Live Compact could not flush the correction: " + error.message);
+    if (failedCalls([result]).has(pending.outerId) || result.isError) return this.cancelCorrection();
+    const store = this.engine.ctx.sessions;
+    const resident = store.get?.(session.id);
+    pending.queued = true;
+    this.correctionFlush = Promise.resolve().then(() => {
+      if (this.session !== attachment || this.pendingCorrection !== pending) return;
+      this.cancelCorrection();
+      if (resident && resident !== session || store.get?.(session.id) !== resident || this.engine.sessionState.get(session.id) !== this.state || !this.engine.ownsSession(session, pending.agent) || inactive() || session.eventAt(event.seq) !== event || pending.generation !== session.surface.contentGeneration || failedCalls(ptcDispatches(session, pending.outerId)).has(pending.innerId)) return;
+      const nodes = session.surface.nodes;
+      if (nodes.at(-2) !== pending.outerSeq || nodes.at(-1) !== event.seq) return;
+      const source = groupsOf(this, session).find((g) => g.id === pending.sourceId);
+      if (!source?.complete || source.seqs.join(",") !== pending.sourceSeqs) return;
+      for (let seq = event.seq + 1; seq < session.seq; seq++) {
+        const type = session.eventAt(seq)?.type;
+        if (!type || type === "step/start" || type === "turn/end" || type === "turn/start" || type === "user/message") return;
+      }
+      session.append("user/message", pending.message, {
+        surfaceOp: "append",
+        sourceEventSeqs: [pending.outerSeq, event.seq, ...source.seqs]
+      });
+      if (this.session === attachment) {
+        this.resetRejectionCounters();
+        this.state.foldCorrectionCount = (this.state.foldCorrectionCount ?? 0) + 1;
+        this.onSurfaceChanged();
+        this.log("stage-fold", { target: pending.target, kind: "correction", corrected: pending.sourceId });
+      }
+      return store.flush(session);
+    }).catch((error) => {
+      if (this.session === attachment)
+        this.engine.ctx.logger?.warn?.("Live Compact could not flush the correction: " + error.message);
       throw error;
     });
     this.correctionFlush.catch(() => {
     });
   }
-  log(kind, details) {
+  log(kind, details, record2) {
     const state = this.state;
     const count2 = {
       "ingress-offload": "ingressOffloadCount",
@@ -12243,6 +12546,7 @@ var PenroSessionController = class {
     if (kind === "stage-fold") this.l3SinceAttach.commits++;
     state.ingressSavedTokens = (state.ingressSavedTokens ?? 0) + (details.ingressSavedTokens ?? 0);
     try {
+      if (record2) return record2(details);
       this.engine.recordDecision(state, { ...details, kind });
       recordHybridStats(shadowDirectory3(), count2, details.ingressSavedTokens ?? 0);
     } catch {
@@ -12266,18 +12570,72 @@ var PenroSessionController = class {
   sealed(exec) {
     return this.sealedOuterIds.has(exec.rootCallId || exec.callId);
   }
-  invalidateGrant() {
+  // A route change revokes permission to edit, but a delivered invitation
+  // still has to be settled when its assistant exchange completes.
+  revokeGrant() {
     this.grant = null;
     this.requestSeq = -1;
   }
+  invalidateGrant() {
+    this.revokeGrant();
+    this.invitation = null;
+  }
+  get noticeDelivered() {
+    return !!this.invitation;
+  }
+  resetIgnores() {
+    this.invitation = null;
+    this.detachedRepeatStep = void 0;
+    this.ignoreStreak = this.noticeCooldown = this.urgentCooldown = 0;
+  }
+  afterStep() {
+    const grant = this.grant;
+    if (grant?.retryStep != null && !this.invitation?.searchAttempted && !grant.searchId) return;
+    if (!this.noticeDelivered) {
+      if (grant?.retry) this.invalidateGrant();
+      return;
+    }
+    this.settleInvitation();
+    if (!grant?.searchId || grant.retry) this.invalidateGrant();
+  }
+  settleInvitation() {
+    if (this.invitation.urgent && this.invitation.step === this.steps) this.detachedRepeatStep = this.steps;
+    this.invitation = null;
+    this.ignoreStreak++;
+    this.noticeCooldown = this.deadlineStep + Math.min(32, 8 * 2 ** (this.ignoreStreak - 1));
+    this.urgentCooldown = this.deadlineStep + URGENT_GAP;
+  }
   resetFoldRejections() {
+    this.resetIgnores();
+    this.postFoldUntil = this.exchangeTokens = 0;
+    this.resetRejectionCounters();
+  }
+  resetRejectionCounters() {
     this.turnFoldRejections = 0;
     this.consecutiveFoldRejections = 0;
     this.foldPausedForTurn = false;
     this.foldCooldownUntilStep = 0;
   }
+  // Deadlines include detached exchanges. Keep the callback clock separate
+  // for read feedback and the one urgent repeat per observed step or turn.
+  get deadlineStep() {
+    return this.steps + this.detachedSteps;
+  }
+  advanceClock(session, groups, rejectingSeq) {
+    const from = this.clockSeq ?? session.seq;
+    for (const g of groups) {
+      if (g.start < from || g.kind !== "work" || session.eventAt(g.start).type !== "assistant/message") continue;
+      if (!g.settled && g.start !== rejectingSeq) {
+        this.clockSeq = g.start;
+        return;
+      }
+      if (!this.observedAssistants.delete(g.start)) this.detachedSteps++;
+    }
+    this.clockSeq = session.seq;
+    this.observedAssistants.clear();
+  }
   foldPaused() {
-    return this.foldPausedForTurn || this.steps < this.foldCooldownUntilStep;
+    return this.foldPausedForTurn || this.deadlineStep < this.foldCooldownUntilStep;
   }
   recordFoldRejection(reason, alreadyPaused = false) {
     this.turnFoldRejections++;
@@ -12285,13 +12643,13 @@ var PenroSessionController = class {
     if (!alreadyPaused) {
       if (/shadow backup is full|unavailable session archive/i.test(reason)) {
         this.foldPausedForTurn = true;
-        this.foldCooldownUntilStep = this.steps + 12;
+        this.foldCooldownUntilStep = this.deadlineStep + 12;
       } else if (this.turnFoldRejections >= 2 || this.consecutiveFoldRejections >= 3) {
         this.foldPausedForTurn = true;
         if (this.consecutiveFoldRejections >= 3)
-          this.foldCooldownUntilStep = this.steps + Math.min(32, 8 * (this.consecutiveFoldRejections - 1));
+          this.foldCooldownUntilStep = this.deadlineStep + Math.min(32, 8 * (this.consecutiveFoldRejections - 1));
       }
-      if (this.foldPausedForTurn) this.invalidateGrant();
+      if (this.foldPausedForTurn) this.revokeGrant();
     }
     try {
       this.engine.recordDecision(this.state, {
@@ -12307,6 +12665,9 @@ var PenroSessionController = class {
   }
   onSurfaceChanged() {
     this.invalidateGrant();
+    this.resetUsageBaseline();
+  }
+  resetUsageBaseline() {
     this.latest = 0;
     this.latestFromUsage = false;
     this.latestSurfaceGen = void 0;
@@ -12330,7 +12691,7 @@ var PenroSessionController = class {
     this.foldCooldownUntilStep = 0;
     const delta = Number.isFinite(info.afterTokens) && Number.isFinite(info.beforeTokens) ? info.afterTokens - info.beforeTokens : info.summaryTokens - info.removedTokens;
     this.rebaseSurface(delta, session);
-    const groups = groupsOf(this.engine, session, this.pairing);
+    const groups = groupsOf(this, session);
     const activeUserSeq2 = groups.findLast((g) => g.kind === "user")?.start;
     const done = activeUserSeq2 !== void 0 && info.chunkEnd < activeUserSeq2;
     const inv = inventoryContext(groups);
@@ -12350,13 +12711,20 @@ var PenroSessionController = class {
     }
   }
   observe(event, session) {
-    if (event.type === "turn/start") this.recalledThisTurn.clear();
+    if (this.session?.deref() !== session) return;
+    if (event.type === "turn/start") {
+      this.recalledThisTurn.clear();
+      this.requestUser = void 0;
+      this.resetIgnores();
+    }
     if (paused(this.state)) {
       this.cancelCorrection();
       this.invalidateGrant();
       return;
     }
     if (this.pendingCorrection && event.type !== "tool/result") this.flushCorrection(session, event);
+    const pending = this.invitation ?? this.grant;
+    if (event.type === "step/end" && this.steps > pending?.step) this.afterStep();
     if (event.type === "turn/start") {
       this.turnFoldRejections = 0;
       this.foldPausedForTurn = false;
@@ -12377,9 +12745,17 @@ var PenroSessionController = class {
         if (!step.remaining.size) this.observeReads(step.messages, step.step, session);
       }
       this.flushCorrection(session, event);
+      if (this.steps > pending?.step && event.seq >= pending.end && this.pairing.after(session, event.seq)) this.afterStep();
     }
     if (event.type !== "assistant/message") return;
-    const u = event.data.usage;
+    if (Number.isSafeInteger(event.seq) && this.clockSeq != null) {
+      if (event.seq < this.clockSeq || this.observedAssistants.has(event.seq)) return;
+      this.observedAssistants.add(event.seq);
+    }
+    this.implicitUsageRoute ??= this.routeKey;
+    const source = event.data.message?.source;
+    const usageRoute = source ? routeKeyOf(source.provider, source.model) : event.seq == null && !event.data.message && this.implicitUsageRoute;
+    const u = usageRoute === this.routeKey ? event.data.usage : void 0;
     this.lastOutputTokens = Number.isFinite(u?.outputTokens) && u.outputTokens > 0 ? Math.round(u.outputTokens) : void 0;
     if (this.grant && this.requestGeneration !== session?.surface?.contentGeneration) this.onSurfaceChanged();
     if (u) {
@@ -12450,69 +12826,97 @@ var PenroSessionController = class {
   markBridge(session) {
     markBridge(this, session);
   }
-  notice(agent, options) {
+  notice(agent, options = {}) {
     const session = agent.session;
     this.configure(agent, options);
+    this.implicitUsageRoute ??= this.routeKey;
     if (paused(this.state) || bridgeRoutes.get(session)?.has(this.routeKey)) {
       this.invalidateGrant();
       return;
     }
     if (this.latest > 0 && this.latestSurfaceGen !== session.surface.contentGeneration) this.onSurfaceChanged();
-    if (this.foldPaused()) {
-      this.invalidateGrant();
-      return;
-    }
-    if (this.requestSeq === session.seq && this.requestGeneration === session.surface.contentGeneration)
+    if (!this.foldPaused() && this.requestSeq === session.seq && this.requestGeneration === session.surface.contentGeneration)
       return this.grant?.notice;
-    const measurement = this.engine.ctx.tokenMeter.measure(session);
-    const groups = groupsOf(this.engine, session, this.pairing, measurement);
+    const measurement = this.measure(session, this);
+    const groups = groupsOf(this, session, measurement);
+    this.advanceClock(session, groups);
     if (hasActiveMirroredBridgeCall(session, groups, options)) {
       markBridge(this, session);
       return;
     }
-    const prior = this.requestGeneration === session.surface.contentGeneration ? this.grant : null;
+    const user = activeUserSeq(groups);
+    if (user != null && (this.requestSeq >= 0 || this.requestUser != null) && user !== this.requestUser) {
+      this.turnFoldRejections = 0;
+      this.foldPausedForTurn = false;
+      this.resetIgnores();
+      this.policy.onUserTurn();
+      this.invalidateGrant();
+    }
+    this.requestUser = user;
+    const sameSurface = this.requestSeq >= 0 && this.requestGeneration === session.surface.contentGeneration;
+    const prior = sameSurface ? this.grant : null;
+    const last = groups.findLast((g) => g.kind === "work" || g.kind === "user" && g.genuineUser);
+    const work = last?.kind === "work" && last.start >= (this.invitation?.end ?? this.requestSeq) ? last : void 0;
+    if (sameSurface && !work && this.requestStep === this.steps) return;
+    if (work && !work.settled) return;
+    if (this.foldPaused()) {
+      if (work && this.invitation?.searchAttempted) this.settleInvitation();
+      this.revokeGrant();
+      return;
+    }
+    const retry = !!(prior && work && work.start === prior.retryStep && (!prior.searchId || successfulSearch(session, work, prior.searchId)));
+    let repeat;
+    if ((prior || this.invitation) && work) {
+      if (this.noticeDelivered && !this.invitation.searchAttempted && prior?.step === this.steps && prior.decision.urgent && work.complete && work === groups.at(-1) && !prior.retry && prior.retryStep == null && this.detachedRepeatStep !== this.steps) {
+        repeat = this.invitation;
+        this.detachedRepeatStep = this.steps;
+      } else this.afterStep();
+    }
     this.grant = null;
     this.requestSeq = session.seq;
+    this.requestStep = this.steps;
     this.requestGeneration = session.surface.contentGeneration;
+    try {
+      return this.offer(agent, options, groups, measurement.totalTokens, { prior, retry, repeat });
+    } finally {
+      if (repeat && this.invitation === repeat) this.settleInvitation();
+    }
+  }
+  offer(agent, options, groups, measured, { prior, retry, repeat }) {
+    const { session } = agent;
     if (!groups.some((g) => g.complete && (g.kind === "work" || g.kind === "summary"))) return;
-    const user = activeUserSeq(groups);
-    const measured = measurement.totalTokens;
     const pressure = Math.max(this.latest, measured);
     this.state.peakTokens = Math.max(this.state.peakTokens ?? 0, pressure);
-    const decision = this.policy.decide(groups, pressure);
-    this.l3SinceAttach.evaluations++;
-    const last = groups.at(-1);
-    const followsRetryStep = prior && last?.complete && last.start === prior.retryStep && prior.user === user && prior.session.deref() === session && prior.provider === options.provider && prior.window === this.contextWindow;
-    const retry = !decision.shouldNotify || !!followsRetryStep;
-    if (retry) {
-      if (!followsRetryStep || prior.retry) return;
-    }
-    const allowed2 = new Set(retry ? decision.authorizedIds.filter((id2) => prior.spans.has(id2)) : decision.authorizedIds);
-    const eligible = groups.filter((g) => g.complete && g.kind !== "user" && allowed2.has(g.id));
-    if (!eligible.length) return;
-    if (retry && (eligible.length !== prior.spans.size || eligible.some((g) => prior.spans.get(g.id) !== g.seqs.join(",")))) return;
-    const ranges = [];
-    let previous;
-    for (const g of groups) {
-      if (!g.complete || g.kind === "user" || !allowed2.has(g.id)) {
-        previous = null;
-        continue;
-      }
-      const prev = ranges.at(-1);
-      if (prev && previous === prev.last && g.kind === prev.last.kind) {
-        prev.groups.push(g);
-        prev.last = g;
-        prev.tokens += g.tokens;
-      } else ranges.push({ first: g, last: g, tokens: g.tokens, groups: [g] });
-      previous = g;
-    }
     const id = "00000000-0000-0000-0000-000000000000";
     const directory4 = `<penro_directory>
 - a [1 tok] \u2192 fold:${id}#L1-L1
 </penro_directory>`;
-    const minCheckpointTokens = this.engine.ctx.tokenMeter.estimateMessage(foldCheckpoint(this.pairing, id, "a", directory4));
-    const foldable = ranges.filter(({ tokens }) => tokens - minCheckpointTokens >= minimumSaving(tokens));
+    const minimum = this.engine.ctx.tokenMeter.estimateMessage(foldCheckpoint(this.pairing, id, "a", directory4));
+    const profitable = (range) => range.tokens - minimum >= minimumSaving(range.tokens);
+    const boundary = groups.findLast((g) => g.kind === "user");
+    if (boundary) {
+      const completed = foldRanges(groups, (g) => g.kind === "work" && g.start < boundary.start);
+      for (const range of completed) {
+        if (!profitable(range)) for (const g of range.groups) g.foldable = false;
+      }
+    }
+    const quiet = this.deadlineStep < Math.max(this.noticeCooldown, this.postFoldUntil);
+    const allowUrgent = this.deadlineStep >= this.urgentCooldown;
+    const repeatSpent = !repeat && this.detachedRepeatStep === this.steps;
+    const minimumRelief = retry && prior.bypass ? prior.minimumRelief : this.deadlineStep < this.postFoldUntil ? this.exchangeTokens + MIN_URGENT_RELIEF : 0;
+    const decision = this.policy.decide(groups, pressure, { quiet, allowUrgent, minimumRelief, deferNotice: true });
+    this.l3SinceAttach.evaluations++;
+    if (prior?.retryStep != null && (!retry || prior.retry)) return;
+    if (!retry && (!decision.shouldNotify || !allowUrgent || (decision.urgent ? repeatSpent : quiet))) return;
+    const allowed2 = new Set(retry ? decision.authorizedIds.filter((id2) => prior.spans.has(id2)) : decision.authorizedIds);
+    const eligible = groups.filter((g) => g.complete && g.kind !== "user" && allowed2.has(g.id));
+    if (!eligible.length) return;
+    if (retry && (eligible.length !== prior.spans.size || eligible.some((g) => prior.spans.get(g.id) !== g.seqs.join(",")))) return;
+    const foldable = foldRanges(groups, (g) => allowed2.has(g.id)).filter(profitable);
     if (!foldable.length) return;
+    const bypass2 = minimumRelief > 0 && (decision.urgent || retry && prior.bypass);
+    const programOnly = ptcOnly(this.engine, agent, options.tools);
+    if (bypass2 && programOnly) return;
     const headroom = Math.max(0, Math.round((this.policy.cfg.usableWindow - pressure) / 1e3));
     const removable = retry ? prior.decision.removableTokens : decision.removableTokens;
     const render2 = (shown2) => {
@@ -12520,17 +12924,18 @@ var PenroSessionController = class {
       const target = Math.max(1, Math.round(Math.min(removable, shownTokens) / 1e3));
       const guidance = [
         decision.urgent && "Low headroom (~" + headroom + "K before limit). Fold now.",
-        decision.foldOnlyAuthorized && (shown2.some(({ first, last: last2 }) => first.kind === "summary" && first !== last2) ? "Merge adjacent summaries within a listed xA..xB range into one current-state summary." : "Condense verbose listed summary entries (x*) individually; do not merge separate entries across user turns."),
+        bypass2 && `Save at least ${MIN_URGENT_RELIEF} net tokens after the fold call and result.`,
+        decision.foldOnlyAuthorized && (shown2.some(({ first, last }) => first.kind === "summary" && first !== last) ? "Merge adjacent summaries within a listed xA..xB range into one current-state summary." : "Condense verbose listed summary entries (x*) individually; do not merge separate entries across user turns."),
         !decision.urgent && !decision.foldOnlyAuthorized && "Aim to save ~" + target + "K net; skip if finishing soon or too little is obsolete.",
         "Protected tail: " + (decision.protectedTailStartId ?? "latest request and recent tools") + ".",
         `Submit 1\u2013${MAX_FOLD_CHANGES} changes in one call.`,
-        ptcOnly(this.engine, agent, options?.tools) ? "Call run_code alone with only await tools.live_compact_context({action:'fold',changes:[{start_id,end_id,text}]}). Use tools.live_compact_context({action:'find',queries:[...]}) to inspect groups." : "Call live_compact_context alone with action='fold', changes=[{start_id,end_id?,text}]. Use find to inspect groups.",
+        programOnly ? "Call run_code alone with only await tools.live_compact_context({action:'fold',changes:[{start_id,end_id,text}]}). Use tools.live_compact_context({action:'find',queries:[...]}) to inspect groups." : "Call live_compact_context alone with action='fold', changes=[{start_id,end_id?,text}]. Use find to inspect groups.",
         'r=work; x=summary. Each listed entry is a separate surface block. For A..B pass {"start_id":"A","end_id":"B"}. For a single ID omit end_id. Never span across entries or user/protected turns. Select multiple entries in listed order without skipping an intervening listed entry of the same kind. Use text:null to delete an obsolete entry. To reconcile non-adjacent summaries, delete the earlier entry and put the reconciled text in the later entry in the same call.',
         this.policy.settings.preset === "experimental" && "For one summary only: correction:true appends a factual correction at the tail and preserves the original; override:true explicitly permits a non-shrinking in-place rewrite. Use only one mode per change.",
         this.tier.fidelityContract ? fidelityContract : "Preserve constraints, verbatim task codebooks/schemas/mappings, decisions, evidence, failures and next actions; never fabricate missing definitions."
       ].filter(Boolean).join("\n");
-      const entries = shown2.map(({ first, last: last2, tokens }) => {
-        const ids = first === last2 ? first.id : first.id + ".." + last2.id;
+      const entries = shown2.map(({ first, last, tokens }) => {
+        const ids = first === last ? first.id : first.id + ".." + last.id;
         const title = rangeTitle(first);
         return ids + " (" + tokens + " tokens, " + first.kind + (title ? ": " + title : "") + ")";
       });
@@ -12542,10 +12947,18 @@ var PenroSessionController = class {
       shown.pop();
       notice = render2(shown);
     }
+    if (bypass2) {
+      const relief = shown.reduce((sum, { first, tokens }) => {
+        const expected = first.kind === "summary" ? this.policy.est.expectedFoldOut(tokens) : this.policy.est.expectedSummaryOut(tokens);
+        return sum + Math.max(0, tokens - Math.max(minimum, expected));
+      }, 0);
+      if (relief < minimumRelief) return;
+    }
     const spans = /* @__PURE__ */ new Map();
     for (const range of shown)
       for (const g of range.groups) spans.set(g.id, g.seqs.join(","));
     const inRange = (id2) => spans.has(id2);
+    const silent = retry && prior.searchId && prior.decision.urgent;
     this.grant = {
       decision: {
         ...decision,
@@ -12554,20 +12967,34 @@ var PenroSessionController = class {
         authorizedSummaryIds: decision.authorizedSummaryIds.filter(inRange)
       },
       retry,
-      provider: options.provider,
+      bypass: bypass2,
+      minimumRelief,
+      step: this.steps,
+      end: session.seq,
+      provider: this.provider,
+      model: this.model,
       window: this.contextWindow,
-      user,
-      notice,
+      user: this.requestUser,
+      notice: silent ? void 0 : notice,
       allowed: new Set(spans.keys()),
       session: new WeakRef(session),
       spans
     };
+    if (silent) return;
+    this.invitation = { step: this.steps, end: session.seq, urgent: decision.urgent };
+    this.policy.onNoticeDelivered(decision);
     return notice;
   }
   async execute(args, exec) {
     const session = exec.agent.session;
+    const attachment = this.session;
     exec.signal?.throwIfAborted();
-    if (args.action === "fold" || args.action === "replace") this.l3SinceAttach.submissions++;
+    if (attachment?.deref() !== session) throw Error("No active Live Compact session");
+    if (args.action === "find" && this.invitation) this.invitation.searchAttempted = true;
+    if (args.action === "fold" || args.action === "replace") {
+      this.l3SinceAttach.submissions++;
+      if (this.grant && !this.invitation?.searchAttempted) this.invitation = null;
+    }
     if (this.sealed(exec)) throw Error("Fold must be called alone");
     if (isBridgeCallId(exec.callId) && ["read", "find"].includes(args.action)) markBridge(this, session);
     if (args.action === "read") {
@@ -12589,6 +13016,7 @@ var PenroSessionController = class {
         if (!origin) throw error;
         throw Error("Inherited archive unavailable: missing or unverifiable original, or invalid read range");
       }
+      if (attachment !== this.session) return page;
       if (this.policy.settings.preset === "latest") {
         if (source?.startsWith("ingress:")) this.recordReread(source);
         else if (source) this.recordArchiveMiss(source);
@@ -12602,7 +13030,7 @@ var PenroSessionController = class {
     }
     if (this.grant && this.requestGeneration !== session.surface.contentGeneration) this.onSurfaceChanged();
     if (args.action === "find") {
-      const groups2 = groupsOf(this.engine, session, this.pairing);
+      const groups2 = groupsOf(this, session);
       if (!Array.isArray(args.queries) || !args.queries.length || args.queries.length > 8 || args.queries.some((q) => typeof q !== "string" || !q.trim() || q.length > 512))
         throw Error("Expected 1\u20138 literal queries");
       const latest = groups2.findLastIndex((g) => g.kind === "user");
@@ -12625,8 +13053,10 @@ var PenroSessionController = class {
         throw Error(`${matches2.length} matches; refine the query to at most 20 current nodes.`);
       const active2 = groups2.at(-1);
       const outer = calls(active2?.messages[0]);
-      if (this.grant && outer.length === 1 && outer[0].id === (exec.rootCallId || exec.callId))
+      if (this.grant && outer.length === 1 && outer[0].id === (exec.rootCallId || exec.callId) && this.grant.retryStep == null && this.grant.session.deref() === session && !groups2.some((g) => g.kind === "work" && g.start >= this.grant.end && g.start < active2.start)) {
         this.grant.retryStep = active2.start;
+        this.grant.searchId = exec.callId;
+      }
       return truncated ? { matches: matches2, truncated: true, hint: "Showing first 20 matches; narrow queries to see more." } : { matches: matches2 };
     }
     if (!["fold", "replace"].includes(args.action) || !hybridSettings(this.engine.liveConfig).stageFold)
@@ -12638,28 +13068,28 @@ var PenroSessionController = class {
       this.recordFoldRejection("fold-paused", true);
       throw Error("Stage fold paused after repeated rejections; do not retry fold\u2014continue the task normally (automatic compaction remains active)");
     }
-    const groups = groupsOf(this.engine, session, this.pairing);
+    const groups = groupsOf(this, session);
     try {
       if (this.busy || this.pendingCorrection || this.state.opPin || this.state.maintenanceJob || this.engine.disposed)
         throw Error("Session busy");
       const outer = soloCall(this, groups, exec);
       if (Array.isArray(args.changes) && args.changes.some((change) => change?.correction === true)) {
-        const result = stageCorrection(this, groups, args.changes, exec, outer);
-        this.resetFoldRejections();
-        return result;
+        return stageCorrection(this, groups, args.changes, exec, outer);
       }
-      if (!this.grant || this.grant.session.deref() !== session || this.grant.user !== activeUserSeq(groups))
+      if (!this.grant || this.grant.session.deref() !== session || this.grant.user !== activeUserSeq(groups) || groups.some((g) => g.kind === "work" && g.start >= this.grant.end && g.start < outer.seq))
         throw Error("No current fold notice");
+      if (this.grant.bypass && (outer.nested || calls(groups.at(-1).messages[0])[0].name === "run_code")) {
+        this.invalidateGrant();
+        throw Error("Urgent post-fold relief requires a direct live_compact_context call");
+      }
       this.busy = true;
       try {
-        const result = await commit(this, groups, args.changes, exec, outer);
-        this.resetFoldRejections();
-        return result;
+        return await commit(this, groups, args.changes, exec, outer);
       } finally {
-        this.busy = false;
+        if (this.session === attachment) this.busy = false;
       }
     } catch (error) {
-      if (!exec.signal?.aborted) {
+      if (this.session === attachment && !exec.signal?.aborted) {
         if (error?.message === bridgeError) {
           try {
             this.engine.recordDecision(this.state, { phase: "stage-fold", result: "rejected", reason: bridgeError });
@@ -12668,8 +13098,10 @@ var PenroSessionController = class {
           throw error;
         }
         const active2 = groups.at(-1);
-        if (error?.message === "Fold must be called alone" && active2 && this.grant?.session.deref() === session && this.grant.user === activeUserSeq(groups) && trailingCall(session, active2, exec.rootCallId || exec.callId))
-          this.invalidateGrant();
+        if (trailingCall(session, active2, exec.rootCallId || exec.callId)) {
+          this.advanceClock(session, groups, active2.start);
+          if (error?.message === "Fold must be called alone" && this.grant?.session.deref() === session && this.grant.user === activeUserSeq(groups)) this.revokeGrant();
+        }
         this.recordFoldRejection(error?.message);
       }
       throw error;
@@ -12773,7 +13205,7 @@ function stageCorrection(controller, groups, changes, exec, outer) {
     exec.signal?.throwIfAborted();
     if (paused(controller.state) || engine2.appendOnlyGuard(agent) || engine2.standDown() || engine2.disposed || controller.state.opPin || controller.state.maintenanceJob || controller.policy.settings.preset !== "experimental" || generation !== session.surface.contentGeneration)
       throw Error("Inactive engine");
-    const current3 = groupsOf(engine2, session, pairing);
+    const current3 = groupsOf(controller, session);
     if (soloCall(controller, current3, exec).seq !== outer.seq || current3.find((g) => g.id === source.id)?.seqs.join(",") !== source.seqs.join(","))
       throw Error("Protected or stale range");
   });
@@ -12800,7 +13232,7 @@ function revivesTodo(updates, nodes, used) {
   return updates[0].open || updates.find((update) => !removed(update))?.open === true;
 }
 async function commit(controller, groups, changes, exec, outer) {
-  const { engine: engine2, pairing, grant, estimate } = controller;
+  const { engine: engine2, pairing, grant, estimate, session: attachment } = controller;
   const { agent } = exec, { session } = agent;
   if (!Array.isArray(changes) || !changes.length || changes.length > MAX_FOLD_CHANGES) {
     grant.retryStep = outer.seq;
@@ -12870,9 +13302,10 @@ async function commit(controller, groups, changes, exec, outer) {
     const message = foldCheckpoint(pairing, compactionId, text2 === null ? null : text2.trim(), dir.text);
     const tokens = (m) => engine2.ctx.tokenMeter.estimateMessage(m);
     const summaryTokens = tokens(message);
-    const removedTokens = dir.metadata.messages.reduce((n, m) => n + tokens(m), 0);
-    const removedSummaryTokens = span.filter((g) => g.kind === "summary").reduce((n, g) => n + tokens(g.messages[0]), 0);
-    const price = { shadowedRange: { start: start2, end }, shadowedSeqs: seqs, shadowedTokenCount: removedTokens };
+    const shadowedTokenCount = dir.metadata.messages.reduce((n, m) => n + tokens(m), 0);
+    const removedTokens = span.reduce((n, g) => n + g.tokens, 0);
+    const removedSummaryTokens = span.filter((g) => g.kind === "summary").reduce((n, g) => n + g.tokens, 0);
+    const price = { shadowedRange: { start: start2, end }, shadowedSeqs: seqs, shadowedTokenCount };
     const observation = {
       kind: text2 === null ? "delete" : removedSummaryTokens ? "fold" : "append",
       removedTokens,
@@ -12918,12 +13351,12 @@ async function commit(controller, groups, changes, exec, outer) {
   const transferred = controller.policy.settings.preset !== "paper-v1" && primary?.onlySummaries && deleted.length && deleted.every((plan) => plan.onlySummaries) ? [primary, ...deleted] : [];
   const rejectsSaving = (selected) => {
     const removed = selected.reduce((sum, plan) => sum + plan.observation.removedTokens, 0);
-    const retained = selected.reduce((sum, plan) => sum + plan.observation.summaryTokens, 0);
-    return removed - retained < minimumSaving(removed);
+    return selected.reduce((sum, plan) => sum + plan.saving, 0) < minimumSaving(removed);
   };
   for (const plan of plans) {
     const { removedTokens, summaryTokens } = plan.observation;
-    if (!Number.isSafeInteger(removedTokens) || !Number.isSafeInteger(summaryTokens) || summaryTokens <= 0 || !plan.override && !transferred.includes(plan) && rejectsSaving([plan])) {
+    plan.saving = removedTokens - summaryTokens;
+    if (!Number.isSafeInteger(plan.price.shadowedTokenCount) || plan.price.shadowedTokenCount <= 0 || !Number.isSafeInteger(removedTokens) || removedTokens <= 0 || !Number.isSafeInteger(summaryTokens) || summaryTokens <= 0 || !plan.override && !transferred.includes(plan) && rejectsSaving([plan])) {
       grant.retryStep = outer.seq;
       throw Error("Insufficient net saving");
     }
@@ -12937,17 +13370,40 @@ async function commit(controller, groups, changes, exec, outer) {
     grant.retryStep = outer.seq;
     throw Error(boundaryError);
   }
+  const saved = plans.reduce((sum, plan) => sum + plan.saving, 0);
+  const result = { folded: plans.map((p) => p.target) };
+  const callTokens = groups.at(-1).tokens || estimate(JSON.stringify({ action: "fold", changes }));
+  const receiptTokens = engine2.ctx.tokenMeter.estimateMessage({
+    role: "tool",
+    source: { kind: "tool", callId: outer.outerId },
+    toolCallId: outer.outerId,
+    content: [{ type: "text", text: JSON.stringify(result) }],
+    isError: false
+  });
+  if (!Number.isSafeInteger(receiptTokens) || receiptTokens < 1) throw Error("Invalid fold receipt price");
+  const exchangeTokens = callTokens + receiptTokens;
+  if (grant.bypass && (!Number.isSafeInteger(saved - exchangeTokens) || saved - exchangeTokens < MIN_URGENT_RELIEF)) {
+    grant.retryStep = outer.seq;
+    throw Error("Insufficient net saving after fold exchange");
+  }
   delete grant.retryStep;
   let beforeMeasured;
   exec.signal?.throwIfAborted();
+  for (const plan of plans) {
+    plan.message = pairing.createUserMessage({
+      content: plan.message.content,
+      source: { ...plan.message.source, foldTokenDelta: plan.saving }
+    });
+  }
   const items = plans.map(({ target, dir }) => ({ target, text: dir.transcript, extra: dir.metadata }));
   archiveBatch(engine2, agent, items, () => {
     exec.signal?.throwIfAborted();
     if (paused(controller.state) || engine2.appendOnlyGuard(agent) || engine2.standDown() || engine2.disposed || controller.state.opPin || controller.state.maintenanceJob || grant !== controller.grant) throw Error("Inactive engine");
-    const currentOuter = soloCall(controller, groupsOf(engine2, session, pairing), exec);
+    const current3 = controller.measure(session, grant);
+    const currentOuter = soloCall(controller, groupsOf(controller, session, current3), exec);
     if (currentOuter.seq !== outer.seq) throw Error("Fold must be called alone");
     for (const plan of plans) plan.verify();
-    beforeMeasured = engine2.ctx.tokenMeter.measure(session).totalTokens;
+    beforeMeasured = current3.totalTokens;
   });
   const callOutputTokens = controller.lastOutputTokens;
   controller.lastOutputTokens = void 0;
@@ -12957,33 +13413,204 @@ async function commit(controller, groups, changes, exec, outer) {
       observation.compactionOutputTokens = Math.max(1, Math.round(callOutputTokens * summaryTextTokens / totalTextTokens));
   }
   if (outer.nested) controller.sealedOuterIds.add(outer.outerId);
-  for (const { message, price, observation } of plans) {
+  for (const { message, price } of plans) {
     const { start: start2, end } = price.shadowedRange;
     const event = session.append("compaction/prune", price);
     session.append("user/message", message, {
       surfaceOp: { op: "replace", startSeq: start2, endSeq: end },
       sourceEventSeqs: [event.seq, ...price.shadowedSeqs]
     });
-    controller.policy.onCompacted(observation);
-    if (observation.kind === "delete") controller.state.foldDeleteCount = (controller.state.foldDeleteCount ?? 0) + 1;
   }
-  const saved = plans.reduce((sum, plan) => sum + plan.observation.removedTokens - plan.observation.summaryTokens, 0);
-  controller.state.peakTokens = Math.max(controller.state.peakTokens ?? 0, beforeMeasured);
-  controller.state.foldSavedTokens = (controller.state.foldSavedTokens ?? 0) + Math.max(0, saved);
-  try {
-    const afterMeasured = engine2.ctx.tokenMeter.measure(session).totalTokens;
-    controller.rebaseSurface(afterMeasured - beforeMeasured, session);
-  } catch {
-    controller.onSurfaceChanged();
-    engine2.ctx.logger?.warn?.("Live Compact could not measure the fold");
+  if (controller.session === attachment) {
+    for (const { observation } of plans) {
+      controller.policy.onCompacted(observation);
+      if (observation.kind === "delete") controller.state.foldDeleteCount = (controller.state.foldDeleteCount ?? 0) + 1;
+    }
+    controller.resetFoldRejections();
+    controller.clockSeq = session.seq;
+    controller.observedAssistants.clear();
+    controller.postFoldUntil = controller.deadlineStep + POST_FOLD_GAP;
+    controller.exchangeTokens = exchangeTokens;
+    controller.state.peakTokens = Math.max(controller.state.peakTokens ?? 0, beforeMeasured);
+    controller.state.foldSavedTokens = (controller.state.foldSavedTokens ?? 0) + Math.max(0, saved);
+    try {
+      const afterMeasured = controller.measure(session, grant).totalTokens;
+      controller.rebaseSurface(afterMeasured - beforeMeasured, session);
+    } catch {
+      controller.onSurfaceChanged();
+      engine2.ctx.logger?.warn?.("Live Compact could not measure the fold");
+    }
   }
   await engine2.ctx.sessions.flush(session);
+  if (controller.session !== attachment) return result;
   for (const { target, observation } of plans)
     controller.log("stage-fold", { target, ...observation, kind: "stage-fold" });
-  return { folded: plans.map((p) => p.target) };
+  return result;
 }
 function hasBridgeRoute(session, route) {
   return bridgeRoutes.get(session)?.has(route) ?? false;
+}
+
+// src/upstream/penro-subagents.js
+var FIRST_LIMIT = 256;
+var HISTORY_LIMIT = 4096;
+var unavailable2 = { state: "unavailable" };
+function sameChild(header, parentId, child) {
+  return header?.origin === "subagent" && header.id === child.id && header.parentSession === parentId && header.id !== parentId && header.createdAt === child.createdAt;
+}
+function firstRecord(session, events, classify) {
+  if (session.header.isSeeded || session.inheritedEventCount) return { state: "inherited" };
+  const end = Math.min(events.length, FIRST_LIMIT);
+  const result = firstStepFromHistory({ ...session, seq: end }, events.slice(0, end), classify);
+  return result.state === "pending" && events.length > end ? unavailable2 : result;
+}
+function prefixInspector(classify) {
+  const live = /* @__PURE__ */ new WeakMap(), stores = /* @__PURE__ */ new WeakMap(), residents = /* @__PURE__ */ new WeakMap();
+  async function readStored(storage, snapshot, child, project) {
+    const { header, revision } = snapshot;
+    let store = stores.get(storage);
+    if (!store) stores.set(storage, store = { views: /* @__PURE__ */ new Map(), first: /* @__PURE__ */ new WeakMap() });
+    const cache = child ? store.first : store.views;
+    const key = child ?? header.id;
+    const previous = cache.get(key);
+    if (revision != null && previous?.revision === revision && previous.createdAt === header.createdAt && previous.parent === header.parentSession && previous.seeded === header.isSeeded && previous.origin === header.origin)
+      return previous.result;
+    const result = (async () => {
+      const reader = await storage.open(header.id, "read");
+      try {
+        const current3 = reader.header;
+        if (current3?.id !== header.id || current3.createdAt !== header.createdAt || current3.origin !== header.origin || current3.parentSession !== header.parentSession || current3.isSeeded !== header.isSeeded) return null;
+        const limit = child ? FIRST_LIMIT : HISTORY_LIMIT;
+        const { events } = await reader.read(0, limit + 1);
+        const session = {
+          id: current3.id,
+          header: current3,
+          inheritedEventCount: reader.inheritedEventCount,
+          seq: events.length,
+          readEvents: async (from, to) => events.slice(from, to)
+        };
+        return await project(session, events, events.length > limit);
+      } finally {
+        await reader.close();
+      }
+    })();
+    if (revision != null) {
+      cache.set(key, {
+        revision,
+        createdAt: header.createdAt,
+        parent: header.parentSession,
+        seeded: header.isSeeded,
+        origin: header.origin,
+        result
+      });
+      if (!child && cache.size > 16) cache.delete(cache.keys().next().value);
+    }
+    try {
+      const value = await result;
+      if (!value && cache.get(key)?.result === result) cache.delete(key);
+      return value;
+    } catch (error) {
+      if (cache.get(key)?.result === result) cache.delete(key);
+      throw error;
+    }
+  }
+  async function childRecord(engine2, parentId, child) {
+    const session = engine2.hostService("sessions")?.get?.(child.id) ?? engine2.hostService("agents")?.get?.(child.id)?.session;
+    if (session) {
+      if (!sameChild(session.header, parentId, child) || !Number.isSafeInteger(session.seq) || session.seq < 0)
+        return unavailable2;
+      const prior = live.get(session);
+      if (prior && session.seq >= prior.end && (prior.end === session.seq || prior.record.state !== "pending"))
+        return prior.record;
+      const end = Math.min(session.seq, FIRST_LIMIT + 1);
+      const events = session.readEvents ? await session.readEvents(0, end) : session.snapshotEvents().slice(0, end);
+      if (session.seq < end || events.length !== end || !sameChild(session.header, parentId, child)) return unavailable2;
+      const record2 = firstRecord({ header: session.header, inheritedEventCount: session.inheritedEventCount, seq: end }, events, classify);
+      live.set(session, { end, record: record2 });
+      return record2;
+    }
+    const storage = engine2.hostService("sessionPersistence");
+    const snapshot = await storage?.stat?.(child.id);
+    if (!sameChild(snapshot?.header, parentId, child) || snapshot.formatStatus === "migration-required") return unavailable2;
+    return await readStored(storage, snapshot, child, (session2, events) => firstRecord(session2, events, classify)) ?? unavailable2;
+  }
+  async function children(engine2, parentId, catalog) {
+    const entries = [...catalog.values()];
+    const rows = new Array(entries.length);
+    let next = 0;
+    async function worker() {
+      while (next < entries.length) {
+        const index = next++, child = entries[index];
+        let record2 = unavailable2;
+        try {
+          record2 = await childRecord(engine2, parentId, child);
+        } catch {
+        }
+        rows[index] = { name: child.name, ...record2 };
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, entries.length) }, worker));
+    return rows;
+  }
+  async function summarize2(engine2, session) {
+    const state = { key: session.id };
+    bindStats(state, session, classify);
+    if (!await restoreStats(state, session, engine2.ctx.tokenMeter)) return null;
+    const savedByLayer = {
+      offloads: state.ingressSavedTokens ?? 0,
+      cuts: state.cutSavedTokens ?? 0,
+      folds: state.foldSavedTokens ?? 0
+    };
+    return { catalog: state.statsPrefix.children, view: {
+      ...state.statsPrefix.afterCompact && { afterCompact: state.statsPrefix.afterCompact },
+      ...dockStatistics(state, session, true, true),
+      sessionTotals: true,
+      offloads: state.ingressOffloadCount ?? 0,
+      cuts: state.localCutCount ?? 0,
+      folds: state.stageFoldCount ?? 0,
+      nativeCompactions: state.nativeCompactions ?? 0,
+      peakTokens: state.peakTokens,
+      savedByLayer,
+      savedTokens: savedByLayer.offloads + savedByLayer.cuts + savedByLayer.folds,
+      cacheHitRate: state.promptTokens ? state.cacheReads / state.promptTokens : null,
+      cacheReadTokens: state.promptTokens ? state.cacheReads : null,
+      measuredPromptTokens: state.promptTokens || null
+    } };
+  }
+  async function present2(engine2, id, result, enabled, includeChildren = false) {
+    if (!result) return null;
+    const view2 = result.view ? { ...result.view } : { firstStepPrefix: result.first, partial: true };
+    if (!enabled) delete view2.afterCompact;
+    view2.firstStepPrefixEnabled = enabled;
+    if (!enabled && view2.firstStepPrefix?.state !== "observed") {
+      delete view2.firstStepPrefix;
+      delete view2.childCount;
+    }
+    if (includeChildren && view2.childCount) view2.children = await children(engine2, id, result.catalog);
+    return view2;
+  }
+  async function history(engine2, storage, snapshot, enabled, includeChildren) {
+    const result = await readStored(storage, snapshot, null, (session, events, truncated) => truncated ? { first: firstRecord(session, events, classify) } : summarize2(engine2, session));
+    return present2(engine2, snapshot.header.id, result, enabled, includeChildren);
+  }
+  async function resident(engine2, session, enabled) {
+    const { seq, header, inheritedEventCount } = session;
+    if (!Number.isSafeInteger(seq) || seq < 0 || typeof session.readEvents !== "function") return null;
+    const previous = residents.get(session);
+    const { createdAt, parentSession, isSeeded } = header;
+    if (previous?.seq === seq && previous.inheritedEventCount === inheritedEventCount && previous.createdAt === createdAt && previous.parentSession === parentSession && previous.isSeeded === isSeeded)
+      return present2(engine2, session.id, await previous.result, enabled);
+    const result = (async () => {
+      if (seq <= HISTORY_LIMIT) return summarize2(engine2, session);
+      const events = await session.readEvents(0, FIRST_LIMIT + 1);
+      return events.length === FIRST_LIMIT + 1 ? { first: firstRecord(session, events, classify) } : null;
+    })().catch(() => null);
+    residents.set(session, { seq, createdAt, parentSession, isSeeded, inheritedEventCount, result });
+    const value = await result;
+    if (!value && residents.get(session)?.result === result) residents.delete(session);
+    return present2(engine2, session.id, value, enabled);
+  }
+  return { children, history, resident };
 }
 
 // src/upstream/penro-ingress.js
@@ -13184,7 +13811,19 @@ function pressureCandidate(exec, result, text2, dispatches) {
   }
   return pending.size === 0;
 }
+var metricsByRoot = /* @__PURE__ */ new Map();
+function pendingIngressMetrics() {
+  return metricsByRoot.get(shadowDirectory3());
+}
 function offload(engine2, exec, result, controller, settings) {
+  if (pendingIngressMetrics()) return;
+  const plan = prepareOffload(engine2, exec, result, controller, settings);
+  if (!plan) return;
+  const { agent } = exec;
+  if (archiveIngress(agent.session, plan.archive, () => engine2.shadowProtection(controller.state, agent.session)))
+    return plan.publish();
+}
+function prepareOffload(engine2, exec, result, controller, settings) {
   if (paused(controller.state)) return;
   const { name, callId, agent } = exec;
   const dispatches = name === "run_code" ? ptcDispatches(agent?.session, callId) : [];
@@ -13197,10 +13836,13 @@ function offload(engine2, exec, result, controller, settings) {
   const policy = controller.policy;
   const cw = controller.cacheWriteMultiplier ?? 1;
   const readCap = POLICY_PRIORS.DEFAULT_READ_HARD_CAP;
+  const large = text2.length > 2e5;
+  const request = controller.state?.guardedRequest;
+  const latest = controller.latest || (request && !read && !large ? engine2.ctx.tokenMeter.measure(agent.session).totalTokens : 0);
   const base = read ? readCap : computeBashIngressThreshold(
     controller.rates,
     cw,
-    controller.latest,
+    latest,
     policy.getCarrySteps(),
     POLICY_PRIORS.DEFAULT_PREVIEW_TOKENS,
     policy.getOffloadPrior(),
@@ -13208,8 +13850,6 @@ function offload(engine2, exec, result, controller, settings) {
   );
   const dynamicThreshold = result.isError ? Math.max(POLICY_PRIORS.ERROR_INGRESS_FLOOR_TOKENS, base) : base;
   const threshold = settings.ingressMinTokens > 0 ? Math.max(dynamicThreshold, settings.ingressMinTokens) : dynamicThreshold;
-  const large = text2.length > 2e5;
-  const request = controller.state?.guardedRequest;
   const candidate = request && !large && !read && policy.settings.preset === "latest" && pressureCandidate(exec, result, text2, dispatches);
   engine2.observeIngress?.(
     threshold,
@@ -13240,7 +13880,7 @@ function offload(engine2, exec, result, controller, settings) {
   const priced = large || read || total > threshold && shouldOffloadMeasuredIngress(
     controller.rates,
     cw,
-    controller.latest,
+    latest,
     policy.getCarrySteps(),
     total,
     cost,
@@ -13249,28 +13889,42 @@ function offload(engine2, exec, result, controller, settings) {
     bodyTokens
   );
   if (!priced && (!candidate || total < 2 * measuredPreviewFloorBase(cost, bodyTokens) || !engine2.avoidsGuardedPressure(agent, request, total, cost))) return;
-  try {
-    archive(engine2, agent, target, text2, {
-      lengths: blocks.map((b) => b.text.length),
-      resultFrom: agent.session.seq,
-      previewSha256: createHash6("sha256").update(preview).digest("hex")
-    });
-  } catch (error) {
-    if (error.code === "EEXIST") return;
-    throw error;
-  }
-  controller.pending.set(target, policy.settings.preset === "experimental" ? policy.registerOffload() : controller.steps);
-  if (policy.settings.preset === "experimental")
-    while (controller.pending.size > MAX_TRACKED_OFFLOADS)
-      controller.pending.delete(controller.pending.keys().next().value);
-  controller.log("ingress-offload", {
+  if (!text2.isWellFormed()) return;
+  const extra = {
+    lengths: blocks.map((b) => b.text.length),
+    resultFrom: agent.session.seq,
+    previewSha256: createHash6("sha256").update(preview).digest("hex")
+  };
+  const details = {
     target,
     ingressSavedTokens: total - cost,
     ...!priced ? { reason: "append-only-pressure" } : {}
-  });
+  };
+  const current3 = () => !exec.signal?.aborted && !paused(controller.state) && controller.policy === policy && !controller.sealed(exec);
   return {
-    kind: "accept",
-    content: [{ type: "text", text: preview }, ...result.content.filter((b) => b.type !== "text")]
+    archive: { target, body: text2, extra },
+    details,
+    current: current3,
+    publish(record2) {
+      if (!current3()) return;
+      controller.pending.set(target, policy.settings.preset === "experimental" ? policy.registerOffload() : controller.steps);
+      if (policy.settings.preset === "experimental")
+        while (controller.pending.size > MAX_TRACKED_OFFLOADS)
+          controller.pending.delete(controller.pending.keys().next().value);
+      const metrics = controller.log("ingress-offload", details, record2);
+      if (metrics) {
+        const root2 = shadowDirectory3();
+        metricsByRoot.set(root2, metrics);
+        const clear = () => {
+          if (metricsByRoot.get(root2) === metrics) metricsByRoot.delete(root2);
+        };
+        metrics.then(clear, clear);
+      }
+      return {
+        kind: "accept",
+        content: [{ type: "text", text: preview }, ...result.content.filter((b) => b.type !== "text")]
+      };
+    }
   };
 }
 
@@ -13336,9 +13990,22 @@ function ownsAutomatic(engine2, agent, session = agent?.session) {
 function owns(engine2, agent) {
   return ownsProvider(engine2, agent, activeCompaction(agent));
 }
+function attachedTo(state, session) {
+  return (!state?.statsPrefix || state.statsPrefix.session.deref() === session) && (!state?.penro?.session || state.penro.session.deref() === session);
+}
+function currentAgent(engine2, agent, pairing) {
+  const session = agent?.session;
+  if (!session?.id) return false;
+  const state = engine2.sessionState?.get(session.id);
+  if (!attachedTo(state, session)) return false;
+  const live = pairing.liveAgent(state);
+  if (live && original(live) !== original(agent)) return false;
+  const registered = engine2.hostService?.("agents")?.get?.(session.id);
+  return !registered || original(registered) === original(agent);
+}
 function register(tools2, engines, pairing) {
   function owner(agent) {
-    for (const engine2 of engines) if (owns(engine2, agent)) return engine2;
+    for (const engine2 of engines) if (currentAgent(engine2, agent, pairing) && owns(engine2, agent)) return engine2;
   }
   const unregister = tools2.register({
     name: "live_compact_context",
@@ -13350,6 +14017,13 @@ function register(tools2, engines, pairing) {
     async execute(args, exec) {
       const engine2 = owner(exec.agent);
       if (!engine2) throw Error("No active Live Compact session");
+      const session = exec.agent.session;
+      let metrics;
+      while (metrics = pendingIngressMetrics()) {
+        await metrics;
+        if (owner(exec.agent) !== engine2 || exec.agent.session !== session)
+          throw Error("No active Live Compact session");
+      }
       const controller = sessionController(engine2, exec.agent, pairing);
       return JSON.stringify(await controller.execute(args, exec));
     }
@@ -13382,13 +14056,20 @@ function register(tools2, engines, pairing) {
       }
       if (decision?.kind !== "accept" || "value" in decision || "content" in decision) return decision;
       try {
-        const replacement = offload(
+        const plan = prepareOffload(
           engine2,
           exec,
           result,
           sessionController(engine2, exec.agent, pairing),
           hybridSettings(engine2.liveConfig)
         );
+        if (!plan) return decision;
+        const receipt = await engine2.saveIngressAsync(exec.agent, plan.archive);
+        const current3 = () => owner(exec.agent) === engine2 && hybridSettings(engine2.liveConfig).ingressOffload && plan.current() && receipt.current();
+        if (!receipt || !current3()) return decision;
+        const commit2 = await receipt.record(plan.details);
+        if (typeof commit2 !== "function" || !current3()) return decision;
+        const replacement = plan.publish(commit2);
         return replacement ? { ...decision, ...replacement } : decision;
       } catch (error) {
         engine2.ctx.logger?.warn?.(
@@ -13424,10 +14105,10 @@ function wrap(llm2, engines, pairing, markers) {
       for (const engine2 of engines) {
         const state = engine2.sessionState.get(options.sessionId);
         const agent = pairing.liveAgent(state);
-        if (!agent || !owns(engine2, agent)) continue;
+        if (!currentAgent(engine2, agent, pairing) || !owns(engine2, agent)) continue;
+        let controller;
         try {
-          const controller = sessionController(engine2, agent, pairing);
-          controller.l3SinceAttach.requests++;
+          controller = sessionController(engine2, agent, pairing);
           if (paused(state) || engine2.appendOnlyGuard(agent, options) || !hybridSettings(engine2.liveConfig).stageFold) {
             controller.invalidateGrant();
             controller.configure(agent, options);
@@ -13445,6 +14126,8 @@ function wrap(llm2, engines, pairing, markers) {
           }
         } catch (error) {
           engine2.ctx.logger?.warn?.("Live Compact notice unavailable: " + error.message);
+        } finally {
+          if (controller) controller.l3SinceAttach.requests++;
         }
         break;
       }
@@ -13787,6 +14470,7 @@ function tagAgyPointer(original2, tagged) {
 }
 
 // dsh:index.js
+var windowPressure = true;
 var HOME_DIR = "";
 try {
   HOME_DIR = homedir2();
@@ -13877,6 +14561,13 @@ function initialContextKind(message) {
       if (source.form === "snapshot" && validSnapshotSections(source.sections)) return source.kind;
   }
 }
+function initialTask(source) {
+  return source?.kind === "user" || source?.kind === "agent-message" && source.form === "relay" && nonempty(source.senderSessionId);
+}
+function firstStepKind(message) {
+  if (message?.role !== "user" || !nonempty(message.id)) return;
+  return initialTask(message.source) ? "task" : initialContextKind(message);
+}
 function orderFirstStep(engine2, event, decision) {
   try {
     if (decision?.kind !== "enter" || event.signal?.aborted || !owns(engine2, event.agent)) return decision;
@@ -13886,7 +14577,7 @@ function orderFirstStep(engine2, event, decision) {
     const task = event.messages?.[0];
     const source = task?.source;
     if (!Array.isArray(event.messages) || event.messages.length !== 1 || task?.role !== "user" || !nonempty(task.id) || !Array.isArray(input) || input[0] !== task || input.length < 2 || input.length > 5) return decision;
-    if (source?.kind !== "user" && !(source?.kind === "agent-message" && source.form === "relay" && nonempty(source.senderSessionId))) return decision;
+    if (!initialTask(source)) return decision;
     const blocks = /* @__PURE__ */ new Map();
     const ids = /* @__PURE__ */ new Set([task.id]);
     for (const message of input.slice(1)) {
@@ -13921,19 +14612,24 @@ var stepReservations = {
   "turn-end": /* @__PURE__ */ new Map()
 };
 var MAX_STEP_RESERVATIONS = 128;
-function reserveStep(session, phase, seq) {
+function reserveStep(session, phase, seq, owner) {
+  if (owner.retired) return null;
   const claims = stepReservations[phase];
   const key = session.id || session;
-  const previous = claims.get(key);
+  const held = claims.get(key);
+  const previous = held?.owner?.retired ? void 0 : held;
   if (previous?.active || previous && seq <= previous.seq) return null;
   const claim = {
     active: true,
     seq,
+    owner,
     committed: false,
     finish() {
       if (!claim.active) return;
       claim.active = false;
-      if (claim.committed) claims.set(key, { seq });
+      if (claims.get(key) !== claim) return;
+      if (owner.retired) claims.delete(key);
+      else if (claim.committed) claims.set(key, { seq });
       else if (previous) claims.set(key, previous);
       else claims.delete(key);
       while (claims.size > MAX_STEP_RESERVATIONS) {
@@ -13996,10 +14692,12 @@ function pressureFields(config, route, window, reserve = route?.maxTokens) {
   const thresholdRatio = policy?.thresholdRatio ?? config.thresholdRatio;
   const headroomTokens = policy?.headroomTokens ?? config.headroomTokens;
   const maxTokens = policy?.maxTokens ?? config.maxTokens;
-  const fields2 = { thresholdRatio, headroomTokens, maxTokens };
+  const minSummaryTokens = policy?.minSummaryTokens ?? config.minSummaryTokens;
+  const fields2 = { thresholdRatio, headroomTokens, maxTokens, minSummaryTokens };
   if (!Number.isSafeInteger(window) || window <= 0 || !Number.isSafeInteger(reserve) || reserve < 0) return fields2;
   const messageBudgetTokens = window - reserve;
-  const thresholdTokens = Math.floor(Math.min(window * thresholdRatio, messageBudgetTokens - headroomTokens));
+  const pressureBudget = windowPressure ? window : messageBudgetTokens;
+  const thresholdTokens = Math.floor(Math.min(window * thresholdRatio, pressureBudget - headroomTokens));
   const retention = policy?.retainRatio != null || policy?.retainTokens != null ? policy : config;
   const retainTokens = (policy?.retainTail ?? config.retainTail) === false ? 0 : retention.retainTokens ?? Math.floor(messageBudgetTokens * retention.retainRatio);
   return { ...fields2, thresholdTokens, messageBudgetTokens, retainTokens };
@@ -14017,16 +14715,23 @@ function implicitPressureDefaults(engine2, route) {
   const policy = engine2.config.modelPolicies?.find((entry) => sameRoute(entry, route));
   const live = configSnapshot(engine2.liveConfig);
   if (policy?.headroomTokens != null || engine2.config.headroomTokens !== ENGINE_DEFAULTS.headroomTokens || live.headroomTokens != null && !live.implicitHeadroomTokens || finite(process.env.SPINE_HEADROOM_TOKENS) != null) return;
-  return { implicitMax: policy?.maxTokens == null && live.maxTokens == null };
+  const dedicated = policy?.summarizationProvider ?? engine2.config.summarizationProvider;
+  const sameModel = !dedicated || forceCurrentModel(engine2.liveConfig);
+  const min = windowPressure && sameModel ? policy?.minSummaryTokens ?? engine2.config.minSummaryTokens ?? 0 : 0;
+  const minRoom = min + Math.min(32768, Math.ceil(min / 3));
+  return { implicitMax: policy?.maxTokens == null && live.maxTokens == null, minRoom };
 }
 function effectivePressureConfig(engine2, agent, defaults, base, window) {
+  if (!defaults) return engine2.config;
   const budget = base.messageBudgetTokens;
-  const effective = Math.min(base.headroomTokens, Math.max(16384, Math.floor(budget * 0.15)));
-  if (defaults && budget > base.headroomTokens && base.retainTokens < base.thresholdTokens && effective < base.headroomTokens && base.thresholdTokens < Math.floor(window * base.thresholdRatio) && engine2.appendOnlyGuard(agent)) {
+  if (budget <= 0) return engine2.config;
+  const effective = Math.min(base.headroomTokens, Math.max(16384, defaults.minRoom, Math.floor(budget * 0.15)));
+  if ((windowPressure ? window : budget) > base.headroomTokens && base.retainTokens < base.thresholdTokens && effective < base.headroomTokens && base.thresholdTokens < Math.floor(window * base.thresholdRatio) && engine2.appendOnlyGuard(agent)) {
+    const cap = Math.max(effective, base.minSummaryTokens ?? 0);
     return Object.freeze({
       ...engine2.config,
       headroomTokens: effective,
-      ...defaults.implicitMax ? { maxTokens: Math.min(base.maxTokens, effective) } : {}
+      ...defaults.implicitMax ? { maxTokens: Math.min(base.maxTokens, cap) } : {}
     });
   }
   return engine2.config;
@@ -14077,6 +14782,27 @@ ${MARK2}` }, ...blocks],
 }
 var MAX_TAIL = 2200;
 var DEFAULT_KEY = "__default__";
+var sessionAgents = /* @__PURE__ */ new WeakMap();
+function liveAgentOf(state) {
+  const ref = state?.liveAgent;
+  if (!ref) return null;
+  if (typeof ref.deref === "function") return ref.deref() ?? null;
+  return ref;
+}
+var lifecyclePairing = {
+  liveAgent(state) {
+    const live = liveAgentOf(state);
+    if (live?.ctx || state?.penro || sessionAgents.has(live?.session)) return live;
+  }
+};
+function ownsAutomatic2(engine2, agent, session = agent?.session) {
+  return (!agent || currentAgent(engine2, agent, lifecyclePairing)) && ownsAutomatic(engine2, agent, session);
+}
+function canBindDetached(engine2, agent) {
+  const { session } = agent;
+  const state = engine2.sessionState?.get(session.id);
+  return !agent.ctx && !state?.penro && !lifecyclePairing.liveAgent(state) && !sessionAgents.has(session) && !sessionAgents.has(state?.statsPrefix?.session.deref()) && !engine2.hostService?.("agents")?.get?.(session.id) && !engine2.hostService?.("sessions")?.get?.(session.id) && ownsAutomatic(engine2, agent);
+}
 var CAPTURE_EVENT_BATCH = 128;
 var CAPTURE_RETRY_LIMIT = 8;
 var PRESTEP_WAIT_TIMEOUT_MS = 3e3;
@@ -15304,7 +16030,7 @@ function bindMaintenance(services, synchronous) {
   if (services.observedCache) cacheObservations.set(services.session, true);
   return synchronous ? {
     tryMidTurnCut({ agent, signal, turn, step, messages }, revision) {
-      if (!hybridSettings(this.liveConfig).localCut)
+      if (!currentAgent(this, agent, lifecyclePairing) || !hybridSettings(this.liveConfig).localCut)
         return false;
       const { session } = agent;
       const state = this.stateFor(agent);
@@ -15329,7 +16055,7 @@ function bindMaintenance(services, synchronous) {
         return;
       if (!(totalTokens >= URGENT_TOKENS && totalTokens >= settings.minTokens && totalTokens > settings.keepRoundTokens && totalTokens < settings.bigGate) || !cutOk(toolPairingBalancedAfter, session, tool.seq))
         return;
-      const admission = reserveStep(session, "prestep", end.seq);
+      const admission = reserveStep(session, "prestep", end.seq, state);
       if (!admission)
         return;
       try {
@@ -15347,7 +16073,9 @@ function bindMaintenance(services, synchronous) {
     },
     finishTurn(agent, events, options = {}) {
       const { session } = agent;
-      if (!ownsAutomatic(this, agent) || !hybridSettings(this.liveConfig).localCut)
+      if (!hybridSettings(this.liveConfig).localCut)
+        return false;
+      if (!ownsAutomatic2(this, agent) && (events !== void 0 || !canBindDetached(this, agent)))
         return false;
       const midTurn = options.stepEndSeq !== void 0;
       if (this.standDown?.()) {
@@ -15379,7 +16107,7 @@ function bindMaintenance(services, synchronous) {
         let maintenanceCompleted = false;
         const ev = events || agent.session.snapshotEvents();
         if (!reservation && (options.deferCapture || options.maintenanceRetry)) {
-          reservation = reserveStep(agent.session, midTurn ? "mid-turn" : "turn-end", options.stepEndSeq ?? turnMaintenanceSeq(ev, agent.session));
+          reservation = reserveStep(agent.session, midTurn ? "mid-turn" : "turn-end", options.stepEndSeq ?? turnMaintenanceSeq(ev, agent.session), state);
           if (!reservation)
             return false;
         }
@@ -15416,7 +16144,7 @@ function bindMaintenance(services, synchronous) {
             catchup = this.scheduleCaptureCatchup(agent, ev, settings, { freezeSnapshot: true });
           } else {
             this.flushPendingCaptures(session);
-            if (agent.session !== session || !ownsAutomatic(this, agent))
+            if (agent.session !== session || !ownsAutomatic2(this, agent))
               return false;
             this.captureNew(session, ev, settings);
           }
@@ -15424,7 +16152,7 @@ function bindMaintenance(services, synchronous) {
         if (catchup?.promise && !catchup.finished) {
           if (options.maintenanceRetry || !deferCapture && ev.length <= CAPTURE_EVENT_BATCH) {
             catchup.promise;
-            if (agent.session !== session || !ownsAutomatic(this, agent))
+            if (agent.session !== session || !ownsAutomatic2(this, agent))
               return false;
           } else {
             setObservationReason(observation, "capture-catchup-pending");
@@ -15433,7 +16161,7 @@ function bindMaintenance(services, synchronous) {
           }
         }
         this.flushPendingCaptures(session);
-        if (agent.session !== session || !ownsAutomatic(this, agent))
+        if (agent.session !== session || !ownsAutomatic2(this, agent))
           return false;
         const jobs = collectJobs(ev);
         const calls2 = indexToolCalls(ev);
@@ -15444,7 +16172,7 @@ function bindMaintenance(services, synchronous) {
           const runMaintenance = options.stoppingTurn !== void 0 ? (job) => job() : agent.runMaintenance.bind(agent);
           runMaintenance((agentSignal) => {
             enteredMaintenance = true;
-            if (agent.session !== session || !ownsAutomatic(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut)
+            if (agent.session !== session || !ownsAutomatic2(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut)
               return;
             if (this.standDown?.()) {
               stoodDown = true;
@@ -15498,7 +16226,7 @@ function bindMaintenance(services, synchronous) {
               this.ensurePruneGuard();
               if (this.catalogPromise)
                 this.catalogPromise;
-              if (agent.session !== session || !ownsAutomatic(this, agent) || this.appendOnlyGuard(agent))
+              if (agent.session !== session || !ownsAutomatic2(this, agent) || this.appendOnlyGuard(agent))
                 return;
               const resolved = this.engineFor(agent, ev);
               if (state.engine !== resolved.engine || state.engineSource !== resolved.source) {
@@ -15672,7 +16400,7 @@ function bindMaintenance(services, synchronous) {
                     turnEnd,
                     afterCommittedCut: drainNotes.length > 0
                   });
-                  if (agent.session !== session || !ownsAutomatic(this, agent))
+                  if (agent.session !== session || !ownsAutomatic2(this, agent))
                     return;
                   if (committed === CUT_SKIPPED || !hybridSettings(this.liveConfig).localCut)
                     break;
@@ -15757,7 +16485,7 @@ function bindMaintenance(services, synchronous) {
               }
               if (!midTurn || drainNotes.length) {
                 this.ctx.sessions?.flush?.(agent.session);
-                if (!ownsAutomatic(this, agent, session))
+                if (!ownsAutomatic2(this, agent, session))
                   return;
                 this.rememberPrefix(agent);
               }
@@ -15820,7 +16548,7 @@ function bindMaintenance(services, synchronous) {
     }
   } : {
     async tryMidTurnCut({ agent, signal, turn, step, messages }, revision) {
-      if (!hybridSettings(this.liveConfig).localCut) return false;
+      if (!currentAgent(this, agent, lifecyclePairing) || !hybridSettings(this.liveConfig).localCut) return false;
       const { session } = agent;
       const state = this.stateFor(agent);
       if (paused(state)) return false;
@@ -15837,7 +16565,7 @@ function bindMaintenance(services, synchronous) {
       const { totalTokens } = this.ctx.tokenMeter.measure(session);
       if (budget.after !== null && totalTokens < budget.after + MID_TURN_MIN_GAIN) return;
       if (!(totalTokens >= URGENT_TOKENS && totalTokens >= settings.minTokens && totalTokens > settings.keepRoundTokens && totalTokens < settings.bigGate) || !cutOk(toolPairingBalancedAfter, session, tool.seq)) return;
-      const admission = reserveStep(session, "prestep", end.seq);
+      const admission = reserveStep(session, "prestep", end.seq, state);
       if (!admission) return;
       try {
         budget.charges = charges;
@@ -15854,7 +16582,8 @@ function bindMaintenance(services, synchronous) {
     },
     async finishTurn(agent, events, options = {}) {
       const { session } = agent;
-      if (!ownsAutomatic(this, agent) || !hybridSettings(this.liveConfig).localCut) return false;
+      if (!hybridSettings(this.liveConfig).localCut) return false;
+      if (!ownsAutomatic2(this, agent) && (events !== void 0 || !canBindDetached(this, agent))) return false;
       const midTurn = options.stepEndSeq !== void 0;
       if (this.standDown?.()) {
         setObservationReason(options.observation, "stand-down");
@@ -15886,7 +16615,8 @@ function bindMaintenance(services, synchronous) {
           reservation = reserveStep(
             agent.session,
             midTurn ? "mid-turn" : "turn-end",
-            options.stepEndSeq ?? turnMaintenanceSeq(ev, agent.session)
+            options.stepEndSeq ?? turnMaintenanceSeq(ev, agent.session),
+            state
           );
           if (!reservation) return false;
         }
@@ -15923,14 +16653,14 @@ function bindMaintenance(services, synchronous) {
             catchup = this.scheduleCaptureCatchup(agent, ev, settings, { freezeSnapshot: true });
           } else {
             await this.flushPendingCaptures(session);
-            if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
+            if (agent.session !== session || !ownsAutomatic2(this, agent)) return false;
             this.captureNew(session, ev, settings);
           }
         }
         if (catchup?.promise && !catchup.finished) {
           if (options.maintenanceRetry || !deferCapture && ev.length <= CAPTURE_EVENT_BATCH) {
             await catchup.promise;
-            if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
+            if (agent.session !== session || !ownsAutomatic2(this, agent)) return false;
           } else {
             setObservationReason(observation, "capture-catchup-pending");
             outcome = null;
@@ -15938,7 +16668,7 @@ function bindMaintenance(services, synchronous) {
           }
         }
         await this.flushPendingCaptures(session);
-        if (agent.session !== session || !ownsAutomatic(this, agent)) return false;
+        if (agent.session !== session || !ownsAutomatic2(this, agent)) return false;
         const jobs = collectJobs(ev);
         const calls2 = indexToolCalls(ev);
         let enteredMaintenance = false;
@@ -15948,7 +16678,7 @@ function bindMaintenance(services, synchronous) {
           const runMaintenance = options.stoppingTurn !== void 0 ? (job) => job() : agent.runMaintenance.bind(agent);
           await runMaintenance(async (agentSignal) => {
             enteredMaintenance = true;
-            if (agent.session !== session || !ownsAutomatic(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut) return;
+            if (agent.session !== session || !ownsAutomatic2(this, agent) || paused(state) || !hybridSettings(this.liveConfig).localCut) return;
             if (this.standDown?.()) {
               stoodDown = true;
               setObservationReason(observation, "stand-down");
@@ -15997,7 +16727,7 @@ function bindMaintenance(services, synchronous) {
               }
               this.ensurePruneGuard();
               if (this.catalogPromise) await this.catalogPromise;
-              if (agent.session !== session || !ownsAutomatic(this, agent) || this.appendOnlyGuard(agent)) return;
+              if (agent.session !== session || !ownsAutomatic2(this, agent) || this.appendOnlyGuard(agent)) return;
               const resolved = this.engineFor(agent, ev);
               if (state.engine !== resolved.engine || state.engineSource !== resolved.source) {
                 this.ctx.logger?.info?.(`spine engine=${resolved.engine} source=${resolved.source}`);
@@ -16165,7 +16895,7 @@ function bindMaintenance(services, synchronous) {
                     turnEnd,
                     afterCommittedCut: drainNotes.length > 0
                   });
-                  if (agent.session !== session || !ownsAutomatic(this, agent)) return;
+                  if (agent.session !== session || !ownsAutomatic2(this, agent)) return;
                   if (committed === CUT_SKIPPED || !hybridSettings(this.liveConfig).localCut) break;
                   if (committed === false) {
                     if (this.standDown?.()) {
@@ -16243,7 +16973,7 @@ function bindMaintenance(services, synchronous) {
               }
               if (!midTurn || drainNotes.length) {
                 await this.ctx.sessions?.flush?.(agent.session);
-                if (!ownsAutomatic(this, agent, session)) return;
+                if (!ownsAutomatic2(this, agent, session)) return;
                 this.rememberPrefix(agent);
               }
               if (!maintenanceFailed && !stoodDown) {
@@ -16590,7 +17320,7 @@ function loadSettings(env = process.env, strict = false) {
   const retainTokens = tokenCount(cfg.retainTokens) ?? tokenCount(inherited.retainTokens) ?? ENGINE_DEFAULTS.retainTokens;
   const compactionRetries = tokenCount(cfg.compactionRetries) ?? ENGINE_DEFAULTS.compactionRetries;
   const maxOverflowRetries = tokenCount(cfg.maxOverflowRetries) ?? ENGINE_DEFAULTS.maxOverflowRetries;
-  const forceCurrentModel = typeof cfg.forceCurrentModel === "boolean" ? cfg.forceCurrentModel : parseBoolEnv(env.SPINE_FORCE_CURRENT_MODEL) ?? false;
+  const forceCurrentModel2 = typeof cfg.forceCurrentModel === "boolean" ? cfg.forceCurrentModel : parseBoolEnv(env.SPINE_FORCE_CURRENT_MODEL) ?? false;
   const upstreamSpine = readSettings(cfg, env);
   const midTurnCut = typeof cfg.midTurnCut === "boolean" ? cfg.midTurnCut : env.SPINE_MID_TURN !== "0";
   const shadowMaxBytes3 = resolveShadowMaxBytes(cfg.shadowMaxBytes, env);
@@ -16649,6 +17379,7 @@ function loadSettings(env = process.env, strict = false) {
       thresholdRatio: ratio(policy.thresholdRatio),
       headroomTokens: tokenCount(policy.headroomTokens),
       maxTokens: tokenCount(policy.maxTokens),
+      minSummaryTokens: tokenCount(policy.minSummaryTokens),
       retainTokens: tokenCount(policy.retainTokens),
       retainRatio: ratio(policy.retainRatio),
       retainTail: typeof policy.retainTail === "boolean" ? policy.retainTail : void 0
@@ -16693,12 +17424,13 @@ function loadSettings(env = process.env, strict = false) {
     headroomTokens,
     implicitHeadroomTokens: configuredHeadroom === void 0,
     maxTokens: tokenCount(cfg.maxTokens),
+    minSummaryTokens: tokenCount(cfg.minSummaryTokens),
     retainTail: typeof cfg.retainTail === "boolean" ? cfg.retainTail : void 0,
     retainTokens,
     ...retainRatio !== void 0 && finite(cfg.retainTokens) === void 0 ? { retainRatio } : {},
     compactionRetries,
     maxOverflowRetries,
-    forceCurrentModel,
+    forceCurrentModel: forceCurrentModel2,
     shadowDir,
     shadowMaxBytes: shadowMaxBytes3,
     gatewayPort: (env.SPINE_SCOPED_BRIDGE ? parseIntEnv(env.SPINE_GATEWAY_PORT, 1) : void 0) ?? startupPort(shadowDir) ?? (typeof cfg.gatewayPort === "number" && cfg.gatewayPort >= 1024 ? Math.floor(cfg.gatewayPort) : void 0) ?? parseIntEnv(env.SPINE_GATEWAY_PORT, 1024) ?? installedPort ?? 18765,
@@ -17195,7 +17927,15 @@ function setFoldProvider(runtime, value) {
   const state = runtime.state ??= {};
   if (provider !== (state.provider ?? "antigravity")) {
     runtime.grant = null;
+    runtime.deferredGrant = void 0;
     runtime.noticeFingerprint = void 0;
+    runtime.latest = 0;
+    runtime.latestFromUsage = false;
+    runtime.lastOutputTokens = void 0;
+    runtime.usageAnchor = void 0;
+    runtime.meteredRequest = void 0;
+    runtime.bridgeUsageEcho = void 0;
+    runtime.policy.resetStepBaseline();
   }
   state.provider = provider;
 }
@@ -17373,6 +18113,7 @@ function restoreController(controller, saved, preset, model) {
     usableWindow: finiteNumber(saved.usableWindow) ?? 0
   });
   controller.policy = policy;
+  controller.routeKey = JSON.stringify([saved.state?.provider ?? "antigravity", saved.model ?? model]);
   controller.steps = finiteNumber(saved.steps) ?? 0;
   controller.latest = finiteNumber(saved.latest) ?? 0;
   controller.latestFromUsage = Boolean(saved.latestFromUsage);
@@ -17451,7 +18192,11 @@ function hydratePenroRuntime(settings, explicitWireModel, contextWindowOverride,
   const controller = new PenroSessionController({ liveConfig: settings }, state, {});
   const persistedPreset = persisted ? safePreset(persisted.preset) : preset;
   if (persisted) restoreController(controller, persisted, persistedPreset, model);
-  controller.configure({ session: {}, options: { maxTokens } }, { model, contextWindow: window });
+  controller.configure({ session: {}, options: { maxTokens } }, {
+    provider: persisted?.state?.provider ?? "antigravity",
+    model,
+    contextWindow: window
+  });
   const paused2 = paused(state);
   if (paused2) {
     applyControls(
@@ -17658,13 +18403,17 @@ function rebasePenroSurface(runtime, deltaTokens) {
 function observeProviderUsage(runtime, usageOrPrompt, outputTokens) {
   const usage = typeof usageOrPrompt === "number" ? { inputTokens: usageOrPrompt, outputTokens } : usageOrPrompt;
   const controller = new PenroSessionController({}, runtime.state ?? {}, {});
+  const session = { surface: { contentGeneration: 0 } };
+  controller.session = new WeakRef(session);
+  const source = { provider: runtime.state?.provider ?? "antigravity", model: runtime.model };
+  controller.routeKey = JSON.stringify([source.provider, source.model]);
   controller.policy = runtime.policy;
   controller.latestFromUsage = runtime.latestFromUsage;
   controller.lastOutputTokens = runtime.lastOutputTokens;
   controller.observe({
     type: "assistant/message",
-    data: { message: { content: [] }, usage }
-  }, { surface: { contentGeneration: 0 } });
+    data: { message: { content: [], source }, usage }
+  }, session);
   runtime.lastOutputTokens = controller.lastOutputTokens;
   if (controller.latestSurfaceGen !== void 0) {
     runtime.latest = controller.latest;
@@ -17719,7 +18468,30 @@ function foldPaused(runtime) {
 }
 function retainFoldRejections(runtime, controller) {
   const { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep } = controller;
-  runtime.foldRejections = { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep };
+  const {
+    ignoreStreak,
+    noticeCooldown,
+    urgentCooldown,
+    detachedSteps,
+    detachedRepeatStep,
+    postFoldUntil,
+    exchangeTokens,
+    invitation
+  } = controller;
+  runtime.foldRejections = {
+    turnFoldRejections,
+    consecutiveFoldRejections,
+    foldPausedForTurn,
+    foldCooldownUntilStep,
+    ignoreStreak,
+    noticeCooldown,
+    urgentCooldown,
+    detachedSteps,
+    detachedRepeatStep,
+    postFoldUntil,
+    exchangeTokens,
+    invitation
+  };
   if (controller.foldPaused()) {
     runtime.grant = null;
     runtime.deferredGrant = void 0;
@@ -17740,7 +18512,7 @@ function observeNewUserTurn(runtime, controller = observer(runtime)) {
   runtime.archiveReadSteps?.clear();
   runtime.bridgeTools?.clear();
   runtime.bridgeUsageEcho = void 0;
-  controller.observe({ type: "turn/start" });
+  controller.observe({ type: "turn/start" }, controller.session?.deref());
   retainFoldRejections(runtime, controller);
   runtime.grant = null;
   if (paused(controller.state)) return;
@@ -17807,12 +18579,12 @@ function normalizedCalls(modelParts) {
   return { content: content2 };
 }
 function deferredReads(events, shadowDir) {
-  const unavailable2 = failedCalls(events);
+  const unavailable3 = failedCalls(events);
   const reads2 = [];
   for (const { type, data } of events) {
     const id = data.subCallId ?? data.callId;
-    if (type !== "tool/ptc-dispatch" || typeof id !== "string" || !id || unavailable2.has(id)) continue;
-    unavailable2.add(id);
+    if (type !== "tool/ptc-dispatch" || typeof id !== "string" || !id || unavailable3.has(id)) continue;
+    unavailable3.add(id);
     if (typeof data.name !== "string" || data.name === "live_compact_context" || data.name === "penro_context") continue;
     const args = data.arguments && typeof data.arguments === "object" && !Array.isArray(data.arguments) ? readArguments(data.arguments) : data.arguments;
     const paths = collectReadTargets(data.name, args, shadowDir);
@@ -17865,7 +18637,9 @@ function deferBridgeToolObservation(runtime, callId, dispatches, offloaded, shad
   withShadowDirectory(shadowDir, () => observer(runtime).observeReads([message], step, { snapshotEvents: () => reads2 }));
 }
 function observeAssistantSteps(runtime, contents, fingerprints, shadowDir, newUserIndex, isRealUserPrompt2, ptcDispatches2, onAssistant, hookStepIdx) {
-  const controller = observer(runtime);
+  const controller = observer(runtime, {}, { after: () => false });
+  const session = { snapshotEvents: () => [] };
+  controller.session = new WeakRef(session);
   const paused2 = paused(controller.state);
   const pairing = paused2 ? void 0 : pairToolResponses(contents);
   const tools2 = runtime.bridgeTools ??= /* @__PURE__ */ new Map();
@@ -17947,7 +18721,7 @@ function observeAssistantSteps(runtime, contents, fingerprints, shadowDir, newUs
             const siblings = entry[2]?.filter((event) => event.data.rootCallId !== call.id) ?? [];
             entry[2] = [...siblings, ...events];
           }
-          const session = entry[2] && { snapshotEvents: () => entry[2] };
+          session.snapshotEvents = () => entry[2] ?? [];
           controller.observe({ type: "tool/result", seq: index, data: { message: message2 } }, session);
         }
       }
@@ -17993,11 +18767,12 @@ function observeAssistantSteps(runtime, contents, fingerprints, shadowDir, newUs
       }
       const recipient = prior ? new PenroSessionController({}, runtime.state ?? {}, {}) : controller;
       if (prior) {
+        recipient.session = controller.session;
         recipient.policy = controller.policy;
         recipient.readSteps = controller.readSteps;
         recipient.steps = prior[1] - 1;
       }
-      recipient.observe({ type: "assistant/message", seq: index, data: { message } });
+      recipient.observe({ type: "assistant/message", seq: index, data: { message } }, session);
       const lastId = message.content.at(-1)?.id;
       const group = lastId && controller.readSteps.get(lastId);
       if (group && group.messages[0] === message) {
@@ -18433,6 +19208,7 @@ function recordReplacement(state, session, previousCount, event) {
   bindStats(stats, session);
   recordNativeCompaction(stats, session);
   state.nativeReplacement = { count: stats.nativeCompactions, ...event };
+  state.afterCompact = { state: "pending" };
   return stats.nativeCompactions;
 }
 function rewrite(batch) {
@@ -18601,7 +19377,7 @@ var tools = {
 var llm = { stream: (request) => request };
 var requests = /* @__PURE__ */ new WeakSet();
 var engine = {
-  ctx: {},
+  ctx: { tokenMeter: { measure: () => active().ingress.ctx.tokenMeter.measure() } },
   hostService(name) {
     if (name === "tools") return tools;
     if (name === "llm") return llm;
@@ -18630,8 +19406,19 @@ var engine = {
     const binding = active();
     return binding.appendOnly || binding.ingress?.appendOnlyGuard?.();
   },
-  stage(...args) {
-    return active().ingress.stage(...args);
+  saveIngressAsync(agent, archive) {
+    const binding = active();
+    const ingress = binding.ingress;
+    if (binding.agent !== agent || !ingress) return;
+    const session = agent.session;
+    return {
+      current: () => active() === binding && binding.agent === agent && agent.session === session && ingress.current(),
+      // AGY stores the pricing receipt and original together. Only adopt
+      // the staged text after DSH's final ownership and abort checks.
+      record: () => () => {
+        archiveIngress(ingress, archive);
+      }
+    };
   },
   observeIngress(...args) {
     active().ingress.observeIngress(...args);
@@ -18937,7 +19724,7 @@ function previewRenderer(target) {
     return text2.slice(0, offset) + text2.slice(offset).replace(" \u2014 call live_compact_context {", " \u2014 call " + AGY_CONTEXT_TOOL_NAME + " {");
   };
 }
-function prepareOffload(input) {
+function prepareOffload2(input) {
   const { settings, sessionState, rawText, callId, toolName, explicitIsError, toolArgs = {} } = input;
   const rawTokens = Math.max(1, estimateTokens(rawText));
   const result = {
@@ -18971,10 +19758,12 @@ function prepareOffload(input) {
   const session = {
     id: sessionState.conversationId,
     seq: input.session?.seq,
+    stage: (target, text2, lengths, extra) => engine2.stage(target, text2, lengths, extra),
     snapshotEvents: () => outerDispatches
   };
   const pressure = settings.auto !== false && runtime.appendOnly && input.guardedPressure;
   const engine2 = {
+    current: input.current ?? (() => true),
     observeIngress(threshold, read, ptcSearch, large) {
       result.thresholdTokens = threshold;
       if (read) result.readLike = true;
@@ -18983,7 +19772,7 @@ function prepareOffload(input) {
     },
     config: { auto: settings.auto !== false },
     appendOnlyGuard: () => runtime.appendOnly,
-    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure && pressure.used() }) } },
+    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure ? pressure.used() : sessionState.totalTokensEst }) } },
     avoidsGuardedPressure: bindGuardedPressure((_agent, _config, request) => pressure && request === pressure ? pressure.limit : 0),
     stage(target, text2, lengths, extra) {
       if (target !== result.refId || text2 !== rawText) throw Error("Unexpected ingress archive");
@@ -19040,7 +19829,8 @@ function prepareOffload(input) {
       rootCallId: input.rootCallId,
       parentCallId: input.parentCallId
     }),
-    log(_kind, details) {
+    log(_kind, details, record2) {
+      record2?.();
       result.savedTokens = details.ingressSavedTokens;
       if (details.reason) result.reason = details.reason;
     }
@@ -19065,17 +19855,17 @@ function prepareOffload(input) {
   };
 }
 function evaluateIngressOffload(input) {
-  const pending = prepareOffload(input);
+  const pending = prepareOffload2(input);
   if (!("args" in pending)) return pending;
   return pending.finish(withShadowDirectory(input.settings.shadowDir, () => offload(...pending.args)));
 }
 async function evaluateHookIngressOffload(input) {
-  const pending = prepareOffload(input);
+  const pending = prepareOffload2(input);
   if (!("args" in pending)) return pending;
   return pending.finish(await withShadowDirectory(input.settings.shadowDir, () => postExecuteIngress(...pending.args)));
 }
 function commitIngress(store, input, decision, metadata) {
-  if (!decision.shouldArchive || !decision.previewCard) return false;
+  if (!decision.shouldArchive || !decision.previewCard || input.signal?.aborted || input.current?.() === false) return false;
   const resultFrom = nonNegativeInt(metadata.resultFrom) ?? nonNegativeInt(metadata.stepIdx) ?? decision.resultFrom;
   const existing = store.getScopedBlob(decision.refId, input.sessionState.conversationId, false);
   if (existing) {
@@ -19140,7 +19930,11 @@ function commitIngress(store, input, decision, metadata) {
       savedTokens: decision.savedTokens
     }
   });
-  if (!saved.ok) return false;
+  if (!saved.ok || input.current?.() === false) return false;
+  if (input.rawText.length > 2e5) {
+    const stored = store.getScopedBlob(decision.refId, conversationId, false);
+    if (!stored || stored.sha256 !== saved.sha256 || stored.rawText !== input.rawText) return false;
+  }
   input.sessionState.archiveCount++;
   if (decision.updatedPenroJson) input.sessionState.penroStateJson = decision.updatedPenroJson;
   return true;
@@ -19175,6 +19969,9 @@ function emptyL3Diagnostics() {
 }
 function readL3Diagnostics(store, sessionId) {
   return store.updateCheckpoint(sessionId, (state) => ({ ...state.l3?.counts ?? emptyL3Diagnostics() }));
+}
+function sessionAttachment(store, sessionId) {
+  return store.updateCheckpoint(sessionId, (state) => state.l3?.attachment);
 }
 function recordL3Diagnostics(store, sessionId, delta, attachment, onlyIfDetached = false) {
   try {
@@ -19372,7 +20169,12 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
     eventAt: (seq) => seq === context?.seq ? context : events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
     snapshotEvents: () => [...events.values(), ...snapshotDispatches],
     deriveMessages: () => nodes.map((seq) => events.get(seq).message),
-    deriveEventMessage: (event) => event.message,
+    deriveEventMessage: (event) => {
+      const message = event.message;
+      if (message.role !== "assistant" || runtime.grant?.retryAction !== "find") return message;
+      const content2 = message.content.map((block) => block.type === "tool-call" && isSpineContextTool(block.name) ? { ...block, name: "live_compact_context" } : block);
+      return { ...message, content: content2 };
+    },
     append(type, data, opts) {
       const seq = this.seq++;
       if (type === "compaction/prune" && "shadowedTokenCount" in data) {
@@ -19409,6 +20211,7 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
             endMsgFp: last.endMsgFp,
             msgFps: span.flatMap((g) => g.eventFps ?? g.msgFps),
             checkpointText: content(data),
+            foldTokenDelta: data.source?.foldTokenDelta,
             ...data.source?.isDeleted && { isDeleted: true }
           });
         } else {
@@ -19451,6 +20254,8 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
   };
   const controller = observer(runtime, engine2, pairing);
   Object.assign(controller, {
+    session: new WeakRef(session),
+    provider: runtime.state?.provider ?? "antigravity",
     model: runtime.model,
     contextWindow: runtime.contextWindow,
     routeKey: foldRoute(runtime),
@@ -19474,18 +20279,31 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
         spans.set(key, seqs.get(key).join(","));
       }
     }
-    if (spans.size === saved.spans.length) controller.grant = {
-      decision: saved.decision,
-      retry: saved.retry,
-      provider: agent.options.provider,
-      window: saved.window,
-      notice: saved.notice,
-      allowed: new Set(saved.allowed),
-      spans,
-      user: userSeq,
-      session: new WeakRef(session),
-      retryStep: retryStep(saved, groups)
-    };
+    if (spans.size === saved.spans.length) {
+      const retry = retryStep(saved, groups);
+      const end = saved.end ?? retry ?? (pendingCall ? nextSeq - 1 : nextSeq);
+      controller.requestSeq = end;
+      controller.requestUser = userSeq;
+      controller.requestStep = saved.step;
+      controller.grant = {
+        decision: saved.decision,
+        retry: saved.retry,
+        provider: agent.options.provider,
+        model: runtime.model,
+        step: saved.step ?? runtime.steps,
+        end,
+        window: saved.window,
+        notice: saved.notice,
+        bypass: saved.bypass,
+        minimumRelief: saved.minimumRelief,
+        searchId: saved.retryAction === "find" && retry !== void 0 && !saved.retryNested ? groups.at(-1)?.messages[0]?.calls?.[0]?.id : saved.searchId,
+        allowed: new Set(saved.allowed),
+        spans,
+        user: userSeq,
+        session: new WeakRef(session),
+        retryStep: retry
+      };
+    }
   }
   return { agent, controller, plans, callId, lastUser, engine: engine2 };
 }
@@ -19545,14 +20363,19 @@ function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnos
     return;
   }
   const notice = text2?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
+  retainFoldRejections(runtime, controller);
   if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;
   runtime.noticeFingerprint = key;
-  runtime.grant = grant && notice ? {
+  runtime.grant = grant ? {
     window: grant.window,
     retry: grant.retry,
     decision: grant.decision,
     notice,
+    step: grant.step,
+    end: grant.end,
+    bypass: grant.bypass,
+    minimumRelief: grant.minimumRelief,
     userGroupId: lastUser?.id,
     userFp: lastUser?.startMsgFp,
     allowed: [...grant.allowed],
@@ -19601,6 +20424,8 @@ async function findGroups(runtime, groups, settings, conversationId, queries, ex
   const result = await executeContext(agent, controller, settings, args, buildDshToolExec(agent, exec, callId));
   throwIfExecutionAborted(exec);
   if (runtime.grant && controller.grant?.retryStep !== void 0 && (!mirrored || tail?.messages[0]?.calls?.[0]?.id === outerId)) {
+    retainFoldRejections(runtime, controller);
+    runtime.grant.searchId = controller.grant.searchId;
     rememberRetry(runtime.grant, groups, mirrored, "find", exec);
   }
   return result;
@@ -19691,6 +20516,715 @@ async function executeFold(action, changes, runtime, groups, settings, conversat
   return { plans, staged, correction: void 0, reply };
 }
 
+// src/host/fork-lineage.ts
+import fs10 from "node:fs";
+import path8 from "node:path";
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var SHA256_RE = /^[0-9a-f]{64}$/;
+var MAX_INHERITED_STEPS = 1e5;
+var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
+var MAX_PARENT_REF_BYTES = 512;
+var CASCADE_TRAJECTORY_TYPE = 4;
+var CORTEX_SOURCE_APP = 1;
+var CORTEX_SOURCE_ACP = 17;
+var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
+var USER_INPUT_STEP_TYPE = 14;
+var CHECKPOINT_STEP_TYPE = 23;
+var TOOL_RESULT_STEP_TYPE = 132;
+function isRecord4(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function asBuffer(value) {
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (value === null || value === void 0) return Buffer.alloc(0);
+  throw Error("Unexpected SQLite blob value");
+}
+function asInt(value) {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "bigint" && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  return void 0;
+}
+function asString(value) {
+  return typeof value === "string" ? value : void 0;
+}
+function canonicalSessionId(store, raw) {
+  if (typeof raw !== "string" || raw !== raw.trim() || !UUID_RE.test(raw)) return void 0;
+  try {
+    const canonical = store.resolveCanonicalSessionId(raw.toLowerCase());
+    if (typeof canonical !== "string" || !canonical.trim() || canonical.includes("\0")) return void 0;
+    if (store.resolveCanonicalSessionId(canonical) !== canonical) return void 0;
+    return canonical;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeEventName(value) {
+  if (typeof value !== "string") return void 0;
+  const compact = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const names = {
+    sessionstart: "session-start",
+    preinvocation: "pre-invocation",
+    pretooluse: "pre-tool-use",
+    posttooluse: "post-tool-use",
+    stop: "stop"
+  };
+  return names[compact];
+}
+function hasExplicitSubagentSignal(input) {
+  const scopes = [input];
+  if (isRecord4(input._meta)) scopes.push(input._meta);
+  for (const scope of scopes) {
+    if (scope.origin === "subagent" || scope.isSubagent === true || scope.is_subagent === true || scope.subagent === true || typeof scope.subagentId === "string" && scope.subagentId.trim() !== "" || typeof scope.subagent_id === "string" && scope.subagent_id.trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+function sameFilePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function isInside(parentDir, candidate) {
+  const rel = path8.relative(parentDir, candidate);
+  return rel !== "" && !rel.startsWith("..") && !path8.isAbsolute(rel);
+}
+function resolveConversationLayout(store, input) {
+  const transcriptPath = input.transcriptPath;
+  if (typeof transcriptPath !== "string" || !transcriptPath.trim() || transcriptPath.includes("\0")) {
+    return void 0;
+  }
+  try {
+    const requested = path8.resolve(transcriptPath);
+    const base = path8.basename(requested).toLowerCase();
+    if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
+    const logsDir = path8.dirname(requested);
+    const systemDir = path8.dirname(logsDir);
+    const sessionDir3 = path8.dirname(systemDir);
+    const brainDir = path8.dirname(sessionDir3);
+    const profileRoot = path8.dirname(brainDir);
+    if (path8.basename(logsDir).toLowerCase() !== "logs" || path8.basename(systemDir) !== ".system_generated" || path8.basename(brainDir).toLowerCase() !== "brain") {
+      return void 0;
+    }
+    const childDirId = path8.basename(sessionDir3);
+    const childCanonical = canonicalSessionId(store, childDirId);
+    if (!childCanonical) return void 0;
+    const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
+    if (!claimedChild || claimedChild !== childCanonical) return void 0;
+    for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
+    }
+    const realProfileRoot = fs10.realpathSync(profileRoot);
+    const realBrainDir = fs10.realpathSync(brainDir);
+    const realTranscript = fs10.realpathSync(requested);
+    const expectedTranscript = path8.join(realBrainDir, path8.basename(sessionDir3), ".system_generated", "logs", path8.basename(requested));
+    if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
+    if (!isInside(realProfileRoot, realTranscript)) return void 0;
+    const conversationsDir = path8.join(realProfileRoot, "conversations");
+    const realConversationsDir = fs10.realpathSync(conversationsDir);
+    const childDbPath = path8.join(realConversationsDir, childDirId.toLowerCase() + ".db");
+    if (!sameFilePath(fs10.realpathSync(childDbPath), childDbPath)) return void 0;
+    const stat = fs10.lstatSync(childDbPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
+    return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
+  } catch {
+    return void 0;
+  }
+}
+function openReadonlyConversationDb(filePath) {
+  const sqlite = process.getBuiltinModule("node:sqlite");
+  const Ctor = sqlite.DatabaseSync ?? sqlite.Database;
+  if (!Ctor) throw Error("node:sqlite unavailable");
+  const db = new Ctor(filePath, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = ON");
+    db.exec("PRAGMA busy_timeout = 1000");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+function readVarint(buf, cursor) {
+  let value = 0n;
+  let shift = 0n;
+  for (let count2 = 0; count2 < 10; count2++) {
+    if (cursor.pos >= buf.length) throw Error("Truncated varint");
+    const byte = buf[cursor.pos++];
+    if (count2 === 9 && (byte & 127) > 1) throw Error("Varint overflow");
+    value |= BigInt(byte & 127) << shift;
+    if ((byte & 128) === 0) {
+      if (count2 > 0 && byte === 0) throw Error("Non-canonical varint");
+      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw Error("Varint too large");
+      return Number(value);
+    }
+    shift += 7n;
+  }
+  throw Error("Malformed varint");
+}
+function parseProtoFields(input, maxFields = 256) {
+  const buf = asBuffer(input);
+  const cursor = { pos: 0 };
+  const fields2 = [];
+  while (cursor.pos < buf.length) {
+    if (fields2.length >= maxFields) throw Error("Too many protobuf fields");
+    const tag = readVarint(buf, cursor);
+    const num = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (num < 1) throw Error("Invalid protobuf field number");
+    if (wire === 0) {
+      fields2.push({ num, wire, varint: readVarint(buf, cursor), bytes: Buffer.alloc(0) });
+    } else if (wire === 2) {
+      const len = readVarint(buf, cursor);
+      if (len < 0 || cursor.pos + len > buf.length) throw Error("Truncated length-delimited field");
+      const bytes = buf.subarray(cursor.pos, cursor.pos + len);
+      cursor.pos += len;
+      fields2.push({ num, wire, varint: 0, bytes });
+    } else if (wire === 1) {
+      if (cursor.pos + 8 > buf.length) throw Error("Truncated 64-bit field");
+      cursor.pos += 8;
+      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 8, cursor.pos) });
+    } else if (wire === 5) {
+      if (cursor.pos + 4 > buf.length) throw Error("Truncated 32-bit field");
+      cursor.pos += 4;
+      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 4, cursor.pos) });
+    } else {
+      throw Error("Unsupported protobuf wire type");
+    }
+  }
+  return fields2;
+}
+function singleField(fields2, num, wire) {
+  const matches2 = fields2.filter((field) => field.num === num);
+  if (matches2.length !== 1 || matches2[0].wire !== wire) return void 0;
+  return matches2[0];
+}
+function parseUuidText(bytes) {
+  const text2 = bytes.toString("utf8");
+  return UUID_RE.test(text2) && Buffer.byteLength(text2, "utf8") === bytes.length ? text2.toLowerCase() : void 0;
+}
+function readTrajectoryMeta(db) {
+  const rows = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
+  if (rows.length !== 1) return void 0;
+  const row = rows[0];
+  const source = asInt(row.source);
+  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === void 0 || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
+    return void 0;
+  }
+  const rawTrajectoryId = asString(row.trajectory_id);
+  const rawCascadeId = asString(row.cascade_id);
+  const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
+  const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
+  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : void 0;
+}
+function readParentReference(db) {
+  const rows = db.prepare("SELECT idx, data FROM parent_references").all();
+  if (rows.length !== 1 || asInt(rows[0].idx) !== 0) return void 0;
+  const data = asBuffer(rows[0].data);
+  if (data.length < 60 || data.length > MAX_PARENT_REF_BYTES) return void 0;
+  const fields2 = parseProtoFields(data, 16);
+  if (fields2.length !== 6 || [...fields2.map((field) => field.num)].sort((a, b) => a - b).join(",") !== "1,2,3,4,5,6") {
+    return void 0;
+  }
+  const f1 = singleField(fields2, 1, 2);
+  const f2 = singleField(fields2, 2, 0);
+  const f3 = singleField(fields2, 3, 0);
+  const f4 = singleField(fields2, 4, 0);
+  const f5 = singleField(fields2, 5, 0);
+  const f6 = singleField(fields2, 6, 2);
+  if (!f1 || !f2 || !f3 || !f4 || !f5 || !f6) return void 0;
+  if (f3.varint !== 4 || f4.varint !== 15 || f5.varint !== 2) return void 0;
+  const parentTrajectoryId = parseUuidText(f1.bytes);
+  const parentConversationId = parseUuidText(f6.bytes);
+  const lastInheritedIdx = f2.varint;
+  if (!parentTrajectoryId || !parentConversationId) return void 0;
+  if (!Number.isSafeInteger(lastInheritedIdx) || lastInheritedIdx < 0 || lastInheritedIdx >= MAX_INHERITED_STEPS) {
+    return void 0;
+  }
+  return { parentConversationId, parentTrajectoryId, lastInheritedIdx };
+}
+function readStep(db, idx) {
+  const row = db.prepare("SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE idx = ?").get(idx);
+  if (!row) return void 0;
+  const rowIdx = asInt(row.idx);
+  const stepType = asInt(row.step_type);
+  const status = asInt(row.status);
+  if (rowIdx === void 0 || stepType === void 0 || status === void 0) return void 0;
+  return {
+    idx: rowIdx,
+    stepType,
+    status,
+    metadata: asBuffer(row.metadata),
+    payload: asBuffer(row.step_payload)
+  };
+}
+function readProvenance(metadata) {
+  const f20s = parseProtoFields(metadata).filter((field) => field.num === 20);
+  if (f20s.length !== 1 || f20s[0].wire !== 2) return void 0;
+  const sub = parseProtoFields(f20s[0].bytes);
+  const f1 = singleField(sub, 1, 2);
+  const f2 = singleField(sub, 2, 0);
+  const f4 = singleField(sub, 4, 2);
+  if (!f1 || !f4 || f2 === void 0 && sub.some((field) => field.num === 2)) return void 0;
+  const trajectoryId = parseUuidText(f1.bytes);
+  const cascadeId = parseUuidText(f4.bytes);
+  const position = f2 ? f2.varint : 0;
+  if (!trajectoryId || !cascadeId) return void 0;
+  return { trajectoryId, cascadeId, position };
+}
+function sameStepBytes(a, b) {
+  return a.idx === b.idx && a.stepType === b.stepType && a.status === b.status && a.metadata.equals(b.metadata) && a.payload.equals(b.payload);
+}
+function verifyForkBoundary(store, layout) {
+  const childDb = openReadonlyConversationDb(layout.childDbPath);
+  let parentDb;
+  try {
+    const childMeta = readTrajectoryMeta(childDb);
+    if (!childMeta || childMeta.cascadeId !== layout.childId.toLowerCase()) return void 0;
+    const ref = readParentReference(childDb);
+    if (!ref) return void 0;
+    const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
+    if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
+    const conversationsDir = fs10.realpathSync(path8.join(layout.profileRoot, "conversations"));
+    const parentDbPath = path8.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
+    if (!sameFilePath(fs10.realpathSync(parentDbPath), parentDbPath)) return void 0;
+    const parentStat = fs10.lstatSync(parentDbPath);
+    if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
+    parentDb = openReadonlyConversationDb(parentDbPath);
+    const parentMeta = readTrajectoryMeta(parentDb);
+    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.source !== childMeta.source || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
+      return void 0;
+    }
+    const boundary = ref.lastInheritedIdx + 1;
+    const childSteps = [];
+    let totalBytes = 0;
+    for (let idx = 0; idx <= boundary; idx++) {
+      const childStep = readStep(childDb, idx);
+      if (!childStep || childStep.idx !== idx) return void 0;
+      const provenance = readProvenance(childStep.metadata);
+      if (!provenance || provenance.position !== idx) return void 0;
+      if (idx < boundary) {
+        const parentStep = readStep(parentDb, idx);
+        if (!parentStep || !sameStepBytes(childStep, parentStep)) return void 0;
+        if (provenance.cascadeId === childMeta.cascadeId || provenance.trajectoryId === childMeta.trajectoryId) {
+          return void 0;
+        }
+        totalBytes += childStep.metadata.length + childStep.payload.length;
+        if (totalBytes > MAX_PREFIX_BYTES) return void 0;
+        const fromParent = provenance.cascadeId === parentMeta.cascadeId;
+        if (fromParent !== (provenance.trajectoryId === parentMeta.trajectoryId)) return void 0;
+        childSteps.push({
+          ...childStep,
+          ownerId: fromParent ? parentCanonicalId : provenance.cascadeId
+        });
+      } else {
+        if (provenance.trajectoryId !== childMeta.trajectoryId || provenance.cascadeId !== childMeta.cascadeId) {
+          return void 0;
+        }
+      }
+    }
+    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
+  } finally {
+    try {
+      parentDb?.close();
+    } catch {
+    }
+    try {
+      childDb.close();
+    } catch {
+    }
+  }
+}
+function isArchiveRefId(refId) {
+  if (refId.length > 300 || refId === "fold:index" || refId.includes("\0")) return false;
+  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
+  if (!match?.[1] || !match[2]) return false;
+  return validArchiveId(match[1], match[2]) && !match[2].split("|").includes(".");
+}
+function parseMeta(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return isRecord4(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readVerifiedBlob(store, step, refId) {
+  const { ownerId } = step;
+  const raw = refId.startsWith("raw:");
+  if (!isArchiveRefId(raw ? "ingress:" + refId.slice(4) : refId)) return void 0;
+  try {
+    const blob = store.getScopedBlob(refId, ownerId, false);
+    if (!blob || blob.refId !== refId) return void 0;
+    const canonicalOwner = store.resolveCanonicalSessionId(ownerId);
+    if (store.resolveCanonicalSessionId(canonicalOwner) !== canonicalOwner || blob.conversationId !== canonicalOwner) {
+      return void 0;
+    }
+    if (!SHA256_RE.test(blob.sha256) || contentHash(blob.rawText) !== blob.sha256) return void 0;
+    if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return void 0;
+    const meta = parseMeta(blob.metaJson);
+    if (!meta) return void 0;
+    if (meta.target !== void 0 && meta.target !== refId) return void 0;
+    if (meta.sha256 !== void 0 && meta.sha256 !== blob.sha256) return void 0;
+    if (raw && (!isForkRawOriginal(blob, step.idx) || originalToolText(step) !== blob.rawText)) return void 0;
+    return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: contentHash(blob.metaJson), kind: blob.kind, meta };
+  } catch {
+    return void 0;
+  }
+}
+function originalToolText(step) {
+  const payload = parseProtoFields(step.payload);
+  const result = singleField(payload, 140, 2);
+  if (!result || singleField(payload, 1, 0)?.varint !== TOOL_RESULT_STEP_TYPE) return;
+  const blocks = parseProtoFields(result.bytes).filter((field) => field.num === 2);
+  if (!blocks.length) return;
+  const texts = [];
+  for (const block of blocks) {
+    if (block.wire !== 2) return;
+    const text2 = singleField(parseProtoFields(block.bytes), 1, 2);
+    if (!text2) return;
+    const decoded = text2.bytes.toString("utf8");
+    if (!Buffer.from(decoded).equals(text2.bytes)) return;
+    texts.push(decoded);
+  }
+  return texts.join("\n");
+}
+function checkpointSummaryHash(step) {
+  if (step.status !== 3) return;
+  const payload = parseProtoFields(step.payload);
+  const checkpoint3 = singleField(payload, 30, 2);
+  if (!checkpoint3 || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE || singleField(payload, 4, 0)?.varint !== step.status) return;
+  const summary = singleField(parseProtoFields(checkpoint3.bytes), 5, 2)?.bytes;
+  if (!summary) return;
+  const text2 = summary.toString("utf8");
+  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text2.trim())?.[1]?.trim();
+  if (!body || !Buffer.from(text2).equals(summary)) return;
+  return contentHash(body);
+}
+function checkpointReceipt(store, step) {
+  let hash;
+  try {
+    hash = checkpointSummaryHash(step);
+  } catch {
+    return;
+  }
+  if (!hash) return;
+  const matches2 = store.updateCheckpoint(step.ownerId, (state) => state.officialBackups?.filter((row) => row?.responseSha256 === hash));
+  if (matches2?.length !== 1) return;
+  const entry = matches2[0];
+  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
+  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
+  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 || entry.target !== officialTargetFor(blob, hash)) return;
+  return { refId: entry.refId, target: entry.target };
+}
+function stepToolCallId(step) {
+  if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
+  try {
+    const metaFields = parseProtoFields(step.metadata);
+    const f4 = singleField(metaFields, 4, 2);
+    if (!f4) return void 0;
+    const f4Fields = parseProtoFields(f4.bytes);
+    const callIdField = singleField(f4Fields, 1, 2);
+    if (!callIdField) return void 0;
+    const callId = callIdField.bytes.toString("utf8");
+    return callId && callIdField.bytes.length === Buffer.byteLength(callId, "utf8") ? callId : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function stepResultTexts(step) {
+  try {
+    const payloadFields = parseProtoFields(step.payload);
+    const texts = [];
+    for (const typed of payloadFields.filter((field) => field.wire === 2)) {
+      const typedSub = parseProtoFields(typed.bytes);
+      for (const f2 of typedSub.filter((field) => field.num === 2 && field.wire === 2)) {
+        const blockFields = parseProtoFields(f2.bytes);
+        for (const f1 of blockFields.filter((field) => field.num === 1 && field.wire === 2)) {
+          texts.push(f1.bytes.toString("utf8"));
+        }
+      }
+    }
+    return texts;
+  } catch {
+    return [];
+  }
+}
+function matchesIngressText(checked, step, texts) {
+  if (checked.kind !== "ingress") return false;
+  const { meta } = checked;
+  if (meta.source !== void 0 && typeof meta.source !== "string") return false;
+  if (meta.source === "bridge") {
+    if (!Number.isSafeInteger(meta.resultFrom) || meta.resultFrom < 0) return false;
+  } else {
+    if (meta.stepIdx !== step.idx || meta.resultFrom !== step.idx) return false;
+  }
+  const preview = meta.preview;
+  const previewSha256 = meta.previewSha256;
+  if (typeof preview !== "string" || !preview || typeof previewSha256 !== "string" || !SHA256_RE.test(previewSha256)) {
+    return false;
+  }
+  if (contentHash(preview) !== previewSha256) return false;
+  return texts.includes(preview);
+}
+function matchesCutOrFoldText(refId, checked, texts, cutCards) {
+  if (refId.startsWith("ingress:") || !texts.length) return false;
+  const kind = refId.slice(0, refId.indexOf(":"));
+  if (checked.kind !== kind) return false;
+  for (const card of cutCards.get(refId) ?? []) {
+    if (card && texts.includes(card)) return true;
+  }
+  const catalog = checked.meta.catalog;
+  if (typeof catalog === "string" && catalog && texts.includes(catalog)) return true;
+  const preview = checked.meta.preview;
+  const previewSha256 = checked.meta.previewSha256;
+  if (typeof preview === "string" && preview && typeof previewSha256 === "string" && SHA256_RE.test(previewSha256) && contentHash(preview) === previewSha256 && texts.includes(preview)) {
+    return true;
+  }
+  return false;
+}
+function collectCutCards(store, ownerId) {
+  const map = /* @__PURE__ */ new Map();
+  try {
+    for (const cut of store.listCuts(ownerId)) {
+      if (typeof cut.cardText === "string" && cut.cardText) {
+        const refId = "cut:" + cut.cutId;
+        const list = map.get(refId) ?? [];
+        list.push(cut.cardText);
+        map.set(refId, list);
+      }
+    }
+  } catch {
+  }
+  return map;
+}
+function pointerRefsInTexts(texts) {
+  const refs = /* @__PURE__ */ new Set();
+  for (const text2 of texts) {
+    for (const match of text2.matchAll(/\[shadow:(cut|fold):([^\]\s"\\]+)\]/g)) {
+      const refId = `${match[1]}:${match[2]}`;
+      if (isArchiveRefId(refId)) refs.add(refId);
+    }
+    for (const match of text2.matchAll(/(?:^|[\s"'(→])((?:cut|fold):[A-Za-z0-9_@.-]+)/g)) {
+      if (isArchiveRefId(match[1])) refs.add(match[1]);
+    }
+  }
+  return [...refs];
+}
+function buildGrants(store, childId, boundaryInfo) {
+  const { parentId, boundary, prefixSteps } = boundaryInfo;
+  const byRef = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  const cardsByOwner = /* @__PURE__ */ new Map();
+  const grants = store.getForkLineage(parentId)?.grants ?? [];
+  const parentGrants = new Map(grants.map((grant) => [grant.refId, grant]));
+  for (const step of prefixSteps) {
+    if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
+    const callId = stepToolCallId(step);
+    const checkpoint3 = step.stepType === CHECKPOINT_STEP_TYPE;
+    const receipt = checkpoint3 ? checkpointReceipt(store, step) : void 0;
+    const texts = checkpoint3 ? [] : stepResultTexts(step);
+    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
+    if (callId) refs.push("ingress:" + callId, "raw:" + callId);
+    for (const refId of refs) {
+      if (seen.has(refId)) {
+        byRef.delete(refId);
+        continue;
+      }
+      seen.add(refId);
+      const inherited = parentGrants.get(refId);
+      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx || inherited.officialTarget !== receipt?.target)) continue;
+      if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
+      const checked = readVerifiedBlob(store, step, refId);
+      if (!checked || checked.ownerId !== step.ownerId) continue;
+      if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
+      if (receipt) {
+        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
+      } else if (refId.startsWith("ingress:")) {
+        if (!matchesIngressText(checked, step, texts)) continue;
+      } else if (!refId.startsWith("raw:")) {
+        let cards = cardsByOwner.get(step.ownerId);
+        if (!cards) {
+          cards = collectCutCards(store, step.ownerId);
+          cardsByOwner.set(step.ownerId, cards);
+        }
+        if (!matchesCutOrFoldText(refId, checked, texts, cards)) continue;
+      }
+      byRef.set(refId, {
+        ownerId: checked.ownerId,
+        refId,
+        ...receipt && { officialTarget: receipt.target },
+        sha256: checked.sha256,
+        metaSha256: checked.metaSha256,
+        step: step.idx
+      });
+    }
+  }
+  return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
+}
+function needsOfficialCheck(store, childId, lineage) {
+  return !lineage.grants.some((grant) => grant.officialTarget) && !store.updateCheckpoint(childId, (state) => state.forkOfficialChecked);
+}
+function saveVerifiedLineage(store, profileRoot, childId, info, previous) {
+  const { parentId, boundary } = info;
+  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
+  const checkpoints = info.prefixSteps.filter((step) => step.stepType === CHECKPOINT_STEP_TYPE);
+  if (checkpoints.some((step) => step.ownerId !== parentId)) {
+    const parent = store.getForkLineage(parentId);
+    if (parent && needsOfficialCheck(store, parentId, parent)) {
+      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
+      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
+    }
+  }
+  const grants = previous ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })] : buildGrants(store, childId, info);
+  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
+  if (!grants.some((grant) => grant.officialTarget)) {
+    store.updateCheckpoint(childId, (state) => {
+      state.forkOfficialChecked = true;
+    });
+  }
+  return true;
+}
+function observeForkLineage(input, store, settings, event) {
+  try {
+    if (settings?.standDown || !isRecord4(input)) return;
+    const normalizedEvent = normalizeEventName(event);
+    if (!normalizedEvent || hasExplicitSubagentSignal(input)) return;
+    if (input.hookEventName !== void 0 && input.hookEventName !== null && input.hookEventName !== "") {
+      const inputEvent = normalizeEventName(input.hookEventName);
+      if (!inputEvent || inputEvent !== normalizedEvent) return;
+    }
+    const layout = resolveConversationLayout(store, input);
+    if (!layout) return;
+    const previous = store.getForkLineage(layout.childId);
+    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
+    const boundaryInfo = verifyForkBoundary(store, layout);
+    if (!boundaryInfo) return;
+    for (const key of ["parentConversationId", "parent_conversation_id"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
+    }
+    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
+  } catch {
+  }
+}
+
+// src/host/first-step.ts
+function isStablePrefix(message) {
+  return isHostSystemEnvelopeOnly(message) && message.parts[0]?.text?.trimStart().startsWith("<SYSTEM_MESSAGE>") === true;
+}
+function baseline(hostFps, content2) {
+  return createUserMessage({
+    id: hostFps.join(","),
+    content: content2,
+    source: {
+      kind: "agent-instructions",
+      form: "instructions",
+      baseline: true,
+      baselineIdentity: hostFps.join(","),
+      changes: hostFps.map((digest2, index) => ({ action: "set", path: "contents/" + (index + 1), digest: digest2 }))
+    }
+  });
+}
+function firstStepCommit(rows, id, seeded, fingerprint, signal) {
+  const host = rows.slice(1);
+  if (!host.length || !host.every(isHostSystemEnvelopeOnly)) return null;
+  const dynamic = host.findIndex((row) => !isStablePrefix(row));
+  const stable = dynamic < 0 ? host : host.slice(0, dynamic);
+  if (!stable.length) return null;
+  const hostFps = stable.map(fingerprint);
+  const userFp = fingerprint(rows[0]);
+  const task = createUserMessage({ id: userFp, source: { kind: "user" } });
+  const instructions = baseline(hostFps, stable.flatMap((row) => row.parts.map((part) => ({ type: "text", text: part.text }))));
+  const messages = [task, instructions];
+  const engine2 = { standDown: () => false };
+  const session = {
+    id,
+    header: { isSeeded: seeded },
+    inheritedEventCount: 0,
+    surface: { nodes: [] },
+    requestHeader: () => void 0
+  };
+  const agent = { session, ctx: { compaction: engine2 } };
+  const decision = orderFirstStep(engine2, { agent, messages: [task], signal }, { kind: "enter", messages });
+  return decision.messages[0] === instructions ? { userFp, hostCount: stable.length, hostFps } : null;
+}
+function firstEvents(instructions, usage) {
+  const messages = [
+    ...instructions ? [baseline(["prefix"], [{ type: "text", text: "prefix" }])] : [],
+    createUserMessage({ id: "task", source: { kind: "user" } })
+  ];
+  return [
+    ...messages.map((data, seq) => ({ seq, type: "user/message", surfaceOp: "append", data })),
+    { seq: messages.length, type: "assistant/message", surfaceOp: "append", data: { turn: 1, step: 1, usage } }
+  ];
+}
+function recordStepUsage(state, usage, first, replacement) {
+  if (replacement !== void 0 && state.nativeReplacement?.count !== replacement) return;
+  if (state.afterCompact?.state === "pending") {
+    const session = { seq: 0 };
+    const statsPrefix = { session: new WeakRef(session), nativeNext: 0, end: 0, afterCompact: state.afterCompact };
+    observeNativeStep({ statsPrefix }, session, { seq: 0, type: "assistant/message", surfaceOp: "append", data: { usage } });
+    state.afterCompact = statsPrefix.afterCompact;
+  } else if (first !== void 0 && !state.firstStep && !state.nativeReplacement) {
+    const events = firstEvents(first, usage);
+    state.firstStep = firstStepFromHistory({
+      header: { isSeeded: false },
+      inheritedEventCount: 0,
+      seq: events.length
+    }, events, firstStepKind);
+  }
+}
+function registerSubagent(store, id, input) {
+  if (!hasExplicitSubagentSignal({ ...input })) return;
+  const parent = input.parentConversationId ?? input.parent_conversation_id ?? input._meta?.parentConversationId;
+  if (typeof parent !== "string" || !parent || parent === id || !store.hasSession(parent) || store.resolveCanonicalSessionId(parent) !== parent || store.getForkLineage(id)) return;
+  if (input.parentConversationId && input.parent_conversation_id && input.parentConversationId !== input.parent_conversation_id) return;
+  if (input._meta?.parentConversationId !== void 0 && input._meta.parentConversationId !== parent) return;
+  const owner = store.updateCheckpoint(id, (state) => state.parentAgent ??= { id: parent, createdAt: Date.now(), seeded: input.isSeeded === true || input._meta?.isSeeded === true });
+  if (owner.id !== parent) return;
+  store.updateCheckpoint(parent, (state) => {
+    if (state.childAgents?.some((child2) => child2.id === id)) return;
+    const children = /* @__PURE__ */ new Map();
+    observePrompt({ statsPrefix: { children } }, { type: "subagent/catalog", data: {
+      mode: "unknown",
+      childId: id,
+      name: input.subagentName ?? input._meta?.subagentName,
+      childCreatedAt: owner.createdAt
+    } });
+    const child = children.get(id);
+    if (child) (state.childAgents ??= []).push(child);
+  });
+}
+var inspect = prefixInspector(firstStepKind);
+async function childReadings(store, parent, children) {
+  const sessions = {
+    get(id) {
+      if (store.resolveCanonicalSessionId(id) !== id || !store.hasSession(id)) return;
+      const { owner, first } = store.updateCheckpoint(id, (state) => ({ owner: state.parentAgent, first: state.firstStep }));
+      if (!owner || owner.id !== parent) return;
+      const events = childEvents(first);
+      return {
+        header: { id, origin: "subagent", parentSession: owner.id, createdAt: owner.createdAt, isSeeded: owner.seeded },
+        inheritedEventCount: 0,
+        seq: events.length,
+        snapshotEvents: () => events
+      };
+    }
+  };
+  return inspect.children(
+    { hostService: (name) => name === "sessions" ? sessions : void 0 },
+    parent,
+    new Map(children.map((row) => [row.id, row]))
+  );
+}
+function childEvents(first) {
+  if (!first || first.state === "pending") return [];
+  if (first.state !== "observed" && first.state !== "absent") return [{ seq: 0, type: "turn/end" }];
+  const { cacheReadTokens, measuredPromptTokens } = first;
+  const usage = cacheReadTokens != null && measuredPromptTokens != null ? { cacheReadTokens, inputTokens: measuredPromptTokens - cacheReadTokens } : void 0;
+  return firstEvents(first.instructions === true, usage);
+}
+
 // src/host/session-controls.ts
 function effectiveSessionSettings(settings, conversationId) {
   if (!conversationId || !settings.shadowDir) return settings;
@@ -19722,15 +21256,21 @@ function checkedSession(store, id) {
   return canonical;
 }
 function historyOnly(store, id) {
-  const attachment = store.updateCheckpoint(id, (state) => state.l3?.attachment);
+  const attachment = sessionAttachment(store, id);
   if (attachment) return attachment === "detached";
   const session = store.getSessionState(id);
   if (session.gatewayActiveUntil > Date.now() || session.penroStateJson || session.surfaceGroupsJson || session.transcriptByteCursor || session.stepCountEst || session.lastTurnAnchorFp) return false;
   return !!(session.archiveCount || store.recentArchivePointers(id).length || store.sessionIngress(id).offloads || store.cutHistory(id).count);
 }
-function historyPreview(settings, sessionId) {
+function historyPreview(store, settings, sessionId) {
   if (settings.showStatusPill === false) throw Error("Unknown Live Compact session");
-  return { sessionId, cold: true };
+  const child = store.updateCheckpoint(sessionId, (state) => Boolean(state.parentAgent));
+  return {
+    sessionId,
+    cold: true,
+    ...child && { storedChild: true },
+    ...(child || settings.firstStepPrefix) && { inspectStored: true }
+  };
 }
 function statusContext(store, settings, session, dock) {
   const sessionId = session.id;
@@ -19739,13 +21279,19 @@ function statusContext(store, settings, session, dock) {
   const snapshot = store.getSessionState(sessionId, active2.mode);
   const runtime = hydratePenroRuntime(active2, void 0, active2.contextWindow, void 0, snapshot.penroStateJson);
   const ingress = store.sessionIngress(sessionId);
-  const native = store.updateCheckpoint(sessionId, (state2) => state2.nativeReplacement?.count);
+  const snapshotStats = store.updateCheckpoint(sessionId, (state2) => ({
+    native: state2.nativeReplacement?.count,
+    first: state2.firstStep,
+    after: state2.afterCompact,
+    parent: state2.parentAgent,
+    childCount: state2.childAgents?.length ?? 0
+  }));
   const state = Object.assign(session.state, {
     preset: controls.preset,
     enabled: active2.enabled,
     frozen: active2.frozen,
     peakTokens: runtime.state?.peakTokens ?? 0,
-    nativeCompactions: native ?? runtime.state?.nativeCompactions ?? 0,
+    nativeCompactions: snapshotStats.native ?? runtime.state?.nativeCompactions ?? 0,
     cacheReads: runtime.state?.cacheReads ?? 0,
     promptTokens: runtime.state?.promptTokens ?? 0,
     ingressOffloadCount: ingress.offloads,
@@ -19753,7 +21299,7 @@ function statusContext(store, settings, session, dock) {
   });
   const engine2 = {
     sessionState: /* @__PURE__ */ new Map([[sessionId, state]]),
-    liveConfig: { penroPreset: settings.preset, showStatusPill: active2.showStatusPill },
+    liveConfig: { penroPreset: settings.preset, showStatusPill: active2.showStatusPill, firstStepPrefix: active2.firstStepPrefix },
     ctx: { tokenMeter: { estimateMessage, measure: () => ({ totalTokens: Math.max(0, snapshot.totalTokensEst) }) } }
   };
   const controller = {
@@ -19766,9 +21312,15 @@ function statusContext(store, settings, session, dock) {
     if (!status) throw Error("Session selection has changed");
     if (status.restoring) return status;
     const balance = store.updateCheckpoint(sessionId, (state2) => state2.requestSavings);
+    const { first, parent, childCount, after } = snapshotStats;
+    const showFirst = active2.firstStepPrefix || first?.state === "observed";
     const estimate = balance ? balance.usd : session.legacySavings(runtime.model, ingress.savedTokens);
     return {
       ...status,
+      ...parent && { subagent: true },
+      ...showFirst && { firstStepPrefix: parent?.seeded ? { state: "inherited" } : first ?? status.firstStepPrefix },
+      ...showFirst && !parent && childCount > 0 && { childCount },
+      ...active2.firstStepPrefix && after && { afterCompact: after },
       ...!dock && { l3SinceAttach: controller.l3SinceAttach },
       estimatedSavingsUsd: session.ready ? estimate : null
     };
@@ -19788,21 +21340,23 @@ async function restoredStatus(store, settings, id, dock) {
     if (!session.ready) await session.restore(dock);
   }
   if (store.resolveCanonicalSessionId(id) !== id) throw Error("Session selection has changed");
-  if (loading && dock && historyOnly(store, id)) return historyPreview(settings, id);
+  if (loading && dock && historyOnly(store, id)) return historyPreview(store, settings, id);
   const { engine: engine2, agent, controller, report } = statusContext(store, settings, session, dock);
   return report(await controlStatus(engine2, agent, controller, { dock: true }));
 }
 function formatSessionStatus(status) {
   return "Live Compact " + JSON.stringify(status, null, 2);
 }
-function clearSessionGrant(session, settings) {
+function clearSessionGrant(session, settings, rebound = false) {
   const runtime = hydratePenroRuntime(settings, void 0, settings.contextWindow, void 0, session.penroStateJson);
   runtime.grant = null;
   runtime.deferredGrant = void 0;
   runtime.noticeFingerprint = void 0;
+  if (rebound) runtime.foldRejections = void 0;
+  else if (runtime.foldRejections) runtime.foldRejections.invitation = null;
   session.penroStateJson = serializePenroRuntime(runtime);
 }
-async function applySessionControl(store, settings, id, action, value, { dock = false } = {}) {
+async function applySessionControl(store, settings, id, action, value, { dock = false, details = false } = {}) {
   if (settings.standDown) {
     if (dock && action === "status" && value === void 0 && checkedSession(store, id) === id) {
       return { sessionId: id, managed: false, showStatusPill: false, reason: "other-compaction-engine" };
@@ -19815,8 +21369,19 @@ async function applySessionControl(store, settings, id, action, value, { dock = 
   if (command.action !== action || command.preset !== value) throw Error(CONTROL_USAGE);
   if (dock && sessionId !== id) throw Error("Session selection has changed");
   if (action === "status") {
-    if (dock && historyOnly(store, sessionId)) return historyPreview(settings, sessionId);
-    return restoredStatus(store, settings, sessionId, dock);
+    const cold = dock && historyOnly(store, sessionId);
+    if (cold) {
+      const preview = historyPreview(store, settings, sessionId);
+      if (!details || !preview.inspectStored) return preview;
+    }
+    const status = await restoredStatus(store, settings, sessionId, dock && !cold);
+    if (dock && details && status.childCount) {
+      const children = store.updateCheckpoint(sessionId, (state) => state.childAgents ?? []);
+      status.children = await childReadings(store, sessionId, children);
+      if (store.resolveCanonicalSessionId(sessionId) !== sessionId) throw Error("Session selection has changed");
+    }
+    if (cold) return { ...status, cold: true, readOnly: true };
+    return status;
   }
   await withProfileLock(settings.shadowDir, async () => {
     if (dock && (checkedSession(store, id) !== sessionId || historyOnly(store, sessionId))) {
@@ -19831,44 +21396,6 @@ async function applySessionControl(store, settings, id, action, value, { dock = 
     for (const pending of store.listUnboundStageFolds(sessionId)) store.markStageFoldBound(pending.foldId);
   }, 5e3, "session-controls.lock");
   return restoredStatus(store, settings, sessionId, dock);
-}
-
-// src/host/first-step.ts
-function isStablePrefix(message) {
-  return isHostSystemEnvelopeOnly(message) && message.parts[0]?.text?.trimStart().startsWith("<SYSTEM_MESSAGE>") === true;
-}
-function firstStepCommit(rows, id, seeded, fingerprint, signal) {
-  const host = rows.slice(1);
-  if (!host.length || !host.every(isHostSystemEnvelopeOnly)) return null;
-  const dynamic = host.findIndex((row) => !isStablePrefix(row));
-  const stable = dynamic < 0 ? host : host.slice(0, dynamic);
-  if (!stable.length) return null;
-  const hostFps = stable.map(fingerprint);
-  const userFp = fingerprint(rows[0]);
-  const task = createUserMessage({ id: userFp, source: { kind: "user" } });
-  const instructions = createUserMessage({
-    id: hostFps.join(","),
-    content: stable.flatMap((row) => row.parts.map((part) => ({ type: "text", text: part.text }))),
-    source: {
-      kind: "agent-instructions",
-      form: "instructions",
-      baseline: true,
-      baselineIdentity: hostFps.join(","),
-      changes: hostFps.map((digest2, index) => ({ action: "set", path: "contents/" + (index + 1), digest: digest2 }))
-    }
-  });
-  const messages = [task, instructions];
-  const engine2 = { standDown: () => false };
-  const session = {
-    id,
-    header: { isSeeded: seeded },
-    inheritedEventCount: 0,
-    surface: { nodes: [] },
-    requestHeader: () => void 0
-  };
-  const agent = { session, ctx: { compaction: engine2 } };
-  const decision = orderFirstStep(engine2, { agent, messages: [task], signal }, { kind: "enter", messages });
-  return decision.messages[0] === instructions ? { userFp, hostCount: stable.length, hostFps } : null;
 }
 
 // src/host/request-meter.ts
@@ -20220,7 +21747,7 @@ function runDshMaintenance(input) {
     }
   };
   const agent = { session, status: "running", ctx: { compaction: engine2 } };
-  const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst);
+  const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst, state);
   if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   function finish() {
     if (midTurn) {
@@ -20281,7 +21808,7 @@ var SUMMARY_HEADER = "Write a continuation summary";
 var SUMMARY_WRAP_END = "Wrap your response in <summary></summary> tags.";
 var SUMMARY_BEGIN = "Begin your summary with the following line, verbatim";
 var SUMMARY_END = "End your summary with the following block, verbatim";
-function isRecord4(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readContents(payload) {
@@ -20299,7 +21826,7 @@ function plainText(content2) {
   if (!Array.isArray(content2.parts) || content2.parts.length === 0) return void 0;
   const texts = [];
   for (const part of content2.parts) {
-    if (!isRecord4(part) || part.thought === true || typeof part.text !== "string") return void 0;
+    if (!isRecord5(part) || part.thought === true || typeof part.text !== "string") return void 0;
     for (const key of Object.keys(part)) {
       if (key !== "text" && key !== "thoughtSignature") return void 0;
     }
@@ -20314,7 +21841,7 @@ function isWrapped(text2, tag) {
   return trimmed.startsWith(open) && trimmed.endsWith(close) && trimmed.slice(open.length, -close.length).trim().length > 0;
 }
 function isSupportedPart(part) {
-  if (!isRecord4(part)) return false;
+  if (!isRecord5(part)) return false;
   for (const key of Object.keys(part)) {
     if (!KNOWN_PART_KEYS.has(key)) return false;
   }
@@ -20326,13 +21853,13 @@ function isSupportedPart(part) {
   if (hasCall && hasResponse) return false;
   if (hasCall) {
     const call = part.functionCall;
-    if (!isRecord4(call) || typeof call.name !== "string" || call.name.length === 0 || call.id !== void 0 && typeof call.id !== "string" || call.args !== void 0 && !isRecord4(call.args)) {
+    if (!isRecord5(call) || typeof call.name !== "string" || call.name.length === 0 || call.id !== void 0 && typeof call.id !== "string" || call.args !== void 0 && !isRecord5(call.args)) {
       return false;
     }
   }
   if (hasResponse) {
     const response = part.functionResponse;
-    if (!isRecord4(response) || typeof response.name !== "string" || response.name.length === 0 || response.id !== void 0 && typeof response.id !== "string" || response.response !== void 0 && !isRecord4(response.response)) {
+    if (!isRecord5(response) || typeof response.name !== "string" || response.name.length === 0 || response.id !== void 0 && typeof response.id !== "string" || response.response !== void 0 && !isRecord5(response.response)) {
       return false;
     }
   }
@@ -20415,7 +21942,7 @@ function selectTaskLine(history) {
   return "";
 }
 function detectNativeCompaction(payload) {
-  if (!isRecord4(payload)) return { kind: "passthrough", reason: "payload is not an object" };
+  if (!isRecord5(payload)) return { kind: "passthrough", reason: "payload is not an object" };
   const contents = readContents(payload);
   if (!contents) return { kind: "passthrough", reason: "contents are missing or ambiguous" };
   const checkpoint3 = payload.requestType === "checkpoint";
@@ -21555,6 +23082,10 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
     }
     const { receiptCallId, receiptAction, receiptFingerprint, receiptUserHash, receiptSurfaceHash } = plans[0] ?? {};
     const correction = plans.some((plan) => plan.append);
+    if (correction && plans[0]?.receiptAttachment && plans[0].receiptAttachment !== sessionAttachment(store, conversationKey)) {
+      store.markStageFoldBound(pending.foldId);
+      continue;
+    }
     const targetPattern = /(?<![A-Za-z0-9_@.-])fold:[A-Za-z0-9_@.-]+(?![A-Za-z0-9_@.#:-])/g;
     const { responseCallByPart } = pairToolResponses(working);
     let reply;
@@ -21675,6 +23206,7 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
         continue;
       }
       const cutRecsToRecord = [];
+      let growth = 0;
       const next = working.slice();
       for (const { pl, sIdx, eIdx } of located) {
         const end = correction ? replyIdx : eIdx;
@@ -21683,6 +23215,8 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
         if (!correction) replacement.push(...span.filter(isFoldReminder));
         const beforeTok = correction ? 0 : span.reduce((s, m) => s + estimateContentTokens(m), 0);
         const afterTok = replacement.reduce((s, m) => s + estimateContentTokens(m), 0);
+        const delta = correction ? 0 : Number.isSafeInteger(pl.foldTokenDelta) ? pl.foldTokenDelta : beforeTok - afterTok;
+        if (delta < 0) growth -= delta;
         const suffixTok = next.slice(end + 1).reduce((s, m) => s + estimateContentTokens(m), 0);
         const cutSpanHash = committedSpanHash(next, sIdx, end, replyIdx + next.length - working.length);
         const cutId = `fold_${pl.compactionId}_${correction ? "append_" : ""}${cutSpanHash.slice(-8)}`;
@@ -21694,7 +23228,7 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
           cutSpanHash,
           cardText: pl.checkpointText,
           pointerOnly: false,
-          savedTokens: Math.max(0, beforeTok - afterTok),
+          savedTokens: Math.max(0, delta),
           rewriteTokens: afterTok + suffixTok,
           triggerType: "stage-fold",
           stepEndSeq: end,
@@ -21703,6 +23237,12 @@ function bindPendingStageFoldsInWorking(working, conversationKey, store, setting
         if (correction) next.splice(end + 1, 0, ...replacement);
         else next.splice(sIdx, end - sIdx + 1, ...replacement);
         cutRecsToRecord.push(cutRec);
+      }
+      for (const row of cutRecsToRecord) {
+        if (!growth) break;
+        const absorbed = Math.min(growth, row.savedTokens);
+        row.savedTokens -= absorbed;
+        growth -= absorbed;
       }
       store.bindStageFold(pending.foldId, cutRecsToRecord);
       working.splice(0, working.length, ...next);
@@ -21998,12 +23538,18 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const detection = detectNativeCompaction(payload);
   const auxiliary = detection.kind === "native-compaction" || payload.requestType === "checkpoint";
   const attachment = leaseOwner?.instance ?? "direct";
+  function checkAttachment() {
+    if (!leaseOwner) return;
+    signal?.throwIfAborted();
+    if (sessionAttachment(store, conversationKey) !== attachment) throw Error("Superseded Bridge attachment");
+  }
   const previousAttachment = auxiliary ? void 0 : recordL3Diagnostics(store, conversationKey, { requests: 1 }, attachment);
   const handoff = previousAttachment === "hook" || previousAttachment === "direct";
   if (previousAttachment && (paused2 || !handoff)) {
     penro.grant = null;
     penro.deferredGrant = void 0;
     penro.noticeFingerprint = void 0;
+    penro.foldRejections = void 0;
   }
   if (paused2) {
     const reason = settings.enabled === false ? "session-disabled" : "frozen";
@@ -22025,7 +23571,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     const guard3 = requestGuard(origContents, settings, activeModel, payload, conversationKey);
     const working2 = cloneContents(origContents);
     const tagged = !guard3 && projectOfficialBackups(store, conversationKey, working2);
-    const reordered = !guard3 && replayFirstStepPrefix(working2, penro.firstStepPrefixCommit);
+    const reordered2 = !guard3 && replayFirstStepPrefix(working2, penro.firstStepPrefixCommit);
     const fingerprints2 = working2.map(observationFingerprint);
     const submitted2 = projectionKey(working2, working2.map(fingerprintContent));
     const delayed2 = penro.observedProjection?.prepared.startsWith(submitted2 + ",");
@@ -22048,7 +23594,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       const prepared = replayedCuts2 ? projectionKey(working2, working2.map(fingerprintContent)) : alternate2;
       penro.observedProjection = prepared ? { submitted: submitted2, prepared } : void 0;
     }
-    const changed = tagged || reordered || previewed2 || replayedCuts2 > 0;
+    const changed = tagged || reordered2 || previewed2 || replayedCuts2 > 0;
     const afterTokens = changed ? headerTokens + surfaceTokens(working2) : beforeTokens2;
     penro.wireFingerprint = contentHash(reason + header + contentHash(fingerprints2.join(",")));
     penro.meteredRequest = void 0;
@@ -22217,7 +23763,8 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       signal
     );
   }
-  if (!guard2) replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
+  const reordered = !guard2 && replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
+  const firstStepInstructions = !penro.steps && !working.some((message) => message.role === "model") && working.filter(isRealUserPrompt).length === 1 && !store.getForkLineage(conversationKey) ? reordered || isStablePrefix(working[0]) && working.findIndex(isRealUserPrompt) > 0 : void 0;
   const fingerprints = working.map(fingerprintContent);
   const observed = working.map((msg, index) => isMixedToolResponse(msg) ? observationFingerprint(msg) : fingerprints[index]);
   const submitted = projectionKey(working, fingerprints);
@@ -22343,6 +23890,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   let currentTokens = baseTokens + surfaceTokens(working);
   if (stageFoldsBound > 0) sess.lastFoldTokensEst = currentTokens + surfaceTokens(trailing);
   const finalizeAndMaybeAttachFoldNotice = (newCuts, skipReason) => {
+    checkAttachment();
     if (completedTurn && !guard2 && settings.localCut) sess.prevMeasuredTokens = currentTokens;
     if (trailing.length) working = working.concat(trailing);
     const afterCutTokens = currentTokens + surfaceTokens(trailing);
@@ -22381,6 +23929,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     store.upsertSessionState(sess);
     return {
       payload: replacePayloadContents(payload, env.isCodeAssistV1Internal, outgoingContents),
+      firstStepInstructions,
       requestFingerprint: wireFingerprint,
       conversationKey,
       activeModel,
@@ -22514,6 +24063,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
       stepEndSeq: chunk.endIdx,
       createdAt: nowMs
     };
+    checkAttachment();
     const atomic = store.saveCutWithBlobs(record2, blobs);
     if (!atomic.ok) {
       sess.shadowWarnedOnce = true;
@@ -22563,19 +24113,19 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
 // src/surfaces/bridge-manager.ts
 import { spawnSync } from "node:child_process";
 import { randomUUID as randomUUID7 } from "node:crypto";
-import fs11 from "node:fs";
+import fs12 from "node:fs";
 import http from "node:http";
 import os4 from "node:os";
-import path10 from "node:path";
+import path11 from "node:path";
 
 // src/bridge/ide-settings.ts
-import fs10 from "node:fs";
+import fs11 from "node:fs";
 import os3 from "node:os";
-import path8 from "node:path";
+import path9 from "node:path";
 function ideSettingsPaths() {
   const home = os3.homedir();
-  const root2 = process.platform === "win32" ? process.env.APPDATA || path8.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path8.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path8.join(home, ".config");
-  return ["Antigravity IDE", "Antigravity", path8.join("Google", "Antigravity")].map((name) => path8.join(root2, name, "User", "settings.json"));
+  const root2 = process.platform === "win32" ? process.env.APPDATA || path9.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path9.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path9.join(home, ".config");
+  return ["Antigravity IDE", "Antigravity", path9.join("Google", "Antigravity")].map((name) => path9.join(root2, name, "User", "settings.json"));
 }
 var endpointKey = "jetski.cloudCodeUrl";
 function parseIdeSettings(text2) {
@@ -22622,8 +24172,8 @@ function parseIdeSettings(text2) {
 function readIdeProxy() {
   const proxies = /* @__PURE__ */ new Map();
   for (const file of ideSettingsPaths()) {
-    if (!fs10.existsSync(file)) continue;
-    const { settings } = parseIdeSettings(fs10.readFileSync(file, "utf8"));
+    if (!fs11.existsSync(file)) continue;
+    const { settings } = parseIdeSettings(fs11.readFileSync(file, "utf8"));
     const address = settings["http.proxy"];
     if (typeof address !== "string" || !address.trim()) continue;
     const rules = settings["http.noProxy"];
@@ -22639,7 +24189,7 @@ import net from "node:net";
 
 // src/bridge/windows-proxy.ts
 import { spawn } from "node:child_process";
-import path9 from "node:path";
+import path10 from "node:path";
 import { createInterface } from "node:readline";
 var observe = String.raw`
 $ErrorActionPreference = 'Stop'
@@ -22667,7 +24217,7 @@ do {
 } while (!$closed.Wait($interval))
 `;
 function openWindowsProxyReader(interval) {
-  const exe = path9.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const exe = path10.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   return spawn(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", observe], {
     windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
@@ -22946,7 +24496,7 @@ async function probeListener(port, timeoutMs, shadowDir, legacyAgent, startupId)
   let record2;
   try {
     const scoped = clientScope();
-    record2 = JSON.parse(fs11.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
+    record2 = JSON.parse(fs12.readFileSync(listenerRecord(shadowDir, scoped?.port), "utf8"));
     if (!record2 || scoped && (record2.instance !== scoped.instance || legacyAgent)) return offline;
     if (record2.port !== port || !processExists(record2.pid)) return offline;
     if (legacyAgent && (scoped || record2.pid === process.pid || record2.instance !== void 0 || record2.host !== "127.0.0.1" || !validTimestamp(record2.startedAt))) return offline;
@@ -23021,15 +24571,15 @@ function validTimestamp(value) {
   return typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 }
 function regularFile(file) {
-  const stat = fs11.lstatSync(file, { throwIfNoEntry: false });
+  const stat = fs12.lstatSync(file, { throwIfNoEntry: false });
   return stat?.isFile() && stat.nlink === 1;
 }
 function readBackup(dir) {
-  const file = path10.join(dir, "bridge-setup-backup.json");
+  const file = path11.join(dir, "bridge-setup-backup.json");
   if (!regularFile(file)) return void 0;
-  const data = JSON.parse(fs11.readFileSync(file, "utf8"));
+  const data = JSON.parse(fs12.readFileSync(file, "utf8"));
   const match = typeof data?.bridgeUrl === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(data.bridgeUrl);
-  const paths = ideSettingsPaths().filter((file2) => path10.basename(path10.dirname(path10.dirname(file2))) === "Antigravity");
+  const paths = ideSettingsPaths().filter((file2) => path11.basename(path11.dirname(path11.dirname(file2))) === "Antigravity");
   const savedValue = (value) => value === null || typeof value === "string" && !value.includes("\0");
   if (!match || Number(match[1]) > 65535 || !validTimestamp(data.installedAt) || !savedValue(data.prevWinUserCloudCodeUrl) || !Array.isArray(data.ideBackups) || data.ideBackups.some((item) => !item || !paths.includes(item.path) || typeof item.existedBefore !== "boolean" || !savedValue(item.prevJetskiUrl) || !item.existedBefore && item.prevJetskiUrl !== null) || new Set(data.ideBackups.map((item) => item.path)).size !== data.ideBackups.length || data.autostartFile !== void 0 && typeof data.autostartFile !== "string" || data.desktopLauncherFile !== void 0 && typeof data.desktopLauncherFile !== "string" || "recovery" in data || "generated" in data) {
     throw Error("Invalid legacy Bridge backup");
@@ -23042,7 +24592,7 @@ function managedBridgeUrl(dir) {
 }
 function restoreWindowsEndpoint(backup) {
   if (process.platform !== "win32") return false;
-  const exe = path10.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const exe = path11.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "$old = [Environment]::GetEnvironmentVariable('CLOUD_CODE_URL', 'User')",
@@ -23065,20 +24615,20 @@ function restoreIde(backup) {
   for (const item of backup.ideBackups) {
     const file = item.path;
     if (!regularFile(file)) continue;
-    const source = fs11.readFileSync(file, "utf8");
+    const source = fs12.readFileSync(file, "utf8");
     const ide = parseIdeSettings(source);
     if (ide.endpoint !== backup.bridgeUrl) continue;
     if (!item.existedBefore && source === original2) {
-      fs11.unlinkSync(file);
+      fs12.unlinkSync(file);
     } else {
       const text2 = ide.changeEndpoint(item.prevJetskiUrl);
       const temp = file + "." + randomUUID7() + ".tmp";
       try {
-        fs11.writeFileSync(temp, text2, { flag: "wx", mode: fs11.statSync(file).mode });
-        if (!regularFile(file) || fs11.readFileSync(file, "utf8") !== source) continue;
-        fs11.renameSync(temp, file);
+        fs12.writeFileSync(temp, text2, { flag: "wx", mode: fs12.statSync(file).mode });
+        if (!regularFile(file) || fs12.readFileSync(file, "utf8") !== source) continue;
+        fs12.renameSync(temp, file);
       } finally {
-        fs11.rmSync(temp, { force: true });
+        fs12.rmSync(temp, { force: true });
       }
     }
     restored.push(file);
@@ -23086,8 +24636,8 @@ function restoreIde(backup) {
   return restored;
 }
 function removeExact(file, expected) {
-  if (!regularFile(file) || !fs11.readFileSync(file).equals(Buffer.from(expected))) return false;
-  fs11.unlinkSync(file);
+  if (!regularFile(file) || !fs12.readFileSync(file).equals(Buffer.from(expected))) return false;
+  fs12.unlinkSync(file);
   return true;
 }
 function removeLegacyFiles(dir, backup) {
@@ -23095,9 +24645,9 @@ function removeLegacyFiles(dir, backup) {
   const port = bridgeUrl.slice(bridgeUrl.lastIndexOf(":") + 1);
   const bundle = resolveInstalledBundlePath();
   if (process.platform === "win32") {
-    const local = process.env.LOCALAPPDATA || path10.join(os4.homedir(), "AppData", "Local");
-    const exe = path10.join(local, "Programs", "Antigravity", "Antigravity.exe");
-    const desktop2 = path10.join(dir, "launch-antigravity-desktop.cmd");
+    const local = process.env.LOCALAPPDATA || path11.join(os4.homedir(), "AppData", "Local");
+    const exe = path11.join(local, "Programs", "Antigravity", "Antigravity.exe");
+    const desktop2 = path11.join(dir, "launch-antigravity-desktop.cmd");
     if (backup.desktopLauncherFile === desktop2) {
       removeExact(desktop2, [
         "@echo off",
@@ -23111,8 +24661,8 @@ function removeLegacyFiles(dir, backup) {
         ""
       ].join("\r\n"));
     }
-    const root2 = process.env.APPDATA || path10.join(os4.homedir(), "AppData", "Roaming");
-    const startup = path10.join(root2, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
+    const root2 = process.env.APPDATA || path11.join(os4.homedir(), "AppData", "Roaming");
+    const startup = path11.join(root2, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
     return backup.autostartFile === startup && removeExact(startup, [
       'Set WshShell = CreateObject("WScript.Shell")',
       `WshShell.Run """${process.execPath}"" --no-warnings ""${bundle}"" gateway --port ${port}", 0, False`,
@@ -23120,12 +24670,12 @@ function removeLegacyFiles(dir, backup) {
     ].join("\r\n"));
   }
   const endpoint = `export CLOUD_CODE_URL="${bridgeUrl}"`;
-  removeExact(path10.join(dir, "env.sh"), [
+  removeExact(path11.join(dir, "env.sh"), [
     "# Source this file in ~/.bashrc or ~/.zshrc for Antigravity CLI & VS Code:",
     endpoint,
     ""
   ].join("\n"));
-  const desktop = path10.join(dir, "launch-antigravity-desktop.sh");
+  const desktop = path11.join(dir, "launch-antigravity-desktop.sh");
   if (backup.desktopLauncherFile === desktop) {
     removeExact(desktop, [
       "#!/usr/bin/env bash",
@@ -23136,7 +24686,7 @@ function removeLegacyFiles(dir, backup) {
     ].join("\n"));
   }
   if (process.platform !== "darwin") return false;
-  const plist = path10.join(os4.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
+  const plist = path11.join(os4.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
   return backup.autostartFile === plist && removeExact(plist, [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -23151,7 +24701,7 @@ function removeLegacyFiles(dir, backup) {
   ].join("\n"));
 }
 async function stopLegacyListener(dir, port) {
-  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path10.join(dir, "bridge.pid"))) return false;
+  if (process.env.SPINE_SCOPED_BRIDGE || !regularFile(path11.join(dir, "bridge.pid"))) return false;
   const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
   try {
     const status = await probeListener(port, 450, dir, agent);
@@ -23192,8 +24742,8 @@ async function teardownBridgeEnvironment(settings) {
     const winUserEnvRestored = restoreWindowsEndpoint(backup);
     const autostartRemoved = removeLegacyFiles(dir, backup);
     const daemonStopped = await stopLegacyListener(dir, Number(new URL(backup.bridgeUrl).port || 80));
-    const file = path10.join(dir, "bridge-setup-backup.json");
-    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs11.unlinkSync(file);
+    const file = path11.join(dir, "bridge-setup-backup.json");
+    if (JSON.stringify(readBackup(dir)) === JSON.stringify(backup)) fs12.unlinkSync(file);
     return { daemonStopped, restoredIdeSettings, winUserEnvRestored, autostartRemoved };
   });
 }
@@ -23453,6 +25003,7 @@ async function runCliCommand(args) {
 
 // src/surfaces/hook-handler.ts
 import fs15 from "node:fs";
+import { Worker } from "node:worker_threads";
 
 // src/economics/request-savings.ts
 var RECEIPT_LIMIT = 1024;
@@ -23564,8 +25115,8 @@ var RequestSavings = class {
 };
 
 // src/host/hook-fold.ts
-import fs12 from "node:fs";
-import path11 from "node:path";
+import fs13 from "node:fs";
+import path12 from "node:path";
 import { isDeepStrictEqual as isDeepStrictEqual2 } from "node:util";
 var NON_RESULT_TYPES = /* @__PURE__ */ new Set([
   "USER_INPUT",
@@ -23606,14 +25157,14 @@ var MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024;
 function readJsonLines(filePath) {
   let stat;
   try {
-    stat = fs12.statSync(filePath);
+    stat = fs13.statSync(filePath);
   } catch {
     return [];
   }
   if (!stat.isFile() || stat.size > MAX_TRANSCRIPT_BYTES) return [];
   let text2;
   try {
-    text2 = fs12.readFileSync(filePath, "utf8");
+    text2 = fs13.readFileSync(filePath, "utf8");
   } catch {
     return [];
   }
@@ -23631,8 +25182,8 @@ function readJsonLines(filePath) {
 }
 function fullIndexFor(transcriptPath) {
   const map = /* @__PURE__ */ new Map();
-  const fullPath = path11.join(path11.dirname(transcriptPath), "transcript_full.jsonl");
-  if (path11.resolve(fullPath) === path11.resolve(transcriptPath)) return map;
+  const fullPath = path12.join(path12.dirname(transcriptPath), "transcript_full.jsonl");
+  if (path12.resolve(fullPath) === path12.resolve(transcriptPath)) return map;
   for (const step of readJsonLines(fullPath)) {
     const key = stepIndexOf(step, -1);
     if (key >= 0) map.set(key, map.has(key) ? null : step);
@@ -24014,6 +25565,7 @@ function evaluateHookFoldNotice(params) {
       runtime.grant = null;
       runtime.deferredGrant = void 0;
       runtime.noticeFingerprint = void 0;
+      runtime.foldRejections = void 0;
     }
     const diagnostics = { evaluations: 0 };
     const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics);
@@ -24043,7 +25595,7 @@ ${notice}`,
 }
 
 // src/host/checkpoint.ts
-import fs13 from "node:fs";
+import fs14 from "node:fs";
 var MAX_ANCHOR_BYTES = 12e3;
 var TRANSCRIPT_TAIL = 256 * 1024;
 var AGY_CHECKPOINT_CEILING = 45e4;
@@ -24100,12 +25652,12 @@ function recentSteps(file) {
   const steps = [];
   let fd;
   try {
-    fd = fs13.openSync(file, fs13.constants.O_RDONLY | fs13.constants.O_NONBLOCK);
-    const stat = fs13.fstatSync(fd);
+    fd = fs14.openSync(file, fs14.constants.O_RDONLY | fs14.constants.O_NONBLOCK);
+    const stat = fs14.fstatSync(fd);
     if (!stat.isFile()) return [];
     const start2 = Math.max(0, stat.size - TRANSCRIPT_TAIL);
     const bytes = Buffer.allocUnsafe(stat.size - start2);
-    const length = fs13.readSync(fd, bytes, 0, bytes.length, start2);
+    const length = fs14.readSync(fd, bytes, 0, bytes.length, start2);
     const lines = bytes.toString("utf8", 0, length).split("\n");
     if (start2) lines.shift();
     for (const line of lines) {
@@ -24118,7 +25670,7 @@ function recentSteps(file) {
       }
       const index = row?.step_index;
       if (!Number.isSafeInteger(index) || index < 0 || row.error || row.is_error || row.isError) continue;
-      if (row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status)) continue;
+      if (row.interrupted || row.status && !["DONE", "COMPLETED", "SUCCESS"].includes(row.status)) continue;
       if (row.type === "CHECKPOINT" && row.source !== "USER" && row.source !== "TOOL") {
         const text2 = typeof row.content === "string" && summaryBody(row.content);
         steps.push({ index, summaryHash: text2 ? contentHash(text2) : void 0 });
@@ -24126,13 +25678,21 @@ function recentSteps(file) {
         const counts = [row.input_tokens ?? 0, row.cache_read_tokens ?? 0, row.cache_write_tokens ?? 0];
         if (counts.some((n) => !Number.isSafeInteger(n) || n < 0)) continue;
         const prompt = counts[0] + counts[1] + counts[2];
-        if (Number.isSafeInteger(prompt) && prompt > 0) steps.push({ index, prompt });
+        if (Number.isSafeInteger(prompt) && prompt > 0) steps.push({
+          index,
+          prompt,
+          usage: {
+            inputTokens: row.input_tokens,
+            cacheReadTokens: row.cache_read_tokens,
+            cacheWriteTokens: row.cache_write_tokens
+          }
+        });
       }
     }
   } catch {
     return [];
   } finally {
-    if (fd !== void 0) fs13.closeSync(fd);
+    if (fd !== void 0) fs14.closeSync(fd);
   }
   return steps;
 }
@@ -24205,6 +25765,11 @@ function checkpointMessage(store, session, settings, transcriptPath) {
         receipt: matches2 && (hasReceipt || pendingWire) ? receipt : void 0
       });
     }
+    if (!bridge && state.afterCompact?.state === "pending" && state.nativeReplacement?.step !== void 0) {
+      const boundary = state.nativeReplacement.step;
+      const reply = steps.find((step) => step.index > boundary && step.usage);
+      if (reply) recordStepUsage(state, reply.usage, void 0, state.nativeReplacement.count);
+    }
     const confirmed = hasReceipt && matches2 && receipt !== state.bridgeCheckpoint;
     const alreadyDelivered = advanced && matches2 && state.awaitingTranscript && !confirmed;
     if (advanced && matches2) state.awaitingTranscript = false;
@@ -24234,598 +25799,6 @@ function checkpointMessage(store, session, settings, transcriptPath) {
       "</live_compact_checkpoint>"
     ].join("\n");
   });
-}
-
-// src/host/fork-lineage.ts
-import fs14 from "node:fs";
-import path12 from "node:path";
-var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var SHA256_RE = /^[0-9a-f]{64}$/;
-var MAX_INHERITED_STEPS = 1e5;
-var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
-var MAX_PARENT_REF_BYTES = 512;
-var CASCADE_TRAJECTORY_TYPE = 4;
-var CORTEX_SOURCE_APP = 1;
-var CORTEX_SOURCE_ACP = 17;
-var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
-var USER_INPUT_STEP_TYPE = 14;
-var CHECKPOINT_STEP_TYPE = 23;
-var TOOL_RESULT_STEP_TYPE = 132;
-function isRecord5(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-function asBuffer(value) {
-  if (value instanceof Uint8Array) return Buffer.from(value);
-  if (value === null || value === void 0) return Buffer.alloc(0);
-  throw Error("Unexpected SQLite blob value");
-}
-function asInt(value) {
-  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
-  if (typeof value === "bigint" && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
-    return Number(value);
-  }
-  return void 0;
-}
-function asString(value) {
-  return typeof value === "string" ? value : void 0;
-}
-function canonicalSessionId(store, raw) {
-  if (typeof raw !== "string" || raw !== raw.trim() || !UUID_RE.test(raw)) return void 0;
-  try {
-    const canonical = store.resolveCanonicalSessionId(raw.toLowerCase());
-    if (typeof canonical !== "string" || !canonical.trim() || canonical.includes("\0")) return void 0;
-    if (store.resolveCanonicalSessionId(canonical) !== canonical) return void 0;
-    return canonical;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeEventName(value) {
-  if (typeof value !== "string") return void 0;
-  const compact = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const names = {
-    sessionstart: "session-start",
-    preinvocation: "pre-invocation",
-    pretooluse: "pre-tool-use",
-    posttooluse: "post-tool-use",
-    stop: "stop"
-  };
-  return names[compact];
-}
-function hasExplicitSubagentSignal(input) {
-  const scopes = [input];
-  if (isRecord5(input._meta)) scopes.push(input._meta);
-  for (const scope of scopes) {
-    if (scope.origin === "subagent" || scope.isSubagent === true || scope.is_subagent === true || scope.subagent === true || typeof scope.subagentId === "string" && scope.subagentId.trim() !== "" || typeof scope.subagent_id === "string" && scope.subagent_id.trim() !== "") {
-      return true;
-    }
-  }
-  return false;
-}
-function sameFilePath(a, b) {
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-function isInside(parentDir, candidate) {
-  const rel = path12.relative(parentDir, candidate);
-  return rel !== "" && !rel.startsWith("..") && !path12.isAbsolute(rel);
-}
-function resolveConversationLayout(store, input) {
-  const transcriptPath = input.transcriptPath;
-  if (typeof transcriptPath !== "string" || !transcriptPath.trim() || transcriptPath.includes("\0")) {
-    return void 0;
-  }
-  try {
-    const requested = path12.resolve(transcriptPath);
-    const base = path12.basename(requested).toLowerCase();
-    if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
-    const logsDir = path12.dirname(requested);
-    const systemDir = path12.dirname(logsDir);
-    const sessionDir3 = path12.dirname(systemDir);
-    const brainDir = path12.dirname(sessionDir3);
-    const profileRoot = path12.dirname(brainDir);
-    if (path12.basename(logsDir).toLowerCase() !== "logs" || path12.basename(systemDir) !== ".system_generated" || path12.basename(brainDir).toLowerCase() !== "brain") {
-      return void 0;
-    }
-    const childDirId = path12.basename(sessionDir3);
-    const childCanonical = canonicalSessionId(store, childDirId);
-    if (!childCanonical) return void 0;
-    const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
-    if (!claimedChild || claimedChild !== childCanonical) return void 0;
-    for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
-      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
-    }
-    const realProfileRoot = fs14.realpathSync(profileRoot);
-    const realBrainDir = fs14.realpathSync(brainDir);
-    const realTranscript = fs14.realpathSync(requested);
-    const expectedTranscript = path12.join(realBrainDir, path12.basename(sessionDir3), ".system_generated", "logs", path12.basename(requested));
-    if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
-    if (!isInside(realProfileRoot, realTranscript)) return void 0;
-    const conversationsDir = path12.join(realProfileRoot, "conversations");
-    const realConversationsDir = fs14.realpathSync(conversationsDir);
-    const childDbPath = path12.join(realConversationsDir, childDirId.toLowerCase() + ".db");
-    if (!sameFilePath(fs14.realpathSync(childDbPath), childDbPath)) return void 0;
-    const stat = fs14.lstatSync(childDbPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
-    return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
-  } catch {
-    return void 0;
-  }
-}
-function openReadonlyConversationDb(filePath) {
-  const sqlite = process.getBuiltinModule("node:sqlite");
-  const Ctor = sqlite.DatabaseSync ?? sqlite.Database;
-  if (!Ctor) throw Error("node:sqlite unavailable");
-  const db = new Ctor(filePath, { readOnly: true });
-  try {
-    db.exec("PRAGMA query_only = ON");
-    db.exec("PRAGMA busy_timeout = 1000");
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-  return db;
-}
-function readVarint(buf, cursor) {
-  let value = 0n;
-  let shift = 0n;
-  for (let count2 = 0; count2 < 10; count2++) {
-    if (cursor.pos >= buf.length) throw Error("Truncated varint");
-    const byte = buf[cursor.pos++];
-    if (count2 === 9 && (byte & 127) > 1) throw Error("Varint overflow");
-    value |= BigInt(byte & 127) << shift;
-    if ((byte & 128) === 0) {
-      if (count2 > 0 && byte === 0) throw Error("Non-canonical varint");
-      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw Error("Varint too large");
-      return Number(value);
-    }
-    shift += 7n;
-  }
-  throw Error("Malformed varint");
-}
-function parseProtoFields(input, maxFields = 256) {
-  const buf = asBuffer(input);
-  const cursor = { pos: 0 };
-  const fields2 = [];
-  while (cursor.pos < buf.length) {
-    if (fields2.length >= maxFields) throw Error("Too many protobuf fields");
-    const tag = readVarint(buf, cursor);
-    const num = Math.floor(tag / 8);
-    const wire = tag & 7;
-    if (num < 1) throw Error("Invalid protobuf field number");
-    if (wire === 0) {
-      fields2.push({ num, wire, varint: readVarint(buf, cursor), bytes: Buffer.alloc(0) });
-    } else if (wire === 2) {
-      const len = readVarint(buf, cursor);
-      if (len < 0 || cursor.pos + len > buf.length) throw Error("Truncated length-delimited field");
-      const bytes = buf.subarray(cursor.pos, cursor.pos + len);
-      cursor.pos += len;
-      fields2.push({ num, wire, varint: 0, bytes });
-    } else if (wire === 1) {
-      if (cursor.pos + 8 > buf.length) throw Error("Truncated 64-bit field");
-      cursor.pos += 8;
-      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 8, cursor.pos) });
-    } else if (wire === 5) {
-      if (cursor.pos + 4 > buf.length) throw Error("Truncated 32-bit field");
-      cursor.pos += 4;
-      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 4, cursor.pos) });
-    } else {
-      throw Error("Unsupported protobuf wire type");
-    }
-  }
-  return fields2;
-}
-function singleField(fields2, num, wire) {
-  const matches2 = fields2.filter((field) => field.num === num);
-  if (matches2.length !== 1 || matches2[0].wire !== wire) return void 0;
-  return matches2[0];
-}
-function parseUuidText(bytes) {
-  const text2 = bytes.toString("utf8");
-  return UUID_RE.test(text2) && Buffer.byteLength(text2, "utf8") === bytes.length ? text2.toLowerCase() : void 0;
-}
-function readTrajectoryMeta(db) {
-  const rows = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
-  if (rows.length !== 1) return void 0;
-  const row = rows[0];
-  const source = asInt(row.source);
-  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === void 0 || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
-    return void 0;
-  }
-  const rawTrajectoryId = asString(row.trajectory_id);
-  const rawCascadeId = asString(row.cascade_id);
-  const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
-  const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
-  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : void 0;
-}
-function readParentReference(db) {
-  const rows = db.prepare("SELECT idx, data FROM parent_references").all();
-  if (rows.length !== 1 || asInt(rows[0].idx) !== 0) return void 0;
-  const data = asBuffer(rows[0].data);
-  if (data.length < 60 || data.length > MAX_PARENT_REF_BYTES) return void 0;
-  const fields2 = parseProtoFields(data, 16);
-  if (fields2.length !== 6 || [...fields2.map((field) => field.num)].sort((a, b) => a - b).join(",") !== "1,2,3,4,5,6") {
-    return void 0;
-  }
-  const f1 = singleField(fields2, 1, 2);
-  const f2 = singleField(fields2, 2, 0);
-  const f3 = singleField(fields2, 3, 0);
-  const f4 = singleField(fields2, 4, 0);
-  const f5 = singleField(fields2, 5, 0);
-  const f6 = singleField(fields2, 6, 2);
-  if (!f1 || !f2 || !f3 || !f4 || !f5 || !f6) return void 0;
-  if (f3.varint !== 4 || f4.varint !== 15 || f5.varint !== 2) return void 0;
-  const parentTrajectoryId = parseUuidText(f1.bytes);
-  const parentConversationId = parseUuidText(f6.bytes);
-  const lastInheritedIdx = f2.varint;
-  if (!parentTrajectoryId || !parentConversationId) return void 0;
-  if (!Number.isSafeInteger(lastInheritedIdx) || lastInheritedIdx < 0 || lastInheritedIdx >= MAX_INHERITED_STEPS) {
-    return void 0;
-  }
-  return { parentConversationId, parentTrajectoryId, lastInheritedIdx };
-}
-function readStep(db, idx) {
-  const row = db.prepare("SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE idx = ?").get(idx);
-  if (!row) return void 0;
-  const rowIdx = asInt(row.idx);
-  const stepType = asInt(row.step_type);
-  const status = asInt(row.status);
-  if (rowIdx === void 0 || stepType === void 0 || status === void 0) return void 0;
-  return {
-    idx: rowIdx,
-    stepType,
-    status,
-    metadata: asBuffer(row.metadata),
-    payload: asBuffer(row.step_payload)
-  };
-}
-function readProvenance(metadata) {
-  const f20s = parseProtoFields(metadata).filter((field) => field.num === 20);
-  if (f20s.length !== 1 || f20s[0].wire !== 2) return void 0;
-  const sub = parseProtoFields(f20s[0].bytes);
-  const f1 = singleField(sub, 1, 2);
-  const f2 = singleField(sub, 2, 0);
-  const f4 = singleField(sub, 4, 2);
-  if (!f1 || !f4 || f2 === void 0 && sub.some((field) => field.num === 2)) return void 0;
-  const trajectoryId = parseUuidText(f1.bytes);
-  const cascadeId = parseUuidText(f4.bytes);
-  const position = f2 ? f2.varint : 0;
-  if (!trajectoryId || !cascadeId) return void 0;
-  return { trajectoryId, cascadeId, position };
-}
-function sameStepBytes(a, b) {
-  return a.idx === b.idx && a.stepType === b.stepType && a.status === b.status && a.metadata.equals(b.metadata) && a.payload.equals(b.payload);
-}
-function verifyForkBoundary(store, layout) {
-  const childDb = openReadonlyConversationDb(layout.childDbPath);
-  let parentDb;
-  try {
-    const childMeta = readTrajectoryMeta(childDb);
-    if (!childMeta || childMeta.cascadeId !== layout.childId.toLowerCase()) return void 0;
-    const ref = readParentReference(childDb);
-    if (!ref) return void 0;
-    const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
-    if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
-    const conversationsDir = fs14.realpathSync(path12.join(layout.profileRoot, "conversations"));
-    const parentDbPath = path12.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
-    if (!sameFilePath(fs14.realpathSync(parentDbPath), parentDbPath)) return void 0;
-    const parentStat = fs14.lstatSync(parentDbPath);
-    if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
-    parentDb = openReadonlyConversationDb(parentDbPath);
-    const parentMeta = readTrajectoryMeta(parentDb);
-    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.source !== childMeta.source || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
-      return void 0;
-    }
-    const boundary = ref.lastInheritedIdx + 1;
-    const childSteps = [];
-    let totalBytes = 0;
-    for (let idx = 0; idx <= boundary; idx++) {
-      const childStep = readStep(childDb, idx);
-      if (!childStep || childStep.idx !== idx) return void 0;
-      const provenance = readProvenance(childStep.metadata);
-      if (!provenance || provenance.position !== idx) return void 0;
-      if (idx < boundary) {
-        const parentStep = readStep(parentDb, idx);
-        if (!parentStep || !sameStepBytes(childStep, parentStep)) return void 0;
-        if (provenance.cascadeId === childMeta.cascadeId || provenance.trajectoryId === childMeta.trajectoryId) {
-          return void 0;
-        }
-        totalBytes += childStep.metadata.length + childStep.payload.length;
-        if (totalBytes > MAX_PREFIX_BYTES) return void 0;
-        const fromParent = provenance.cascadeId === parentMeta.cascadeId;
-        if (fromParent !== (provenance.trajectoryId === parentMeta.trajectoryId)) return void 0;
-        childSteps.push({
-          ...childStep,
-          ownerId: fromParent ? parentCanonicalId : provenance.cascadeId
-        });
-      } else {
-        if (provenance.trajectoryId !== childMeta.trajectoryId || provenance.cascadeId !== childMeta.cascadeId) {
-          return void 0;
-        }
-      }
-    }
-    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
-  } finally {
-    try {
-      parentDb?.close();
-    } catch {
-    }
-    try {
-      childDb.close();
-    } catch {
-    }
-  }
-}
-function isArchiveRefId(refId) {
-  if (refId.length > 300 || refId === "fold:index" || refId.includes("\0")) return false;
-  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
-  if (!match?.[1] || !match[2]) return false;
-  return validArchiveId(match[1], match[2]) && !match[2].split("|").includes(".");
-}
-function parseMeta(raw) {
-  try {
-    const value = JSON.parse(raw);
-    return isRecord5(value) ? value : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function readVerifiedBlob(store, step, refId) {
-  const { ownerId } = step;
-  const raw = refId.startsWith("raw:");
-  if (!isArchiveRefId(raw ? "ingress:" + refId.slice(4) : refId)) return void 0;
-  try {
-    const blob = store.getScopedBlob(refId, ownerId, false);
-    if (!blob || blob.refId !== refId) return void 0;
-    const canonicalOwner = store.resolveCanonicalSessionId(ownerId);
-    if (store.resolveCanonicalSessionId(canonicalOwner) !== canonicalOwner || blob.conversationId !== canonicalOwner) {
-      return void 0;
-    }
-    if (!SHA256_RE.test(blob.sha256) || contentHash(blob.rawText) !== blob.sha256) return void 0;
-    if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return void 0;
-    const meta = parseMeta(blob.metaJson);
-    if (!meta) return void 0;
-    if (meta.target !== void 0 && meta.target !== refId) return void 0;
-    if (meta.sha256 !== void 0 && meta.sha256 !== blob.sha256) return void 0;
-    if (raw && (!isForkRawOriginal(blob, step.idx) || originalToolText(step) !== blob.rawText)) return void 0;
-    return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: contentHash(blob.metaJson), kind: blob.kind, meta };
-  } catch {
-    return void 0;
-  }
-}
-function originalToolText(step) {
-  const payload = parseProtoFields(step.payload);
-  const result = singleField(payload, 140, 2);
-  if (!result || singleField(payload, 1, 0)?.varint !== TOOL_RESULT_STEP_TYPE) return;
-  const blocks = parseProtoFields(result.bytes).filter((field) => field.num === 2);
-  if (!blocks.length) return;
-  const texts = [];
-  for (const block of blocks) {
-    if (block.wire !== 2) return;
-    const text2 = singleField(parseProtoFields(block.bytes), 1, 2);
-    if (!text2) return;
-    const decoded = text2.bytes.toString("utf8");
-    if (!Buffer.from(decoded).equals(text2.bytes)) return;
-    texts.push(decoded);
-  }
-  return texts.join("\n");
-}
-function checkpointSummaryHash(step) {
-  if (step.status !== 3) return;
-  const payload = parseProtoFields(step.payload);
-  const checkpoint3 = singleField(payload, 30, 2);
-  if (!checkpoint3 || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE || singleField(payload, 4, 0)?.varint !== step.status) return;
-  const summary = singleField(parseProtoFields(checkpoint3.bytes), 5, 2)?.bytes;
-  if (!summary) return;
-  const text2 = summary.toString("utf8");
-  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text2.trim())?.[1]?.trim();
-  if (!body || !Buffer.from(text2).equals(summary)) return;
-  return contentHash(body);
-}
-function checkpointReceipt(store, step) {
-  let hash;
-  try {
-    hash = checkpointSummaryHash(step);
-  } catch {
-    return;
-  }
-  if (!hash) return;
-  const matches2 = store.updateCheckpoint(step.ownerId, (state) => state.officialBackups?.filter((row) => row?.responseSha256 === hash));
-  if (matches2?.length !== 1) return;
-  const entry = matches2[0];
-  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
-  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
-  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 || entry.target !== officialTargetFor(blob, hash)) return;
-  return { refId: entry.refId, target: entry.target };
-}
-function stepToolCallId(step) {
-  if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
-  try {
-    const metaFields = parseProtoFields(step.metadata);
-    const f4 = singleField(metaFields, 4, 2);
-    if (!f4) return void 0;
-    const f4Fields = parseProtoFields(f4.bytes);
-    const callIdField = singleField(f4Fields, 1, 2);
-    if (!callIdField) return void 0;
-    const callId = callIdField.bytes.toString("utf8");
-    return callId && callIdField.bytes.length === Buffer.byteLength(callId, "utf8") ? callId : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function stepResultTexts(step) {
-  try {
-    const payloadFields = parseProtoFields(step.payload);
-    const texts = [];
-    for (const typed of payloadFields.filter((field) => field.wire === 2)) {
-      const typedSub = parseProtoFields(typed.bytes);
-      for (const f2 of typedSub.filter((field) => field.num === 2 && field.wire === 2)) {
-        const blockFields = parseProtoFields(f2.bytes);
-        for (const f1 of blockFields.filter((field) => field.num === 1 && field.wire === 2)) {
-          texts.push(f1.bytes.toString("utf8"));
-        }
-      }
-    }
-    return texts;
-  } catch {
-    return [];
-  }
-}
-function matchesIngressText(checked, step, texts) {
-  if (checked.kind !== "ingress") return false;
-  const { meta } = checked;
-  if (meta.source !== void 0 && typeof meta.source !== "string") return false;
-  if (meta.source === "bridge") {
-    if (!Number.isSafeInteger(meta.resultFrom) || meta.resultFrom < 0) return false;
-  } else {
-    if (meta.stepIdx !== step.idx || meta.resultFrom !== step.idx) return false;
-  }
-  const preview = meta.preview;
-  const previewSha256 = meta.previewSha256;
-  if (typeof preview !== "string" || !preview || typeof previewSha256 !== "string" || !SHA256_RE.test(previewSha256)) {
-    return false;
-  }
-  if (contentHash(preview) !== previewSha256) return false;
-  return texts.includes(preview);
-}
-function matchesCutOrFoldText(refId, checked, texts, cutCards) {
-  if (refId.startsWith("ingress:") || !texts.length) return false;
-  const kind = refId.slice(0, refId.indexOf(":"));
-  if (checked.kind !== kind) return false;
-  for (const card of cutCards.get(refId) ?? []) {
-    if (card && texts.includes(card)) return true;
-  }
-  const catalog = checked.meta.catalog;
-  if (typeof catalog === "string" && catalog && texts.includes(catalog)) return true;
-  const preview = checked.meta.preview;
-  const previewSha256 = checked.meta.previewSha256;
-  if (typeof preview === "string" && preview && typeof previewSha256 === "string" && SHA256_RE.test(previewSha256) && contentHash(preview) === previewSha256 && texts.includes(preview)) {
-    return true;
-  }
-  return false;
-}
-function collectCutCards(store, ownerId) {
-  const map = /* @__PURE__ */ new Map();
-  try {
-    for (const cut of store.listCuts(ownerId)) {
-      if (typeof cut.cardText === "string" && cut.cardText) {
-        const refId = "cut:" + cut.cutId;
-        const list = map.get(refId) ?? [];
-        list.push(cut.cardText);
-        map.set(refId, list);
-      }
-    }
-  } catch {
-  }
-  return map;
-}
-function pointerRefsInTexts(texts) {
-  const refs = /* @__PURE__ */ new Set();
-  for (const text2 of texts) {
-    for (const match of text2.matchAll(/\[shadow:(cut|fold):([^\]\s"\\]+)\]/g)) {
-      const refId = `${match[1]}:${match[2]}`;
-      if (isArchiveRefId(refId)) refs.add(refId);
-    }
-    for (const match of text2.matchAll(/(?:^|[\s"'(→])((?:cut|fold):[A-Za-z0-9_@.-]+)/g)) {
-      if (isArchiveRefId(match[1])) refs.add(match[1]);
-    }
-  }
-  return [...refs];
-}
-function buildGrants(store, childId, boundaryInfo) {
-  const { parentId, boundary, prefixSteps } = boundaryInfo;
-  const byRef = /* @__PURE__ */ new Map();
-  const seen = /* @__PURE__ */ new Set();
-  const cardsByOwner = /* @__PURE__ */ new Map();
-  const grants = store.getForkLineage(parentId)?.grants ?? [];
-  const parentGrants = new Map(grants.map((grant) => [grant.refId, grant]));
-  for (const step of prefixSteps) {
-    if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
-    const callId = stepToolCallId(step);
-    const checkpoint3 = step.stepType === CHECKPOINT_STEP_TYPE;
-    const receipt = checkpoint3 ? checkpointReceipt(store, step) : void 0;
-    const texts = checkpoint3 ? [] : stepResultTexts(step);
-    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
-    if (callId) refs.push("ingress:" + callId, "raw:" + callId);
-    for (const refId of refs) {
-      if (seen.has(refId)) {
-        byRef.delete(refId);
-        continue;
-      }
-      seen.add(refId);
-      const inherited = parentGrants.get(refId);
-      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx || inherited.officialTarget !== receipt?.target)) continue;
-      if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
-      const checked = readVerifiedBlob(store, step, refId);
-      if (!checked || checked.ownerId !== step.ownerId) continue;
-      if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
-      if (receipt) {
-        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
-      } else if (refId.startsWith("ingress:")) {
-        if (!matchesIngressText(checked, step, texts)) continue;
-      } else if (!refId.startsWith("raw:")) {
-        let cards = cardsByOwner.get(step.ownerId);
-        if (!cards) {
-          cards = collectCutCards(store, step.ownerId);
-          cardsByOwner.set(step.ownerId, cards);
-        }
-        if (!matchesCutOrFoldText(refId, checked, texts, cards)) continue;
-      }
-      byRef.set(refId, {
-        ownerId: checked.ownerId,
-        refId,
-        ...receipt && { officialTarget: receipt.target },
-        sha256: checked.sha256,
-        metaSha256: checked.metaSha256,
-        step: step.idx
-      });
-    }
-  }
-  return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
-}
-function needsOfficialCheck(store, childId, lineage) {
-  return !lineage.grants.some((grant) => grant.officialTarget) && !store.updateCheckpoint(childId, (state) => state.forkOfficialChecked);
-}
-function saveVerifiedLineage(store, profileRoot, childId, info, previous) {
-  const { parentId, boundary } = info;
-  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
-  const checkpoints = info.prefixSteps.filter((step) => step.stepType === CHECKPOINT_STEP_TYPE);
-  if (checkpoints.some((step) => step.ownerId !== parentId)) {
-    const parent = store.getForkLineage(parentId);
-    if (parent && needsOfficialCheck(store, parentId, parent)) {
-      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
-      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
-    }
-  }
-  const grants = previous ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })] : buildGrants(store, childId, info);
-  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
-  if (!grants.some((grant) => grant.officialTarget)) {
-    store.updateCheckpoint(childId, (state) => {
-      state.forkOfficialChecked = true;
-    });
-  }
-  return true;
-}
-function observeForkLineage(input, store, settings, event) {
-  try {
-    if (settings?.standDown || !isRecord5(input)) return;
-    const normalizedEvent = normalizeEventName(event);
-    if (!normalizedEvent || hasExplicitSubagentSignal(input)) return;
-    if (input.hookEventName !== void 0 && input.hookEventName !== null && input.hookEventName !== "") {
-      const inputEvent = normalizeEventName(input.hookEventName);
-      if (!inputEvent || inputEvent !== normalizedEvent) return;
-    }
-    const layout = resolveConversationLayout(store, input);
-    if (!layout) return;
-    const previous = store.getForkLineage(layout.childId);
-    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
-    const boundaryInfo = verifyForkBoundary(store, layout);
-    if (!boundaryInfo) return;
-    for (const key of ["parentConversationId", "parent_conversation_id"]) {
-      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
-    }
-    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
-  } catch {
-  }
 }
 
 // src/surfaces/hook-handler.ts
@@ -24867,7 +25840,13 @@ async function onToolResult(input, sess, settings, store) {
   const callId = stableId || `call_${input.stepIdx ?? sess.stepCountEst}`;
   const stepIdx = Number.isSafeInteger(input.stepIdx) && input.stepIdx >= 0 ? input.stepIdx : void 0;
   const recall = isRecallTool(toolName, toolArgs);
+  const id = sess.conversationId;
+  const attachment = sessionAttachment(store, id);
+  function current3() {
+    return store.resolveCanonicalSessionId(id) === id && sessionAttachment(store, id) === attachment;
+  }
   const request = {
+    current: current3,
     callId,
     toolName,
     toolArgs,
@@ -24881,6 +25860,7 @@ async function onToolResult(input, sess, settings, store) {
     sessionState: sess
   };
   const decision = await evaluateHookIngressOffload(request);
+  if (!current3()) throw Error("Superseded Hook attachment");
   const dispatches = dispatchesFor(request);
   if (stableId && ingressHint(input.resultMeta) && toolName !== "run_code" && decision.readLike && !decision.shouldArchive) {
     const binding = outerResultBinding(request);
@@ -24913,7 +25893,8 @@ async function onToolResult(input, sess, settings, store) {
   let newOffload = false;
   if (!recall && decision.shouldArchive && decision.previewCard) {
     const count2 = sess.archiveCount;
-    if (commitIngress(store, request, decision, { stepIdx })) {
+    const active2 = effectiveSessionSettings(settings, id);
+    if (!paused(active2) && active2.ingressOffload && active2.preset === settings.preset && commitIngress(store, request, decision, { stepIdx })) {
       output = decision.previewCard;
       newOffload = sess.archiveCount > count2;
       if (newOffload && !bridgeActive) {
@@ -24995,13 +25976,16 @@ async function dispatchHook(event, input) {
     }
     if (event === "pre-tool-use") return {};
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
+    if (event === "session-start" || event === "pre-invocation") {
+      registerSubagent(store, conversationId, input);
+    }
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);
     sess.transcriptByteCursor = delta.newByteCursor;
     const bridgeActive = sess.gatewayActiveUntil > Date.now();
     const active2 = effectiveSessionSettings(settings, conversationId);
     if (!bridgeActive && (event === "session-start" || event === "pre-invocation") && recordL3Diagnostics(store, conversationId, { requests: 0 }, "hook", true)) {
-      clearSessionGrant(sess, active2);
+      clearSessionGrant(sess, active2, true);
     }
     if (!bridgeActive && !paused(active2)) {
       sess.totalTokensEst += delta.addedTokens;
@@ -25047,11 +26031,30 @@ async function dispatchHook(event, input) {
     store.close();
   }
 }
+async function runIngressWorker(input) {
+  return dispatchHook("post-tool-use", input);
+}
+async function backgroundIngress(input) {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { role: "agy-live-compact-ingress", input },
+    execArgv: ["--no-warnings"]
+  });
+  return new Promise((resolve7, reject) => {
+    let result;
+    worker.once("message", (value) => {
+      result = value;
+    });
+    worker.once("error", reject);
+    worker.once("exit", (code) => resolve7(code === 0 && result ? result : {}));
+  });
+}
 async function runHookCommand(eventArg) {
   let output = {};
   try {
-    const input = JSON.parse(decodeToolBuffer(fs15.readFileSync(0)));
-    output = await dispatchHook((eventArg ?? "").trim().toLowerCase(), input);
+    const body = fs15.readFileSync(0);
+    const input = JSON.parse(decodeToolBuffer(body));
+    const event = (eventArg ?? "").trim().toLowerCase();
+    output = event === "post-tool-use" && (body.length > 2e5 || input.transcriptPath && input.result == null) ? await backgroundIngress(input) : await dispatchHook(event, input);
   } catch {
   }
   process.stdout.write(JSON.stringify(output) + "\n");
@@ -25178,8 +26181,8 @@ async function reserveLoopback(server, port) {
       return candidate;
     } catch (error) {
       const code = error.code;
-      const unavailable2 = code === "EADDRINUSE" || process.platform === "win32" && code === "EACCES";
-      if (port !== 0 || !unavailable2 || attempt >= 15) throw error;
+      const unavailable3 = code === "EADDRINUSE" || process.platform === "win32" && code === "EACCES";
+      if (port !== 0 || !unavailable3 || attempt >= 15) throw error;
     }
   }
 }
@@ -25274,13 +26277,13 @@ async function openClientEndpoint(port = 0) {
 // src/bridge/host.ts
 import { createHash as createHash8, randomUUID as randomUUID10 } from "node:crypto";
 import { once as once2 } from "node:events";
-import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync4, realpathSync as realpathSync5 } from "node:fs";
+import { existsSync as existsSync3, lstatSync as lstatSync4, readFileSync as readFileSync5, realpathSync as realpathSync5 } from "node:fs";
 import http5 from "node:http";
 import { createServer } from "node:net";
 import { basename as basename5, dirname as dirname4, join as join9, relative as relative2, resolve as resolve6 } from "node:path";
 import { setTimeout as delay3 } from "node:timers/promises";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
-import { parentPort as parentPort2, Worker as Worker2, workerData as workerData3 } from "node:worker_threads";
+import { parentPort as parentPort2, Worker as Worker3, workerData as workerData3 } from "node:worker_threads";
 
 // src/surfaces/spine-bridge.ts
 import http4 from "node:http";
@@ -25718,7 +26721,7 @@ function recordObservation(store, context, observation) {
   const { conversationKey, activeModel, requestFingerprint, checkpointId } = context;
   if (observation?.interrupted) observation = void 0;
   if (checkpointId && !observation?.summary) return;
-  if (!checkpointId && !observation?.usage && !observation?.calls && !observation?.observedCache && process.env.SPINE_OBSERVE_CUTS !== "1") return;
+  if (!checkpointId && !context.replacement && context.firstStepInstructions === void 0 && !observation?.usage && !observation?.calls && !observation?.observedCache && process.env.SPINE_OBSERVE_CUTS !== "1") return;
   try {
     const settings = effectiveSessionSettings(context.settings, conversationKey);
     const meterOnly = context.meterOnly || paused(settings);
@@ -25730,7 +26733,7 @@ function recordObservation(store, context, observation) {
       void 0,
       sess.penroStateJson
     );
-    if (penro.wireFingerprint !== requestFingerprint) return;
+    if (penro.wireFingerprint !== requestFingerprint || sessionAttachment(store, conversationKey) !== context.attachment) return;
     if (checkpointId && observation?.summary) {
       if (context.officialBackupRef) {
         confirmOfficialBackup(store, conversationKey, context.officialBackupRef, observation.summary);
@@ -25741,7 +26744,7 @@ function recordObservation(store, context, observation) {
       store.upsertSessionState(sess);
       return;
     }
-    if (penro.model !== activeModel) return;
+    if (penro.model !== activeModel || penro.state?.provider && penro.state.provider !== context.provider) return;
     if (observation?.observedCache) penro.observedCache = true;
     if (!meterOnly) {
       if (penro.grant && observation && observation.calls > 1) penro.grant.parallel = true;
@@ -25764,6 +26767,12 @@ function recordObservation(store, context, observation) {
     const state = penro.state ??= {};
     const priorPrompt = state.promptTokens;
     observePrompt(state, usageEvent);
+    if (observation && (context.firstStepInstructions !== void 0 || context.replacement !== void 0)) {
+      store.updateCheckpoint(conversationKey, (checkpoint3) => {
+        if (context.replacement === void 0 && checkpoint3.nativeReplacement) return;
+        recordStepUsage(checkpoint3, usageEvent.data?.usage, context.firstStepInstructions, context.replacement);
+      });
+    }
     if (usage && requestFingerprint && usage.promptTokens > 0) {
       penro.bridgeUsageEcho = {
         request: requestFingerprint,
@@ -25872,8 +26881,14 @@ async function openGenerationPlanner(initialSettings, instance, onLease, onRelea
         }
         observations.set(key, id);
         savings.measure(outcome.beforeTokens, outcome.afterTokens, !!outcome.checkpointId);
+        const binding = store.updateCheckpoint(outcome.conversationKey, (state) => ({
+          attachment: state.l3?.attachment,
+          replacement: state.afterCompact?.state === "pending" ? state.nativeReplacement?.count : void 0
+        }));
         entry.context = {
           savings,
+          ...binding,
+          firstStepInstructions: outcome.firstStepInstructions,
           provider: requestProvider(parsed, reqUrl),
           conversationKey: outcome.conversationKey,
           activeModel: outcome.activeModel,
@@ -25942,7 +26957,7 @@ async function openGenerationPlanner(initialSettings, instance, onLease, onRelea
 }
 
 // src/bridge/planning-worker.ts
-import { Worker, parentPort, workerData as workerData2 } from "node:worker_threads";
+import { Worker as Worker2, parentPort, workerData as workerData2 } from "node:worker_threads";
 async function runPlanningWorker() {
   const channel = parentPort;
   const { settings, instance } = workerData2;
@@ -25996,7 +27011,7 @@ async function openPlanningWorker(settings, instance, onLease) {
     pending.clear();
   }
   function start2() {
-    const worker = new Worker(new URL(import.meta.url), {
+    const worker = new Worker2(new URL(import.meta.url), {
       workerData: { role: "agy-live-compact-planner", settings, instance },
       execArgv: ["--no-warnings"],
       stdout: true,
@@ -26631,7 +27646,7 @@ function pluginFiles() {
   }
   function readPlugin() {
     try {
-      const name = JSON.parse(readFileSync4(manifest, "utf8").replace(/^\uFEFF/, "")).name;
+      const name = JSON.parse(readFileSync5(manifest, "utf8").replace(/^\uFEFF/, "")).name;
       if (typeof name !== "string" || !name) return;
       return installed2 && name === "agy-live-compact" ? disabledReader(join9(profile, "config.json"), basename5(root2)) : () => false;
     } catch {
@@ -26649,7 +27664,7 @@ function disabledReader(file, name) {
       if (!stat.isFile()) return false;
       const revision = [stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
       if (revision !== stamp) {
-        const plugins = JSON.parse(readFileSync4(file, "utf8"))?.plugins;
+        const plugins = JSON.parse(readFileSync5(file, "utf8"))?.plugins;
         disabled = !!plugins && !Array.isArray(plugins) && Object.hasOwn(plugins, name) && plugins[name]?.enabled === false;
         stamp = revision;
       }
@@ -26697,7 +27712,7 @@ function watchPluginRemoval(stop, onDisabled) {
 }
 function liveOwner(dir, port) {
   try {
-    const info = JSON.parse(readFileSync4(listenerRecord(dir), "utf8"));
+    const info = JSON.parse(readFileSync5(listenerRecord(dir), "utf8"));
     if (info.port === port && info.host === "127.0.0.1" && typeof info.instance === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(info.instance) && processExists(info.pid)) {
       return info.pid + ":" + info.instance;
     }
@@ -26792,7 +27807,7 @@ async function recoverLeases(settings, leases, instance) {
   }
 }
 function installedBuild() {
-  const source = readFileSync4(new URL(import.meta.url));
+  const source = readFileSync5(new URL(import.meta.url));
   return { source, digest: createHash8("sha256").update(source).digest("hex") };
 }
 function installationStamp() {
@@ -26826,7 +27841,7 @@ function launchWorker(settings, binding, address, build, signal) {
   const listening2 = Promise.withResolvers();
   let worker;
   try {
-    worker = new Worker2(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
+    worker = new Worker3(new URL("data:text/javascript;base64," + build.source.toString("base64")), {
       workerData: { role: "agy-live-compact-bridge", options: { ...binding, socketPath, bundleDigest: build.digest } },
       execArgv: ["--no-warnings"],
       stdout: true,
@@ -27331,7 +28346,7 @@ async function notifyLinuxReady() {
     await run("/usr/bin/systemd-notify", ["--ready"], { timeout: 4e3 });
   }
 }
-async function inspect(r, digest2) {
+async function inspect2(r, digest2) {
   const definition = fileText(r.file);
   const launcher = fileText(r.launcher);
   const route = fileText(r.routeFile);
@@ -27375,7 +28390,7 @@ async function linuxLogin(action, spec) {
     await remove(r);
     return "absent";
   }
-  const status = await inspect(r, spec.taskDigest);
+  const status = await inspect2(r, spec.taskDigest);
   if (action === "install" || action === "resume") {
     const inherited = process.env.CLOUD_CODE_URL;
     if (status !== "absent" || inherited && inherited !== r.endpoint) return "conflict";
@@ -27415,14 +28430,14 @@ async function linuxLogin(action, spec) {
       await manager("daemon-reload");
       if (await managerEndpoint() !== r.endpoint) return "conflict";
     }
-    return inspect(r, spec.taskDigest);
+    return inspect2(r, spec.taskDigest);
   }
   if (action === "run" && status === "published") await start(r);
   if (action === "upgrade" && status === "published") {
     const replacement = r.launcher + ".tmp";
     writeNew(replacement, launcherSource(r));
     try {
-      if (await inspect(r, spec.taskDigest) !== "published") return "conflict";
+      if (await inspect2(r, spec.taskDigest) !== "published") return "conflict";
       fs16.renameSync(replacement, r.launcher);
     } finally {
       fs16.rmSync(replacement, { force: true });
@@ -28309,6 +29324,13 @@ var EN_MESSAGES = {
   localCut: "Enable deterministic local cuts",
   localCutHint: "Trim older tool results locally without a summary request.",
   cacheSample: "Cache reads / measured input",
+  prefixCache: "First-step prefix cache",
+  afterCompact: "First step after compaction",
+  childCache: "Direct subagents",
+  childInherited: "Inherited",
+  prefixAbsent: "No prefix",
+  prefixUnreported: "Not reported",
+  cachePending: "Pending",
   cache: "KV cache hit",
   window: "Context window",
   offloads: "Offloads",
@@ -28618,6 +29640,13 @@ var LOCALES_GROUP_1 = {
     localCut: "\u542F\u7528\u672C\u5730\u786E\u5B9A\u6027\u5C0F\u5207",
     localCutHint: "\u5728\u672C\u5730\u88C1\u526A\u8F83\u65E9\u7684\u5DE5\u5177\u7ED3\u679C\uFF0C\u65E0\u9700\u8C03\u7528\u6458\u8981\u6A21\u578B\u3002",
     cacheSample: "\u7F13\u5B58\u8BFB\u53D6 / \u7EDF\u8BA1\u8F93\u5165",
+    prefixCache: "\u9996\u8F6E\u524D\u7F00\u7F13\u5B58",
+    afterCompact: "\u6700\u8FD1\u538B\u7F29\u540E\u9996\u6B65",
+    childCache: "\u76F4\u5C5E\u5B50\u4EE3\u7406",
+    childInherited: "\u7EE7\u627F\u4E0A\u4E0B\u6587",
+    prefixAbsent: "\u672A\u524D\u7F6E",
+    prefixUnreported: "\u672A\u4E0A\u62A5",
+    cachePending: "\u7B49\u5F85\u56DE\u590D",
     cache: "\u7F13\u5B58\u547D\u4E2D\u7387",
     window: "\u4E0A\u4E0B\u6587\u7A97\u53E3",
     offloads: "\u5165\u7AD9\u5F52\u6863",
@@ -28794,6 +29823,13 @@ var LOCALES_GROUP_1 = {
     localCut: "\u555F\u7528\u672C\u6A5F\u78BA\u5B9A\u6027\u5C0F\u5207",
     localCutHint: "\u5728\u672C\u6A5F\u88C1\u526A\u8F03\u65E9\u7684\u5DE5\u5177\u7D50\u679C\uFF0C\u7121\u9808\u547C\u53EB\u6458\u8981\u6A21\u578B\u3002",
     cacheSample: "\u5FEB\u53D6\u8B80\u53D6 / \u7D71\u8A08\u8F38\u5165",
+    prefixCache: "\u9996\u8F2A\u524D\u7DB4\u5FEB\u53D6",
+    afterCompact: "\u6700\u8FD1\u58D3\u7E2E\u5F8C\u9996\u6B65",
+    childCache: "\u76F4\u5C6C\u5B50\u4EE3\u7406",
+    childInherited: "\u7E7C\u627F\u4E0A\u4E0B\u6587",
+    prefixAbsent: "\u672A\u524D\u7F6E",
+    prefixUnreported: "\u672A\u56DE\u5831",
+    cachePending: "\u7B49\u5F85\u56DE\u8986",
     cache: "\u5FEB\u53D6\u547D\u4E2D\u7387",
     window: "\u4E0A\u4E0B\u6587\u8996\u7A97",
     offloads: "\u5165\u7AD9\u5C01\u5B58",
@@ -28970,6 +30006,13 @@ var LOCALES_GROUP_1 = {
     localCut: "\u6C7A\u5B9A\u8AD6\u7684\u306A\u30ED\u30FC\u30AB\u30EB\u5207\u308A\u8A70\u3081\u3092\u6709\u52B9\u5316",
     localCutHint: "\u8981\u7D04\u3092\u4F9D\u983C\u305B\u305A\u3001\u4EE5\u524D\u306E\u30C4\u30FC\u30EB\u7D50\u679C\u3092\u30ED\u30FC\u30AB\u30EB\u3067\u77ED\u7E2E\u3057\u307E\u3059\u3002",
     cacheSample: "\u30AD\u30E3\u30C3\u30B7\u30E5\u8AAD\u307F\u53D6\u308A\u91CF / \u5B9F\u6E2C\u5165\u529B\u91CF",
+    prefixCache: "\u521D\u56DE\u306E\u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u30AD\u30E3\u30C3\u30B7\u30E5",
+    afterCompact: "\u5727\u7E2E\u5F8C\u306E\u6700\u521D\u306E\u30B9\u30C6\u30C3\u30D7",
+    childCache: "\u76F4\u5C5E\u306E\u30B5\u30D6\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8",
+    childInherited: "\u7D99\u627F\u6E08\u307F",
+    prefixAbsent: "\u30D7\u30EC\u30D5\u30A3\u30C3\u30AF\u30B9\u306A\u3057",
+    prefixUnreported: "\u672A\u5831\u544A",
+    cachePending: "\u5FDC\u7B54\u5F85\u3061",
     cache: "\u30AD\u30E3\u30C3\u30B7\u30E5\u30D2\u30C3\u30C8\u7387",
     window: "\u30B3\u30F3\u30C6\u30AD\u30B9\u30C8\u30A6\u30A3\u30F3\u30C9\u30A6",
     offloads: "\u53D7\u4FE1\u7D50\u679C\u306E\u30A2\u30FC\u30AB\u30A4\u30D6",
@@ -29146,6 +30189,13 @@ var LOCALES_GROUP_1 = {
     localCut: "\uACB0\uC815\uC801 \uB85C\uCEEC \uCD95\uC57D \uC0AC\uC6A9",
     localCutHint: "\uC694\uC57D\uC744 \uC694\uCCAD\uD558\uC9C0 \uC54A\uACE0 \uC774\uC804 \uB3C4\uAD6C \uACB0\uACFC\uB97C \uB85C\uCEEC\uC5D0\uC11C \uC904\uC785\uB2C8\uB2E4.",
     cacheSample: "\uCE90\uC2DC \uC77D\uAE30\uB7C9 / \uC2E4\uCE21 \uC785\uB825\uB7C9",
+    prefixCache: "\uCCAB \uB2E8\uACC4 \uC811\uB450\uC0AC \uCE90\uC2DC",
+    afterCompact: "\uC555\uCD95 \uD6C4 \uCCAB \uB2E8\uACC4",
+    childCache: "\uC9C1\uC18D \uD558\uC704 \uC5D0\uC774\uC804\uD2B8",
+    childInherited: "\uC0C1\uC18D\uB428",
+    prefixAbsent: "\uC811\uB450\uC0AC \uC5C6\uC74C",
+    prefixUnreported: "\uBCF4\uACE0\uB418\uC9C0 \uC54A\uC74C",
+    cachePending: "\uC751\uB2F5 \uB300\uAE30 \uC911",
     cache: "\uCE90\uC2DC \uC801\uC911\uB960",
     window: "\uCEE8\uD14D\uC2A4\uD2B8 \uCC3D",
     offloads: "\uC218\uC2E0 \uACB0\uACFC \uBCF4\uAD00",
@@ -29322,6 +30372,13 @@ var LOCALES_GROUP_1 = {
     localCut: "B\u1EADt c\u1EAFt c\u1EE5c b\u1ED9 theo quy t\u1EAFc c\u1ED1 \u0111\u1ECBnh",
     localCutHint: "R\xFAt g\u1ECDn k\u1EBFt qu\u1EA3 c\xF4ng c\u1EE5 c\u0169 tr\xEAn m\xE1y m\xE0 kh\xF4ng c\u1EA7n y\xEAu c\u1EA7u t\xF3m t\u1EAFt.",
     cacheSample: "L\u01B0\u1EE3ng \u0111\u1ECDc t\u1EEB b\u1ED9 nh\u1EDB \u0111\u1EC7m / \u0111\u1EA7u v\xE0o \u0111o \u0111\u01B0\u1EE3c",
+    prefixCache: "B\u1ED9 nh\u1EDB \u0111\u1EC7m ti\u1EC1n t\u1ED1 b\u01B0\u1EDBc \u0111\u1EA7u",
+    afterCompact: "B\u01B0\u1EDBc \u0111\u1EA7u sau khi n\xE9n",
+    childCache: "T\xE1c nh\xE2n con tr\u1EF1c ti\u1EBFp",
+    childInherited: "K\u1EBF th\u1EEBa",
+    prefixAbsent: "Kh\xF4ng c\xF3 ti\u1EC1n t\u1ED1",
+    prefixUnreported: "Ch\u01B0a b\xE1o c\xE1o",
+    cachePending: "\u0110ang ch\u1EDD",
     cache: "T\u1EF7 l\u1EC7 tr\xFAng b\u1ED9 nh\u1EDB \u0111\u1EC7m",
     window: "C\u1EEDa s\u1ED5 ng\u1EEF c\u1EA3nh",
     offloads: "K\u1EBFt qu\u1EA3 \u0111\u1EA7u v\xE0o \u0111\xE3 l\u01B0u tr\u1EEF",
@@ -29501,6 +30558,13 @@ var spanish = {
   localCut: "Activar recortes locales deterministas",
   localCutHint: "Recorta los resultados anteriores de las herramientas en local sin solicitar un resumen.",
   cacheSample: "Lecturas de cach\xE9 / entrada medida",
+  prefixCache: "Cach\xE9 del prefijo inicial",
+  afterCompact: "Primer paso tras la compactaci\xF3n",
+  childCache: "Subagentes directos",
+  childInherited: "Heredado",
+  prefixAbsent: "Sin prefijo",
+  prefixUnreported: "Sin datos",
+  cachePending: "Pendiente",
   cache: "Aciertos de cach\xE9",
   window: "Ventana de contexto",
   offloads: "Resultados entrantes archivados",
@@ -29678,6 +30742,13 @@ var LOCALES_GROUP_2 = {
     localCut: "Activer les coupes locales d\xE9terministes",
     localCutHint: "R\xE9duire localement les anciens r\xE9sultats des outils sans demander de r\xE9sum\xE9.",
     cacheSample: "Lectures du cache / entr\xE9e mesur\xE9e",
+    prefixCache: "Cache du pr\xE9fixe initial",
+    afterCompact: "Premi\xE8re \xE9tape apr\xE8s compression",
+    childCache: "Sous-agents directs",
+    childInherited: "H\xE9rit\xE9",
+    prefixAbsent: "Sans pr\xE9fixe",
+    prefixUnreported: "Non communiqu\xE9",
+    cachePending: "En attente",
     cache: "Taux de succ\xE8s du cache",
     window: "Fen\xEAtre de contexte",
     offloads: "R\xE9sultats entrants archiv\xE9s",
@@ -29854,6 +30925,13 @@ var LOCALES_GROUP_2 = {
     localCut: "Deterministische lokale K\xFCrzungen aktivieren",
     localCutHint: "\xC4ltere Werkzeugergebnisse lokal k\xFCrzen, ohne eine Zusammenfassung anzufordern.",
     cacheSample: "Cache-Lesevolumen / gemessene Eingabe",
+    prefixCache: "Pr\xE4fixcache im ersten Schritt",
+    afterCompact: "Erster Schritt nach der Komprimierung",
+    childCache: "Direkte Unteragenten",
+    childInherited: "Geerbt",
+    prefixAbsent: "Kein Pr\xE4fix",
+    prefixUnreported: "Nicht gemeldet",
+    cachePending: "Ausstehend",
     cache: "Cache-Trefferrate",
     window: "Kontextfenster",
     offloads: "Archivierte Ergebnisse",
@@ -30030,6 +31108,13 @@ var LOCALES_GROUP_2 = {
     localCut: "Attiva tagli locali deterministici",
     localCutHint: "Riduci localmente i risultati precedenti degli strumenti senza richiedere un riepilogo.",
     cacheSample: "Letture dalla cache / input misurato",
+    prefixCache: "Cache del prefisso iniziale",
+    afterCompact: "Primo passo dopo la compressione",
+    childCache: "Sottoagenti diretti",
+    childInherited: "Ereditato",
+    prefixAbsent: "Nessun prefisso",
+    prefixUnreported: "Non comunicato",
+    cachePending: "In attesa",
     cache: "Percentuale di riscontri nella cache",
     window: "Finestra di contesto",
     offloads: "Risultati in ingresso archiviati",
@@ -30243,6 +31328,13 @@ var LOCALES_GROUP_3 = {
     localCut: "Ativar cortes locais determin\xEDsticos",
     localCutHint: "Reduza os resultados antigos das ferramentas no dispositivo sem solicitar um resumo.",
     cacheSample: "Leituras do cache / entrada medida",
+    prefixCache: "Cache do prefixo inicial",
+    afterCompact: "Primeira etapa ap\xF3s a compacta\xE7\xE3o",
+    childCache: "Subagentes diretos",
+    childInherited: "Herdado",
+    prefixAbsent: "Sem prefixo",
+    prefixUnreported: "Sem dados",
+    cachePending: "Pendente",
     cache: "Taxa de acertos do cache",
     window: "Janela de contexto",
     offloads: "Resultados recebidos arquivados",
@@ -30419,6 +31511,13 @@ var LOCALES_GROUP_3 = {
     localCut: "\u0412\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u0434\u0435\u0442\u0435\u0440\u043C\u0438\u043D\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0435 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u044B\u0435 \u0441\u043E\u043A\u0440\u0430\u0449\u0435\u043D\u0438\u044F",
     localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043E\u043A\u0440\u0430\u0449\u0430\u0442\u044C \u0441\u0442\u0430\u0440\u044B\u0435 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u044B \u0438\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u043E\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0440\u043E\u0441\u0430 \u0441\u0432\u043E\u0434\u043A\u0438.",
     cacheSample: "\u041F\u0440\u043E\u0447\u0438\u0442\u0430\u043D\u043E \u0438\u0437 \u043A\u0435\u0448\u0430 / \u0438\u0437\u043C\u0435\u0440\u0435\u043D\u043D\u044B\u0439 \u043E\u0431\u044A\u0451\u043C \u0432\u0432\u043E\u0434\u0430",
+    prefixCache: "\u041A\u0435\u0448 \u043F\u0440\u0435\u0444\u0438\u043A\u0441\u0430 \u043F\u0435\u0440\u0432\u043E\u0433\u043E \u0448\u0430\u0433\u0430",
+    afterCompact: "\u041F\u0435\u0440\u0432\u044B\u0439 \u0448\u0430\u0433 \u043F\u043E\u0441\u043B\u0435 \u0441\u0436\u0430\u0442\u0438\u044F",
+    childCache: "\u041F\u0440\u044F\u043C\u044B\u0435 \u043F\u043E\u0434\u0430\u0433\u0435\u043D\u0442\u044B",
+    childInherited: "\u0423\u043D\u0430\u0441\u043B\u0435\u0434\u043E\u0432\u0430\u043D\u043E",
+    prefixAbsent: "\u0411\u0435\u0437 \u043F\u0440\u0435\u0444\u0438\u043A\u0441\u0430",
+    prefixUnreported: "\u041D\u0435\u0442 \u0434\u0430\u043D\u043D\u044B\u0445",
+    cachePending: "\u041E\u0436\u0438\u0434\u0430\u043D\u0438\u0435",
     cache: "\u041F\u043E\u043F\u0430\u0434\u0430\u043D\u0438\u044F \u0432 \u043A\u0435\u0448",
     window: "\u041E\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0430",
     offloads: "\u0410\u0440\u0445\u0438\u0432\u0438\u0440\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u043E\u0432",
@@ -30595,6 +31694,13 @@ var LOCALES_GROUP_3 = {
     localCut: "\u0423\u0432\u0456\u043C\u043A\u043D\u0443\u0442\u0438 \u0434\u0435\u0442\u0435\u0440\u043C\u0456\u043D\u043E\u0432\u0430\u043D\u0456 \u043B\u043E\u043A\u0430\u043B\u044C\u043D\u0456 \u0441\u043A\u043E\u0440\u043E\u0447\u0435\u043D\u043D\u044F",
     localCutHint: "\u041B\u043E\u043A\u0430\u043B\u044C\u043D\u043E \u0441\u043A\u043E\u0440\u043E\u0447\u0443\u0432\u0430\u0442\u0438 \u0434\u0430\u0432\u043D\u0456 \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0438 \u0456\u043D\u0441\u0442\u0440\u0443\u043C\u0435\u043D\u0442\u0456\u0432 \u0431\u0435\u0437 \u0437\u0430\u043F\u0438\u0442\u0443 \u043F\u0456\u0434\u0441\u0443\u043C\u043A\u0443.",
     cacheSample: "\u0417\u0447\u0438\u0442\u0430\u043D\u043E \u0437 \u043A\u0435\u0448\u0443 / \u0432\u0438\u043C\u0456\u0440\u044F\u043D\u0438\u0439 \u043E\u0431\u0441\u044F\u0433 \u0432\u0432\u043E\u0434\u0443",
+    prefixCache: "\u041A\u0435\u0448 \u043F\u0440\u0435\u0444\u0456\u043A\u0441\u0430 \u043F\u0435\u0440\u0448\u043E\u0433\u043E \u043A\u0440\u043E\u043A\u0443",
+    afterCompact: "\u041F\u0435\u0440\u0448\u0438\u0439 \u043A\u0440\u043E\u043A \u043F\u0456\u0441\u043B\u044F \u0441\u0442\u0438\u0441\u043D\u0435\u043D\u043D\u044F",
+    childCache: "\u0411\u0435\u0437\u043F\u043E\u0441\u0435\u0440\u0435\u0434\u043D\u0456 \u043F\u0456\u0434\u0430\u0433\u0435\u043D\u0442\u0438",
+    childInherited: "\u0423\u0441\u043F\u0430\u0434\u043A\u043E\u0432\u0430\u043D\u043E",
+    prefixAbsent: "\u0411\u0435\u0437 \u043F\u0440\u0435\u0444\u0456\u043A\u0441\u0430",
+    prefixUnreported: "\u041D\u0435\u043C\u0430\u0454 \u0434\u0430\u043D\u0438\u0445",
+    cachePending: "\u041E\u0447\u0456\u043A\u0443\u0432\u0430\u043D\u043D\u044F",
     cache: "\u0412\u043B\u0443\u0447\u0430\u043D\u043D\u044F \u0432 \u043A\u0435\u0448",
     window: "\u0412\u0456\u043A\u043D\u043E \u043A\u043E\u043D\u0442\u0435\u043A\u0441\u0442\u0443",
     offloads: "\u0417\u0430\u0430\u0440\u0445\u0456\u0432\u043E\u0432\u0430\u043D\u043E \u0440\u0435\u0437\u0443\u043B\u044C\u0442\u0430\u0442\u0456\u0432",
@@ -30771,6 +31877,13 @@ var LOCALES_GROUP_3 = {
     localCut: "W\u0142\u0105cz deterministyczne skracanie lokalne",
     localCutHint: "Skracaj starsze wyniki narz\u0119dzi lokalnie bez \u017C\u0105dania podsumowania.",
     cacheSample: "Odczyty z pami\u0119ci podr\u0119cznej / zmierzony rozmiar danych wej\u015Bciowych",
+    prefixCache: "Pami\u0119\u0107 podr\u0119czna prefiksu pierwszego kroku",
+    afterCompact: "Pierwszy krok po kompresji",
+    childCache: "Bezpo\u015Bredni podagenci",
+    childInherited: "Odziedziczono",
+    prefixAbsent: "Brak prefiksu",
+    prefixUnreported: "Brak danych",
+    cachePending: "Oczekiwanie",
     cache: "Trafienia w pami\u0119ci podr\u0119cznej",
     window: "Okno kontekstu",
     offloads: "Zarchiwizowane wyniki",
@@ -30947,6 +32060,13 @@ var LOCALES_GROUP_3 = {
     localCut: "Deterministisch lokaal inkorten inschakelen",
     localCutHint: "Kort oudere toolresultaten lokaal in zonder een samenvatting aan te vragen.",
     cacheSample: "Uit cache gelezen / gemeten invoer",
+    prefixCache: "Prefixcache van de eerste stap",
+    afterCompact: "Eerste stap na compressie",
+    childCache: "Directe subagenten",
+    childInherited: "Overgenomen",
+    prefixAbsent: "Geen prefix",
+    prefixUnreported: "Niet gemeld",
+    cachePending: "In afwachting",
     cache: "Cachetreffers",
     window: "Contextvenster",
     offloads: "Gearchiveerde resultaten",
@@ -31127,6 +32247,13 @@ var LOCALES_GROUP_4 = {
     localCut: "Aktifkan pemangkasan lokal deterministik",
     localCutHint: "Pangkas hasil alat lama secara lokal tanpa meminta ringkasan.",
     cacheSample: "Bacaan cache / input terukur",
+    prefixCache: "Cache prefiks langkah pertama",
+    afterCompact: "Langkah pertama setelah kompresi",
+    childCache: "Subagen langsung",
+    childInherited: "Diwariskan",
+    prefixAbsent: "Tanpa prefiks",
+    prefixUnreported: "Tidak dilaporkan",
+    cachePending: "Menunggu",
     cache: "Rasio hit cache",
     window: "Jendela konteks",
     offloads: "Hasil masuk diarsipkan",
@@ -31303,6 +32430,13 @@ var LOCALES_GROUP_4 = {
     localCut: "Dayakan pemotongan setempat deterministik",
     localCutHint: "Pendekkan hasil alat terdahulu secara setempat tanpa meminta ringkasan.",
     cacheSample: "Bacaan cache / input yang diukur",
+    prefixCache: "Cache awalan langkah pertama",
+    afterCompact: "Langkah pertama selepas pemampatan",
+    childCache: "Subejen langsung",
+    childInherited: "Diwarisi",
+    prefixAbsent: "Tiada awalan",
+    prefixUnreported: "Tidak dilaporkan",
+    cachePending: "Menunggu",
     cache: "Kadar padanan cache",
     window: "Tetingkap konteks",
     offloads: "Hasil masuk diarkibkan",
@@ -31479,6 +32613,13 @@ var LOCALES_GROUP_4 = {
     localCut: "\u0E40\u0E1B\u0E34\u0E14\u0E43\u0E0A\u0E49\u0E01\u0E32\u0E23\u0E15\u0E31\u0E14\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E15\u0E32\u0E21\u0E01\u0E0E\u0E15\u0E32\u0E22\u0E15\u0E31\u0E27",
     localCutHint: "\u0E15\u0E31\u0E14\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E40\u0E01\u0E48\u0E32\u0E02\u0E2D\u0E07\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E21\u0E37\u0E2D\u0E43\u0E19\u0E40\u0E04\u0E23\u0E37\u0E48\u0E2D\u0E07\u0E42\u0E14\u0E22\u0E44\u0E21\u0E48\u0E15\u0E49\u0E2D\u0E07\u0E02\u0E2D\u0E43\u0E2B\u0E49\u0E42\u0E21\u0E40\u0E14\u0E25\u0E2A\u0E23\u0E38\u0E1B",
     cacheSample: "\u0E1B\u0E23\u0E34\u0E21\u0E32\u0E13\u0E17\u0E35\u0E48\u0E2D\u0E48\u0E32\u0E19\u0E08\u0E32\u0E01\u0E41\u0E04\u0E0A / \u0E2D\u0E34\u0E19\u0E1E\u0E38\u0E15\u0E17\u0E35\u0E48\u0E27\u0E31\u0E14\u0E44\u0E14\u0E49",
+    prefixCache: "\u0E41\u0E04\u0E0A\u0E04\u0E33\u0E19\u0E33\u0E2B\u0E19\u0E49\u0E32\u0E02\u0E31\u0E49\u0E19\u0E41\u0E23\u0E01",
+    afterCompact: "\u0E02\u0E31\u0E49\u0E19\u0E41\u0E23\u0E01\u0E2B\u0E25\u0E31\u0E07\u0E01\u0E32\u0E23\u0E1A\u0E35\u0E1A\u0E2D\u0E31\u0E14",
+    childCache: "\u0E40\u0E2D\u0E40\u0E08\u0E19\u0E15\u0E4C\u0E22\u0E48\u0E2D\u0E22\u0E42\u0E14\u0E22\u0E15\u0E23\u0E07",
+    childInherited: "\u0E2A\u0E37\u0E1A\u0E17\u0E2D\u0E14\u0E21\u0E32",
+    prefixAbsent: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E04\u0E33\u0E19\u0E33\u0E2B\u0E19\u0E49\u0E32",
+    prefixUnreported: "\u0E44\u0E21\u0E48\u0E21\u0E35\u0E23\u0E32\u0E22\u0E07\u0E32\u0E19",
+    cachePending: "\u0E23\u0E2D\u0E01\u0E32\u0E23\u0E15\u0E2D\u0E1A\u0E01\u0E25\u0E31\u0E1A",
     cache: "\u0E2D\u0E31\u0E15\u0E23\u0E32\u0E1E\u0E1A\u0E02\u0E49\u0E2D\u0E21\u0E39\u0E25\u0E43\u0E19\u0E41\u0E04\u0E0A",
     window: "\u0E2B\u0E19\u0E49\u0E32\u0E15\u0E48\u0E32\u0E07\u0E1A\u0E23\u0E34\u0E1A\u0E17",
     offloads: "\u0E1C\u0E25\u0E25\u0E31\u0E1E\u0E18\u0E4C\u0E17\u0E35\u0E48\u0E08\u0E31\u0E14\u0E40\u0E01\u0E47\u0E1A\u0E40\u0E21\u0E37\u0E48\u0E2D\u0E23\u0E31\u0E1A\u0E40\u0E02\u0E49\u0E32",
@@ -31655,6 +32796,13 @@ var LOCALES_GROUP_4 = {
     localCut: "I-on ang lokal na pagbabawas ayon sa nakatakdang tuntunin",
     localCutHint: "Paikliin sa device ang mga lumang resulta ng tool nang hindi humihiling ng buod.",
     cacheSample: "Nabasa sa cache / nasukat na input",
+    prefixCache: "Cache ng prefix sa unang hakbang",
+    afterCompact: "Unang hakbang pagkatapos ng compression",
+    childCache: "Mga direktang subagent",
+    childInherited: "Minana",
+    prefixAbsent: "Walang prefix",
+    prefixUnreported: "Walang ulat",
+    cachePending: "Naghihintay",
     cache: "Rate ng cache hit",
     window: "Saklaw ng konteksto",
     offloads: "Mga na-archive na resulta",
@@ -31831,6 +32979,13 @@ var LOCALES_GROUP_4 = {
     localCut: "Belirlenimci yerel k\u0131rpmay\u0131 etkinle\u015Ftir",
     localCutHint: "Eski ara\xE7 sonu\xE7lar\u0131n\u0131 \xF6zet istemeden yerel olarak k\u0131salt\u0131r.",
     cacheSample: "\xD6nbellekten okunan / \xF6l\xE7\xFClen girdi",
+    prefixCache: "\u0130lk ad\u0131m\u0131n \xF6n ek \xF6nbelle\u011Fi",
+    afterCompact: "S\u0131k\u0131\u015Ft\u0131rmadan sonraki ilk ad\u0131m",
+    childCache: "Do\u011Frudan alt arac\u0131lar",
+    childInherited: "Devral\u0131nd\u0131",
+    prefixAbsent: "\xD6n ek yok",
+    prefixUnreported: "Bildirilmedi",
+    cachePending: "Bekleniyor",
     cache: "\xD6nbellek isabet oran\u0131",
     window: "Ba\u011Flam penceresi",
     offloads: "Ar\u015Fivlenen sonu\xE7lar",
@@ -32011,6 +33166,13 @@ var LOCALES_GROUP_5 = {
     localCut: "\u0928\u093F\u0936\u094D\u091A\u093F\u0924 \u0928\u093F\u092F\u092E\u094B\u0902 \u0938\u0947 \u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0915\u091F\u094C\u0924\u0940 \u091A\u093E\u0932\u0942 \u0915\u0930\u0947\u0902",
     localCutHint: "\u0938\u093E\u0930\u093E\u0902\u0936 \u092E\u093E\u0901\u0917\u0947 \u092C\u093F\u0928\u093E \u091F\u0942\u0932 \u0915\u0947 \u092A\u0941\u0930\u093E\u0928\u0947 \u0928\u0924\u0940\u091C\u0947 \u0907\u0938\u0940 \u0921\u093F\u0935\u093E\u0907\u0938 \u092A\u0930 \u091B\u094B\u091F\u0947 \u0915\u0930\u0947\u0902\u0964",
     cacheSample: "\u0915\u0948\u0936 \u0938\u0947 \u092A\u0922\u093C\u0940 \u0917\u0908 \u092E\u093E\u0924\u094D\u0930\u093E / \u092E\u093E\u092A\u093E \u0917\u092F\u093E \u0907\u0928\u092A\u0941\u091F",
+    prefixCache: "\u092A\u0939\u0932\u0947 \u091A\u0930\u0923 \u0915\u093E \u092A\u094D\u0930\u0940\u092B\u093C\u093F\u0915\u094D\u0938 \u0915\u0948\u0936",
+    afterCompact: "\u0938\u0902\u092A\u0940\u0921\u093C\u0928 \u0915\u0947 \u092C\u093E\u0926 \u092A\u0939\u0932\u093E \u091A\u0930\u0923",
+    childCache: "\u092A\u094D\u0930\u0924\u094D\u092F\u0915\u094D\u0937 \u0909\u092A-\u090F\u091C\u0947\u0902\u091F",
+    childInherited: "\u0935\u093F\u0930\u093E\u0938\u0924 \u092E\u0947\u0902 \u092E\u093F\u0932\u093E",
+    prefixAbsent: "\u0915\u094B\u0908 \u092A\u094D\u0930\u0940\u092B\u093C\u093F\u0915\u094D\u0938 \u0928\u0939\u0940\u0902",
+    prefixUnreported: "\u0930\u093F\u092A\u094B\u0930\u094D\u091F \u0928\u0939\u0940\u0902 \u092E\u093F\u0932\u0940",
+    cachePending: "\u092A\u094D\u0930\u0924\u0940\u0915\u094D\u0937\u093E\u0930\u0924",
     cache: "\u0915\u0948\u0936 \u0939\u093F\u091F \u0926\u0930",
     window: "\u0915\u0949\u0928\u094D\u091F\u0947\u0915\u094D\u0938\u094D\u091F \u0935\u093F\u0902\u0921\u094B",
     offloads: "\u0938\u0902\u0917\u094D\u0930\u0939\u093F\u0924 \u0928\u0924\u0940\u091C\u0947",
@@ -32187,6 +33349,13 @@ var LOCALES_GROUP_5 = {
     localCut: "\u09A8\u09BF\u09B0\u09CD\u09A7\u09BE\u09B0\u09BF\u09A4 \u09A8\u09BF\u09AF\u09BC\u09AE\u09C7 \u09B8\u09CD\u09A5\u09BE\u09A8\u09C0\u09AF\u09BC \u099B\u09BE\u0981\u099F\u09BE\u0987 \u099A\u09BE\u09B2\u09C1 \u0995\u09B0\u09C1\u09A8",
     localCutHint: "\u09B8\u09BE\u09B0\u09BE\u0982\u09B6 \u09A8\u09BE \u099A\u09C7\u09AF\u09BC\u09C7 \u099F\u09C1\u09B2\u09C7\u09B0 \u09AA\u09C1\u09B0\u09CB\u09A8\u09CB \u09AB\u09B2\u09BE\u09AB\u09B2 \u098F\u0987 \u09A1\u09BF\u09AD\u09BE\u0987\u09B8\u09C7\u0987 \u099B\u09CB\u099F \u0995\u09B0\u09C1\u09A8\u0964",
     cacheSample: "\u0995\u09CD\u09AF\u09BE\u09B6 \u09A5\u09C7\u0995\u09C7 \u09AA\u09A1\u09BC\u09BE \u09AA\u09B0\u09BF\u09AE\u09BE\u09A3 / \u09AE\u09BE\u09AA\u09BE \u0987\u09A8\u09AA\u09C1\u099F",
+    prefixCache: "\u09AA\u09CD\u09B0\u09A5\u09AE \u09A7\u09BE\u09AA\u09C7\u09B0 \u09AA\u09CD\u09B0\u09BF\u09AB\u09BF\u0995\u09CD\u09B8 \u0995\u09CD\u09AF\u09BE\u09B6",
+    afterCompact: "\u09B8\u0982\u0995\u09CB\u099A\u09A8\u09C7\u09B0 \u09AA\u09B0 \u09AA\u09CD\u09B0\u09A5\u09AE \u09A7\u09BE\u09AA",
+    childCache: "\u09B8\u09B0\u09BE\u09B8\u09B0\u09BF \u0989\u09AA-\u098F\u099C\u09C7\u09A8\u09CD\u099F",
+    childInherited: "\u0989\u09A4\u09CD\u09A4\u09B0\u09BE\u09A7\u09BF\u0995\u09BE\u09B0\u09B8\u09C2\u09A4\u09CD\u09B0\u09C7 \u09AA\u09CD\u09B0\u09BE\u09AA\u09CD\u09A4",
+    prefixAbsent: "\u09AA\u09CD\u09B0\u09BF\u09AB\u09BF\u0995\u09CD\u09B8 \u09A8\u09C7\u0987",
+    prefixUnreported: "\u09A4\u09A5\u09CD\u09AF \u09AA\u09BE\u0993\u09AF\u09BC\u09BE \u09AF\u09BE\u09AF\u09BC\u09A8\u09BF",
+    cachePending: "\u0985\u09AA\u09C7\u0995\u09CD\u09B7\u09AE\u09BE\u09A3",
     cache: "\u0995\u09CD\u09AF\u09BE\u09B6 \u09B9\u09BF\u099F\u09C7\u09B0 \u09B9\u09BE\u09B0",
     window: "\u0995\u09A8\u099F\u09C7\u0995\u09CD\u09B8\u099F \u0989\u0987\u09A8\u09CD\u09A1\u09CB",
     offloads: "\u09B8\u0982\u09B0\u0995\u09CD\u09B7\u09BF\u09A4 \u09AB\u09B2\u09BE\u09AB\u09B2",
@@ -32363,6 +33532,13 @@ var LOCALES_GROUP_5 = {
     localCut: "\u0DC3\u0DCA\u0DAE\u0DCF\u0DC0\u0DBB \u0DB1\u0DD3\u0DAD\u0DD2 \u0D85\u0DB1\u0DD4\u0DC0 \u0DAF\u0DDA\u0DC1\u0DD3\u0DBA \u0D9A\u0DB4\u0DCA\u0DB4\u0DCF\u0DAF\u0DD4\u0DC0 \u0DC3\u0D9A\u0DCA\u200D\u0DBB\u0DD2\u0DBA \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1",
     localCutHint: "\u0DC3\u0DCF\u0DBB\u0DCF\u0D82\u0DC1\u0DBA\u0D9A\u0DCA \u0D89\u0DBD\u0DCA\u0DBD\u0DD3\u0DB8\u0DD9\u0DB1\u0DCA \u0DAD\u0DDC\u0DBB\u0DC0 \u0DB4\u0DD0\u0DBB\u0DAB\u0DD2 \u0DB8\u0DD9\u0DC0\u0DBD\u0DB8\u0DCA \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD \u0D8B\u0DB4\u0DCF\u0D82\u0D9C\u0DBA\u0DDA\u0DAF\u0DD3\u0DB8 \u0D9A\u0DD9\u0DA7\u0DD2 \u0D9A\u0DBB\u0DB1\u0DCA\u0DB1.",
     cacheSample: "\u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2\u0DBA\u0DD9\u0DB1\u0DCA \u0D9A\u0DD2\u0DBA\u0DC0\u0DD6 \u0DB4\u0DCA\u200D\u0DBB\u0DB8\u0DCF\u0DAB\u0DBA / \u0DB8\u0DB1\u0DD2\u0DB1 \u0DBD\u0DAF \u0D86\u0DAF\u0DCF\u0DB1\u0DBA",
+    prefixCache: "\u0DB4\u0DC5\u0DB8\u0DD4 \u0DB4\u0DD2\u0DBA\u0DC0\u0DBB\u0DDA \u0D8B\u0DB4\u0DC3\u0DBB\u0DCA\u0D9C \u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2\u0DBA",
+    afterCompact: "\u0DC3\u0DB8\u0DCA\u0DB4\u0DD3\u0DA9\u0DB1\u0DBA\u0DD9\u0DB1\u0DCA \u0DB4\u0DC3\u0DD4 \u0DB4\u0DC5\u0DB8\u0DD4 \u0DB4\u0DD2\u0DBA\u0DC0\u0DBB",
+    childCache: "\u0DC3\u0DD8\u0DA2\u0DD4 \u0D8B\u0DB4 \u0DB1\u0DD2\u0DBA\u0DDD\u0DA2\u0DD2\u0DAD\u0DBA\u0DB1\u0DCA",
+    childInherited: "\u0D8B\u0DBB\u0DD4\u0DB8 \u0DC0\u0DD2\u0DBA",
+    prefixAbsent: "\u0D8B\u0DB4\u0DC3\u0DBB\u0DCA\u0D9C\u0DBA\u0D9A\u0DCA \u0DB1\u0DD0\u0DAD",
+    prefixUnreported: "\u0DC0\u0DCF\u0DBB\u0DCA\u0DAD\u0DCF \u0DC0\u0DD3 \u0DB1\u0DD0\u0DAD",
+    cachePending: "\u0DB4\u0DD2\u0DC5\u0DD2\u0DAD\u0DD4\u0DBB\u0D9A\u0DCA \u0D85\u0DB4\u0DDA\u0D9A\u0DCA\u0DC2\u0DD2\u0DAD\u0DBA\u0DD2",
     cache: "\u0DC4\u0DD0\u0DB9\u0DD2\u0DBD\u0DD2 \u0DC4\u0DB8\u0DD4\u0DC0\u0DD3\u0DB8\u0DCA \u0D85\u0DB1\u0DD4\u0DB4\u0DCF\u0DAD\u0DBA",
     window: "\u0DC3\u0DB1\u0DCA\u0DAF\u0DBB\u0DCA\u0DB7 \u0D9A\u0DC0\u0DD4\u0DC5\u0DD4\u0DC0",
     offloads: "\u0DC3\u0D82\u0DBB\u0D9A\u0DCA\u0DC2\u0DD2\u0DAD \u0DB4\u0DCA\u200D\u0DBB\u0DAD\u0DD2\u0DB5\u0DBD",
@@ -32539,6 +33715,13 @@ var LOCALES_GROUP_5 = {
     localCut: "Qat\u02BCiy qoidalar asosida mahalliy qisqartirishni yoqish",
     localCutHint: "Xulosa so\u02BBramasdan eski vosita natijalarini qurilmada qisqartirish.",
     cacheSample: "Keshdan o\u02BBqilgan / o\u02BBlchangan kirish hajmi",
+    prefixCache: "Birinchi qadam prefiks keshi",
+    afterCompact: "Siqishdan keyingi birinchi qadam",
+    childCache: "Bevosita quyi agentlar",
+    childInherited: "Meros olingan",
+    prefixAbsent: "Prefiks yo\u2018q",
+    prefixUnreported: "Xabar qilinmagan",
+    cachePending: "Kutilmoqda",
     cache: "Keshdan topish ulushi",
     window: "Kontekst oynasi",
     offloads: "Arxivlangan natijalar",
@@ -32715,6 +33898,13 @@ var LOCALES_GROUP_5 = {
     localCut: "\u0411\u0435\u043B\u0433\u0456\u043B\u0435\u043D\u0433\u0435\u043D \u0435\u0440\u0435\u0436\u0435\u043C\u0435\u043D \u0436\u0435\u0440\u0433\u0456\u043B\u0456\u043A\u0442\u0456 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443\u0434\u044B \u049B\u043E\u0441\u0443",
     localCutHint: "\u049A\u043E\u0440\u044B\u0442\u044B\u043D\u0434\u044B \u0441\u04B1\u0440\u0430\u043C\u0430\u0439, \u049B\u04B1\u0440\u0430\u043B\u0434\u044B\u04A3 \u0431\u04B1\u0440\u044B\u043D\u0493\u044B \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440\u0456\u043D \u049B\u04B1\u0440\u044B\u043B\u0493\u044B\u0434\u0430 \u049B\u044B\u0441\u049B\u0430\u0440\u0442\u0443.",
     cacheSample: "\u041A\u044D\u0448\u0442\u0435\u043D \u043E\u049B\u044B\u043B\u0493\u0430\u043D \u043A\u04E9\u043B\u0435\u043C / \u04E9\u043B\u0448\u0435\u043D\u0433\u0435\u043D \u043A\u0456\u0440\u0456\u0441",
+    prefixCache: "\u0411\u0456\u0440\u0456\u043D\u0448\u0456 \u049B\u0430\u0434\u0430\u043C\u043D\u044B\u04A3 \u043F\u0440\u0435\u0444\u0438\u043A\u0441 \u043A\u044D\u0448\u0456",
+    afterCompact: "\u0421\u044B\u0493\u0443\u0434\u0430\u043D \u043A\u0435\u0439\u0456\u043D\u0433\u0456 \u0431\u0456\u0440\u0456\u043D\u0448\u0456 \u049B\u0430\u0434\u0430\u043C",
+    childCache: "\u0422\u0456\u043A\u0435\u043B\u0435\u0439 \u0431\u0430\u0493\u044B\u043D\u044B\u0448\u0442\u044B \u0430\u0433\u0435\u043D\u0442\u0442\u0435\u0440",
+    childInherited: "\u041C\u04B1\u0440\u0430\u043B\u0430\u043D\u0493\u0430\u043D",
+    prefixAbsent: "\u041F\u0440\u0435\u0444\u0438\u043A\u0441 \u0436\u043E\u049B",
+    prefixUnreported: "\u0414\u0435\u0440\u0435\u043A \u0436\u043E\u049B",
+    cachePending: "\u0416\u0430\u0443\u0430\u043F \u043A\u04AF\u0442\u0456\u043B\u0443\u0434\u0435",
     cache: "\u041A\u044D\u0448\u0442\u0435\u043D \u0442\u0430\u0431\u0443 \u04AF\u043B\u0435\u0441\u0456",
     window: "\u041A\u043E\u043D\u0442\u0435\u043A\u0441\u0442 \u0442\u0435\u0440\u0435\u0437\u0435\u0441\u0456",
     offloads: "\u041C\u04B1\u0440\u0430\u0493\u0430\u0442\u0442\u0430\u043B\u0493\u0430\u043D \u043D\u04D9\u0442\u0438\u0436\u0435\u043B\u0435\u0440",
@@ -32895,6 +34085,13 @@ var LOCALES_GROUP_6 = {
     localCut: "Activeaz\u0103 reducerile locale deterministe",
     localCutHint: "Scurteaz\u0103 local rezultatele vechi ale instrumentelor f\u0103r\u0103 a cere un rezumat.",
     cacheSample: "Citiri din cache / intrare m\u0103surat\u0103",
+    prefixCache: "Memoria cache a prefixului ini\u021Bial",
+    afterCompact: "Primul pas dup\u0103 comprimare",
+    childCache: "Subagen\u021Bi direc\u021Bi",
+    childInherited: "Mo\u0219tenit",
+    prefixAbsent: "F\u0103r\u0103 prefix",
+    prefixUnreported: "Neraportat",
+    cachePending: "\xCEn a\u0219teptare",
     cache: "Rat\u0103 de acces\u0103ri \xEEn cache",
     window: "Fereastr\u0103 de context",
     offloads: "Rezultate primite arhivate",
@@ -33071,6 +34268,13 @@ var LOCALES_GROUP_6 = {
     localCut: "Aktivera deterministisk lokal f\xF6rkortning",
     localCutHint: "Korta \xE4ldre verktygsresultat lokalt utan att beg\xE4ra en sammanfattning.",
     cacheSample: "L\xE4st fr\xE5n cache / uppm\xE4tt indata",
+    prefixCache: "Prefixcache f\xF6r f\xF6rsta steget",
+    afterCompact: "F\xF6rsta steget efter komprimering",
+    childCache: "Direkta underagenter",
+    childInherited: "\xC4rvt",
+    prefixAbsent: "Inget prefix",
+    prefixUnreported: "Ej rapporterat",
+    cachePending: "V\xE4ntar",
     cache: "Tr\xE4ffgrad i cache",
     window: "Kontextf\xF6nster",
     offloads: "Arkiverade resultat",
@@ -33247,6 +34451,13 @@ var LOCALES_GROUP_6 = {
     localCut: "Zapnout deterministick\xE9 m\xEDstn\xED zkracov\xE1n\xED",
     localCutHint: "Zkra\u0165te star\u0161\xED v\xFDsledky n\xE1stroj\u016F m\xEDstn\u011B bez \u017E\xE1dosti o shrnut\xED.",
     cacheSample: "P\u0159e\u010Dteno z mezipam\u011Bti / nam\u011B\u0159en\xFD vstup",
+    prefixCache: "Mezipam\u011B\u0165 p\u0159edpony prvn\xEDho kroku",
+    afterCompact: "Prvn\xED krok po kompresi",
+    childCache: "P\u0159\xEDm\xED podagenti",
+    childInherited: "Zd\u011Bd\u011Bno",
+    prefixAbsent: "Bez p\u0159edpony",
+    prefixUnreported: "Nenahl\xE1\u0161eno",
+    cachePending: "\u010Cek\xE1 se",
     cache: "\xDAsp\u011B\u0161nost mezipam\u011Bti",
     window: "Kontextov\xE9 okno",
     offloads: "Archivovan\xE9 v\xFDsledky",
@@ -33423,6 +34634,13 @@ var LOCALES_GROUP_6 = {
     localCut: "K\xE4yt\xE4 deterministisi\xE4 paikallisia lyhennyksi\xE4",
     localCutHint: "Lyhenn\xE4 vanhoja ty\xF6kalutuloksia paikallisesti pyyt\xE4m\xE4tt\xE4 yhteenvetoa.",
     cacheSample: "V\xE4limuistista luettu / mitattu sy\xF6te",
+    prefixCache: "Ensimm\xE4isen vaiheen etuliitev\xE4limuisti",
+    afterCompact: "Ensimm\xE4inen vaihe pakkauksen j\xE4lkeen",
+    childCache: "Suorat aliagentit",
+    childInherited: "Peritty",
+    prefixAbsent: "Ei etuliitett\xE4",
+    prefixUnreported: "Ei ilmoitettu",
+    cachePending: "Odotetaan",
     cache: "V\xE4limuistin osumaprosentti",
     window: "Konteksti-ikkuna",
     offloads: "Arkistoidut tulokset",
@@ -33682,7 +34900,7 @@ function parseSetting(name, raw) {
   }
   return numberField(name).parse(raw);
 }
-var settingScript = 'const { checkRoutes, parseSetting } = (() => {\nconst ROUTES = "statelessResponsesRoutes";\nconst GROUPS = [\n      { id: "basic", keys: ["engineMode", "takeoverPresets", "showStatusPill", "localCut", "appendOnlyReasoningGuard", ROUTES, "firstStepPrefix"] },\n      { id: "archive", keys: ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"] },\n      { id: "limits", keys: ["minTokens", "keepRounds", "chunkMin", "chunkMax", "pointerTokens", "keepRoundTokens", "bigGate", "cooldownMs", "turnEndMinGain"] },\n      { id: "summary", keys: ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"] },\n    ];\nconst BOOLEAN_DEFAULTS = {\n      showStatusPill: true, localCut: true, firstStepPrefix: false, ingressOffload: true, stageFold: true, forceCurrentModel: false,\n    };\nconst SELECT_DEFAULTS = { ...BOOLEAN_DEFAULTS, takeoverPresets: true, engineMode: "auto", appendOnlyReasoningGuard: "auto", penroPreset: "latest", foldConservatism: "auto" };\nconst OPTIONS = {\n      engineMode: ["auto", "cloud", "local"],\n      takeoverPresets: ["true", "false", "list"],\n      appendOnlyReasoningGuard: ["auto", "on", "off"],\n      penroPreset: ["latest", "paper-v1", "experimental"],\n      foldConservatism: ["auto", "light", "standard"],\n    };\nconst NUMBER_MIN = {\n      minTokens: 1, pointerTokens: 0, keepRounds: 1, ingressMinTokens: 0, chunkMin: 0, chunkMax: 1,\n      turnEndMinGain: 0, keepRoundTokens: 0, bigGate: 1, cooldownMs: 0, headroomTokens: 0,\n      retainTokens: 0, compactionRetries: 0, maxOverflowRetries: 0,\n    };\nfunction presetIds(text) {\n      try {\n        const ids = JSON.parse(text);\n        if (Array.isArray(ids) && ids.every(id => typeof id === "string")) return ids;\n      } catch {}\n    }\nfunction readRoutes(text) {\n      try {\n        const rows = JSON.parse(text);\n        if (Array.isArray(rows) && rows.every(row => typeof row?.provider === "string" &&\n            typeof row.model === "string" && Object.keys(row).length === 2)) return rows;\n      } catch {}\n    }\nfunction checkRoutes(rows) {\n      const seen = new Set();\n      return rows.map(({ provider, model }) => {\n        const value = { provider: provider.trim(), model: model.trim() };\n        const key = JSON.stringify(value);\n        const issue = id => !id ? "routeRequired" : /[?*]/.test(id) ? "routeExact" : undefined;\n        const errors = { provider: issue(value.provider), model: issue(value.model) };\n        if (!errors.provider && !errors.model && seen.has(key)) errors.provider = errors.model = "routeDuplicate";\n        seen.add(key);\n        return { value, errors, error: errors.provider || errors.model };\n      });\n    }\nfunction parseSelection(name, text) {\n      const value = text.trim();\n      if (!value) return { kind: "clear" };\n      if (name === ROUTES) {\n        const rows = readRoutes(value);\n        if (!rows) return;\n        const checked = checkRoutes(rows);\n        if (!checked.some(row => row.error)) return { kind: "set", value: checked.map(row => row.value) };\n      } else if (name === "takeoverPresets") {\n        if (value === "true" || value === "false") return { kind: "set", value: value === "true" };\n        const ids = presetIds(value);\n        if (ids?.length && ids.every(id => id.trim())) return { kind: "set", value: ids.map(id => id.trim()) };\n      } else if (Object.hasOwn(BOOLEAN_DEFAULTS, name)) {\n        if (value === "true" || value === "false") return { kind: "set", value: value === "true" };\n      } else if (OPTIONS[name].includes(value)) {\n        return { kind: "set", value };\n      } else if (name === "foldConservatism") {\n        const number = Number(value.startsWith("custom:") ? value.slice(7).trim() : value);\n        if (Number.isFinite(number) && number > 0) return { kind: "set", value: number };\n      }\n    }\nfunction numberField(name) {\n      const field = settingsNumberField(name);\n      return {\n        ...field,\n        parse(text) {\n          const parsed = field.parse(text);\n          if (!parsed || parsed.kind === "clear") return parsed;\n          const value = parsed.value;\n          if (name === "activeWorkHysteresis") return Number.isFinite(value) && value > 0 ? parsed : undefined;\n          if (name === "thresholdRatio") return typeof value === "number" && value > 0 && value < 1 ? parsed : undefined;\n          return Number.isSafeInteger(value) && value >= NUMBER_MIN[name] ? parsed : undefined;\n        },\n      };\n    }\nfunction settingsNumberField() {\n  return {\n    parse(text) {\n      const raw = text.trim();\n      return raw ? { kind: "set", value: Number(raw) } : { kind: "clear" };\n    },\n  };\n}\nfunction parseSetting(name, raw) {\n  if (name === ROUTES || Object.hasOwn(BOOLEAN_DEFAULTS, name) || Object.hasOwn(OPTIONS, name)) {\n    return parseSelection(name, raw);\n  }\n  return numberField(name).parse(raw);\n}\nreturn { checkRoutes, parseSetting };\n})();';
+var settingScript = 'const { checkRoutes, parseSetting, reading } = (() => {\nconst ROUTES = "statelessResponsesRoutes";\nconst GROUPS = [\n      { id: "basic", keys: ["engineMode", "takeoverPresets", "showStatusPill", "localCut", "appendOnlyReasoningGuard", ROUTES, "firstStepPrefix"] },\n      { id: "archive", keys: ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"] },\n      { id: "limits", keys: ["minTokens", "keepRounds", "chunkMin", "chunkMax", "pointerTokens", "keepRoundTokens", "bigGate", "cooldownMs", "turnEndMinGain"] },\n      { id: "summary", keys: ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"] },\n    ];\nconst BOOLEAN_DEFAULTS = {\n      showStatusPill: true, localCut: true, firstStepPrefix: false, ingressOffload: true, stageFold: true, forceCurrentModel: false,\n    };\nconst SELECT_DEFAULTS = { ...BOOLEAN_DEFAULTS, takeoverPresets: true, engineMode: "auto", appendOnlyReasoningGuard: "auto", penroPreset: "latest", foldConservatism: "auto" };\nconst OPTIONS = {\n      engineMode: ["auto", "cloud", "local"],\n      takeoverPresets: ["true", "false", "list"],\n      appendOnlyReasoningGuard: ["auto", "on", "off"],\n      penroPreset: ["latest", "paper-v1", "experimental"],\n      foldConservatism: ["auto", "light", "standard"],\n    };\nconst NUMBER_MIN = {\n      minTokens: 1, pointerTokens: 0, keepRounds: 1, ingressMinTokens: 0, chunkMin: 0, chunkMax: 1,\n      turnEndMinGain: 0, keepRoundTokens: 0, bigGate: 1, cooldownMs: 0, headroomTokens: 0,\n      retainTokens: 0, compactionRetries: 0, maxOverflowRetries: 0,\n    };\nfunction presetIds(text) {\n      try {\n        const ids = JSON.parse(text);\n        if (Array.isArray(ids) && ids.every(id => typeof id === "string")) return ids;\n      } catch {}\n    }\nfunction readRoutes(text) {\n      try {\n        const rows = JSON.parse(text);\n        if (Array.isArray(rows) && rows.every(row => typeof row?.provider === "string" &&\n            typeof row.model === "string" && Object.keys(row).length === 2)) return rows;\n      } catch {}\n    }\nfunction checkRoutes(rows) {\n      const seen = new Set();\n      return rows.map(({ provider, model }) => {\n        const value = { provider: provider.trim(), model: model.trim() };\n        const key = JSON.stringify(value);\n        const issue = id => !id ? "routeRequired" : /[?*]/.test(id) ? "routeExact" : undefined;\n        const errors = { provider: issue(value.provider), model: issue(value.model) };\n        if (!errors.provider && !errors.model && seen.has(key)) errors.provider = errors.model = "routeDuplicate";\n        seen.add(key);\n        return { value, errors, error: errors.provider || errors.model };\n      });\n    }\nfunction parseSelection(name, text) {\n      const value = text.trim();\n      if (!value) return { kind: "clear" };\n      if (name === ROUTES) {\n        const rows = readRoutes(value);\n        if (!rows) return;\n        const checked = checkRoutes(rows);\n        if (!checked.some(row => row.error)) return { kind: "set", value: checked.map(row => row.value) };\n      } else if (name === "takeoverPresets") {\n        if (value === "true" || value === "false") return { kind: "set", value: value === "true" };\n        const ids = presetIds(value);\n        if (ids?.length && ids.every(id => id.trim())) return { kind: "set", value: ids.map(id => id.trim()) };\n      } else if (Object.hasOwn(BOOLEAN_DEFAULTS, name)) {\n        if (value === "true" || value === "false") return { kind: "set", value: value === "true" };\n      } else if (OPTIONS[name].includes(value)) {\n        return { kind: "set", value };\n      } else if (name === "foldConservatism") {\n        const number = Number(value.startsWith("custom:") ? value.slice(7).trim() : value);\n        if (Number.isFinite(number) && number > 0) return { kind: "set", value: number };\n      }\n    }\nfunction numberField(name) {\n      const field = settingsNumberField(name);\n      return {\n        ...field,\n        parse(text) {\n          const parsed = field.parse(text);\n          if (!parsed || parsed.kind === "clear") return parsed;\n          const value = parsed.value;\n          if (name === "activeWorkHysteresis") return Number.isFinite(value) && value > 0 ? parsed : undefined;\n          if (name === "thresholdRatio") return typeof value === "number" && value > 0 && value < 1 ? parsed : undefined;\n          return Number.isSafeInteger(value) && value >= NUMBER_MIN[name] ? parsed : undefined;\n        },\n      };\n    }\nfunction settingsNumberField() {\n  return {\n    parse(text) {\n      const raw = text.trim();\n      return raw ? { kind: "set", value: Number(raw) } : { kind: "clear" };\n    },\n  };\n}\nfunction parseSetting(name, raw) {\n  if (name === ROUTES || Object.hasOwn(BOOLEAN_DEFAULTS, name) || Object.hasOwn(OPTIONS, name)) {\n    return parseSelection(name, raw);\n  }\n  return numberField(name).parse(raw);\n}\nfunction firstStepRate(read, input) {\n        if (read === 0) return "0%";\n        if (read === input) return "100%";\n        // Reserve the endpoints for exact misses and full hits.\n        const tenths = Math.round(read / input * 1000);\n        return tenths === 0 ? "<0.1%" : tenths === 1000 ? ">99.9%" : (tenths / 10).toFixed(1) + "%";\n      }\nfunction reading(sample) {\n        const { cacheReadTokens: read, measuredPromptTokens: input } = sample ?? {};\n        if (!Number.isSafeInteger(read) || !Number.isSafeInteger(input) || input <= 0 || read < 0 || read > input) return null;\n        return { read, input, rate: firstStepRate(read, input),\n          pair: read.toLocaleString("en-US") + " / " + input.toLocaleString("en-US") };\n      }\nreturn { checkRoutes, parseSetting, reading };\n})();';
 
 // src/config/preferences.ts
 var hostFields = /* @__PURE__ */ new Set(["takeoverPresets", "forceCurrentModel", "compactionRetries"]);
@@ -33993,6 +35211,11 @@ function sessionPanel(viewId, hasBridge) {
   .disable-row { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
   .disable-row .hint { flex: 1 1 16em; }
   #session-preview { margin-top: 12px; }
+  #step-cache dd { overflow-wrap: anywhere; }
+  #agent-cache { margin-top: 12px; }
+  #agent-cache .layers { margin-block: 4px; }
+  #agent-samples { max-height: 180px; overflow: auto; }
+  #agent-samples th { overflow-wrap: anywhere; }
   #freeze-confirmation { margin-top: 10px; padding: 12px; background: var(--field); border-radius: var(--radius); }
   #freeze-confirmation .controls-row { margin-top: 8px; }
   .layers { margin-top: 16px; width: 100%; border-collapse: collapse; font-size: var(--small); }
@@ -34118,6 +35341,7 @@ function sessionPanel(viewId, hasBridge) {
         </div>
       </div>
       <p id="session-preview" class="hint" role="status" hidden></p>
+      <button id="read-history" type="button" class="quiet" data-i18n="refreshStatus" hidden></button>
       <div id="freeze-confirmation" role="group" aria-labelledby="freeze-prompt" hidden>
         <p id="freeze-prompt" data-i18n="freezePrompt"></p>
         <div class="controls-row">
@@ -34158,6 +35382,20 @@ function sessionPanel(viewId, hasBridge) {
           <dd class="window-meter"><progress id="window-usage" aria-labelledby="window-label" hidden></progress></dd>
         </div>
       </dl>
+      <dl class="stats" id="step-cache" hidden>
+        <div id="first-cache-row"><dt data-i18n="prefixCache"></dt><dd id="first-cache"></dd></div>
+        <div id="compact-cache-row"><dt data-i18n="afterCompact"></dt><dd id="compact-cache"></dd></div>
+      </dl>
+      <details id="agent-cache" hidden>
+        <summary><span data-i18n="childCache"></span><span class="summary-note" id="child-total"></span></summary>
+        <div id="agent-samples">
+          <table class="layers">
+            <thead><tr><th data-i18n="childCache"></th><th data-i18n="prefixCache"></th></tr></thead>
+            <tbody id="child-rows"></tbody>
+          </table>
+        </div>
+        <button type="button" class="quiet" id="refresh-children" data-i18n="refreshList"></button>
+      </details>
       <table class="layers">
         <caption id="stat-scope"></caption>
         <thead><tr>
@@ -34906,13 +36144,56 @@ function showFreezeConfirmation(show) {
   if (show) cancelFreeze.focus();
 }
 
+let childSnapshot;
+function sampleText(receipt) {
+  const sample = receipt?.state === "observed" && reading(receipt);
+  if (sample) return sample.rate + " · " + formatInteger(sample.read) + " / " + formatInteger(sample.input);
+  if (receipt?.state === "inherited") return t("childInherited");
+  if (receipt?.state === "pending") return t("cachePending");
+  if (receipt?.state === "absent") return t("prefixAbsent");
+  return t("prefixUnreported");
+}
+
+function renderCache(data) {
+  $("step-cache").hidden = !data.firstStepPrefix && !data.afterCompact;
+  $("first-cache-row").hidden = !data.firstStepPrefix;
+  $("compact-cache-row").hidden = !data.afterCompact;
+  $("first-cache").textContent = sampleText(data.firstStepPrefix);
+  $("compact-cache").textContent = sampleText(data.afterCompact);
+  const childCount = data.childCount;
+  const group = $("agent-cache");
+  group.hidden = !Number.isSafeInteger(childCount) || childCount < 1;
+  if (group.hidden) { childSnapshot = undefined; group.open = false; return; }
+  const rows = $("child-rows");
+  rows.replaceChildren();
+  $("child-total").textContent = formatInteger(childCount);
+  if (!group.open || childSnapshot?.length !== childCount) return;
+  let read = 0, input = 0, measured = 0;
+  for (const [index, child] of childSnapshot.entries()) {
+    const sample = child?.state === "observed" && (child.instructions || child.skills) && reading(child);
+    if (sample) { read += sample.read; input += sample.input; measured++; }
+    const row = document.createElement("tr");
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.dir = "auto";
+    name.textContent = child?.name || formatInteger(index + 1);
+    const value = document.createElement("td");
+    value.textContent = sampleText(child);
+    row.append(name, value);
+    rows.append(row);
+  }
+  const total = reading({ cacheReadTokens: read, measuredPromptTokens: input });
+  $("child-total").textContent = measured + " / " + childCount + (total ? " · " + total.rate + " · " + total.pair : "");
+}
+
 function renderStatus() {
   detail.hidden = !selectedId || statusData?.managed === false;
   if (statusData?.managed === false) {
     showFreezeConfirmation(false);
     return;
   }
-  const preview = statusData?.restoring === true || statusData?.cold === true;
+  const readOnly = statusData?.readOnly === true;
+  const preview = statusData?.restoring === true || (statusData?.cold === true && !readOnly);
   const previewKey = statusData?.restoring ? "restoring" : "cold";
   if (!statusData || statusData.frozen || writeInFlight || !panelOpen || preview) showFreezeConfirmation(false);
   const stopped = !!statusData?.frozen || statusData?.enabled === false;
@@ -34931,21 +36212,25 @@ function renderStatus() {
   const busy = !!writeInFlight, usable = !preview && !!statusData && statusData.sessionId === selectedId;
   const disabled = usable && statusData.enabled === false;
   $("session-data").hidden = !usable;
+  $("session-advanced").hidden = readOnly;
+  $("read-history").hidden = !preview || !statusData?.inspectStored;
+  $("read-history").disabled = !!readInFlight;
+  if (usable) renderCache(statusData);
   $("session-preview").hidden = !preview;
   $("session-preview").textContent = preview ? t(previewKey + "Hint") : "";
-  sessionToggle.hidden = !disabled;
+  sessionToggle.hidden = !disabled || readOnly;
   sessionToggle.disabled = !connected || !disabled || busy;
   sessionToggle.setAttribute("aria-label", sessionToggle.textContent + " · " + selectedId);
   $("disable-row").hidden = !usable || disabled;
   disableSession.disabled = !connected || !usable || disabled || busy;
   disableSession.setAttribute("aria-label", t("disableSession") + " · " + selectedId);
-  freezeButton.hidden = preview;
+  freezeButton.hidden = preview || readOnly;
   freezeButton.dataset.frozen = String(usable && statusData.frozen);
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
   freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
   freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
-  stateBadge.textContent = preview ? t(previewKey) : usable
+  stateBadge.textContent = readOnly ? t("cold") : preview ? t(previewKey) : usable
     ? t(disabled ? "off" : "on") + " · " + t(statusData.frozen ? "frozen" : "notFrozen")
     : t("loading");
   stateBadge.dataset.frozen = String(usable && stopped);
@@ -35004,6 +36289,8 @@ function selectSession(sessionId) {
     clearError(); void fetchStatus(); return;
   }
   selectedId = sessionId;
+  childSnapshot = undefined;
+  $("agent-cache").open = false;
   $("session-advanced").open = false;
   targetEpoch += 1; statusGeneration += 1;
   readInFlight = null; writeInFlight = null; statusData = null;
@@ -35050,12 +36337,12 @@ function acceptStatus(next, request) {
   }
 }
 
-async function fetchStatus() {
+async function fetchStatus(details = false) {
   if (!connected || !selectedId || writeInFlight || readInFlight || document.hidden) return;
   const req = { id: selectedId, epoch: targetEpoch, gen: ++statusGeneration, prefRevision };
   readInFlight = req; renderStatus();
   try {
-    const result = await callTool({ viewId, sessionId: req.id, action: "status" });
+    const result = await callTool({ viewId, sessionId: req.id, action: "status", ...(details && { details: true }) });
     if (readInFlight !== req || req.epoch !== targetEpoch || req.id !== selectedId || req.gen !== statusGeneration) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, req.id);
     if (!next) {
@@ -35065,6 +36352,8 @@ async function fetchStatus() {
     }
     if (!statusData || statusData.enabled !== next.enabled || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
         notices.get(feedback)?.key === "refreshing") report("");
+    if (details && Array.isArray(next.children)) childSnapshot = next.children;
+    if (!details && next.cold && statusData?.readOnly) return;
     acceptStatus(next, req);
     clearError();
   } catch {
@@ -35203,7 +36492,7 @@ reloadAdvancedButton.addEventListener("click", event => {
 });
 refreshSessionsButton.addEventListener("click", event => { if (event.isTrusted && connected) void loadSessions(false); });
 refreshStatusButton.addEventListener("click", event => {
-  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
+  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(!!statusData?.readOnly); }
 });
 sessionToggle.addEventListener("click", event => {
   if (event.isTrusted && statusData?.enabled === false) void sendAction("enable");
@@ -35236,6 +36525,14 @@ for (const button of presetButtons) {
     if (!event.isTrusted || !connected || !statusData || writeInFlight || document.hidden) return;
     const preset = button.dataset.preset;
     if (statusData.preset !== preset || statusData.presetOverride === false) void sendAction("preset", preset);
+  });
+}
+$("agent-cache").addEventListener("toggle", () => {
+  if ($("agent-cache").open && !document.hidden && panelOpen) void fetchStatus(true);
+});
+for (const id of ["refresh-children", "read-history"]) {
+  $(id).addEventListener("click", event => {
+    if (event.isTrusted) void fetchStatus(true);
   });
 }
 function pollStatus(recoverOwnership) {
@@ -35341,6 +36638,7 @@ var sessionControl = {
       viewId: { type: "string" },
       sessionId: { type: "string" },
       action: { type: "string", enum: [...SESSION_ACTIONS, "preferences"] },
+      details: { type: "boolean" },
       revision: { type: "string" },
       changes: { type: "object" },
       preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental", "inherit"] }
@@ -35406,7 +36704,7 @@ var BridgeApp = class _BridgeApp {
       if (keys.length === 1) {
         return { structuredContent: { sessions: store.recentSessions() }, content: [{ type: "text", text: resource.title }] };
       }
-      if (typeof args.sessionId !== "string" || typeof args.action !== "string" || !SESSION_ACTIONS.includes(args.action) || (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== void 0) || keys.some((key) => !["viewId", "sessionId", "action", "preset"].includes(key))) {
+      if (typeof args.sessionId !== "string" || typeof args.action !== "string" || !SESSION_ACTIONS.includes(args.action) || args.details !== void 0 && (args.action !== "status" || typeof args.details !== "boolean") || (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== void 0) || keys.some((key) => !["viewId", "sessionId", "action", "preset", "details"].includes(key))) {
         return toolError("\u4F1A\u8BDD\u64CD\u4F5C\u65E0\u6548\u3002");
       }
       try {
@@ -35416,7 +36714,7 @@ var BridgeApp = class _BridgeApp {
           args.sessionId,
           args.action,
           args.preset,
-          { dock: true }
+          { dock: true, details: args.details === true }
         );
         return { structuredContent: state, content: [{ type: "text", text: resource.title }] };
       } catch {
@@ -35542,17 +36840,17 @@ function usableHostConversationId(value) {
   return id;
 }
 function resolveTransportConversationId(store, shadowDir, args, meta) {
-  const unavailable2 = { error: "Unknown or unavailable session archive" };
+  const unavailable3 = { error: "Unknown or unavailable session archive" };
   const metaRecord = isRecord6(meta) ? meta : {};
   let rawMetaConv;
   try {
     rawMetaConv = mcpTransportIdentity(meta).conversationId;
   } catch {
-    return unavailable2;
+    return unavailable3;
   }
   if (rawMetaConv !== void 0) {
     const hostConv = usableHostConversationId(rawMetaConv);
-    if (!hostConv) return unavailable2;
+    if (!hostConv) return unavailable3;
     const canonical2 = store.resolveCanonicalSessionId(hostConv);
     let hostBound = false;
     try {
@@ -35560,17 +36858,17 @@ function resolveTransportConversationId(store, shadowDir, args, meta) {
       hostBound = !!matched && store.resolveCanonicalSessionId(matched) === canonical2;
     } catch {
     }
-    return validId2(canonical2) && canonical2 !== "__doctor__" ? { conversationId: canonical2, hostBound } : unavailable2;
+    return validId2(canonical2) && canonical2 !== "__doctor__" ? { conversationId: canonical2, hostBound } : unavailable3;
   }
   let bound;
   try {
     bound = resolveMcpBinding(shadowDir, args, metaRecord);
   } catch {
-    return unavailable2;
+    return unavailable3;
   }
-  if (!bound) return unavailable2;
+  if (!bound) return unavailable3;
   const canonical = store.resolveCanonicalSessionId(bound);
-  return validId2(canonical) && canonical !== "__doctor__" ? { conversationId: canonical, hostBound: true } : unavailable2;
+  return validId2(canonical) && canonical !== "__doctor__" ? { conversationId: canonical, hostBound: true } : unavailable3;
 }
 var activeFoldFlights = /* @__PURE__ */ new WeakMap();
 function projectedGroups(json) {
@@ -35592,7 +36890,7 @@ function correctionSurfaceHash(groups, callId, normalized = true) {
   const fps = visible.flatMap((group) => normalized ? group.eventFps ?? group.msgFps : group.msgFps);
   return (normalized ? "v2:" : "") + contentHash(fps.join(","));
 }
-function hasPendingCorrection(store, conversationId, groups, active2) {
+function hasPendingCorrection(store, conversationId, groups, active2, attachment) {
   let busy = false;
   for (const pending of store.listUnboundStageFolds(conversationId)) {
     if (!pending.stageTitle.startsWith("correction:")) continue;
@@ -35602,7 +36900,7 @@ function hasPendingCorrection(store, conversationId, groups, active2) {
     } catch {
     }
     const matches2 = plan?.receiptSurfaceHash ? plan.receiptSurfaceHash === correctionSurfaceHash(groups, plan.receiptCallId, plan.receiptSurfaceHash.startsWith("v2:")) : plan?.receiptUserHash === issuingUserHash(groups) && groups.some((group) => group.id === plan?.startId);
-    if (active2 && plan?.append && matches2) {
+    if (active2 && plan?.append && matches2 && (!plan.receiptAttachment || plan.receiptAttachment === attachment)) {
       busy = true;
     } else {
       store.markStageFoldBound(pending.foldId);
@@ -35779,6 +37077,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
       flights.set(activeConv, flight);
       try {
         const expected2 = sess.penroStateJson;
+        const attachment = sessionAttachment(store, activeConv);
         const bridge = sess.gatewayActiveUntil > Date.now();
         const next = hydratePenroRuntime(sessionSettings, void 0, sessionSettings.contextWindow, void 0, expected2);
         let validated = false;
@@ -35787,7 +37086,8 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
             store,
             activeConv,
             groups,
-            bridge && sessionSettings.preset === "experimental"
+            bridge && sessionSettings.preset === "experimental",
+            attachment
           );
           const { plans, staged, correction, reply } = await executeFold(
             action,
@@ -35813,7 +37113,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
             receiptAction: action,
             receiptFingerprint,
             receiptUserHash,
-            ...correction ? { receiptSurfaceHash: correctionSurfaceHash(groups, receiptCallId) } : {}
+            ...correction ? { receiptAttachment: attachment, receiptSurfaceHash: correctionSurfaceHash(groups, receiptCallId) } : {}
           }));
           const foldId2 = correction?.compactionId ?? plans[0]?.compactionId;
           const pending = bridge && foldId2 ? {
@@ -35840,6 +37140,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
             }
           }));
           throwIfExecutionAborted(exec);
+          if (sessionAttachment(store, activeConv) !== attachment) throw Error("Session busy");
           const currentSettings = effectiveSessionSettings(settings, activeConv);
           if (paused(currentSettings) || currentSettings.preset !== sessionSettings.preset) {
             throw Error("Live Compact session settings changed");
@@ -35871,7 +37172,7 @@ async function executeUpstreamContextTool(actionRaw, args, store, settings = loa
           const aborted = exec?.aborted || exec?.signal?.aborted || err?.name === "AbortError";
           const fresh = store.getSessionState(activeConv, sessionSettings.mode);
           const lostRace = validated && err instanceof Error && err.message === "Session busy";
-          if (!aborted && !lostRace && !flight.concurrent && fresh.penroStateJson === expected2) {
+          if (!aborted && !lostRace && !flight.concurrent && fresh.penroStateJson === expected2 && sessionAttachment(store, activeConv) === attachment) {
             if (validated) {
               recordArchiveRejection(penro);
             } else {
@@ -36167,7 +37468,7 @@ async function runMcpServer(bridge) {
 
 // src/bridge/scoped.ts
 import { spawn as spawn5 } from "node:child_process";
-import { readFileSync as readFileSync5 } from "node:fs";
+import { readFileSync as readFileSync6 } from "node:fs";
 import { setTimeout as delay5 } from "node:timers/promises";
 
 // src/bridge/clients.ts
@@ -36359,7 +37660,7 @@ function startMcpBridge(settings) {
       });
       if (signal.aborted || processExists(owner)) continue;
       try {
-        const saved = JSON.parse(readFileSync5(record2, "utf8"));
+        const saved = JSON.parse(readFileSync6(record2, "utf8"));
         if (saved.instance !== client.instance || saved.port !== client.port) return;
         owner = saved.pid;
         if (processExists(owner)) continue;
@@ -36548,6 +37849,9 @@ if (!isMainThread2 && workerData4?.role === "agy-live-compact-bridge") {
 } else if (!isMainThread2 && workerData4?.role === "agy-live-compact-planner") {
   preferFastWindowsAcl();
   await runPlanningWorker();
+} else if (!isMainThread2 && workerData4?.role === "agy-live-compact-ingress") {
+  preferFastWindowsAcl();
+  parentPort3.postMessage(await runIngressWorker(workerData4.input));
 } else if (isDirectEntry) {
   main().catch((error) => {
     const message = error instanceof SyntaxError || error.code === "ERR_INVALID_URL" ? "Check Bridge settings, upstream addresses and routing backup" : error.message;

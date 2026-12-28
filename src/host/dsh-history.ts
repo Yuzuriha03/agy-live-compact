@@ -30,6 +30,7 @@ export function recordReplacement(
   bindStats(stats, session);
   recordNativeCompaction(stats, session);
   state.nativeReplacement = { count: stats.nativeCompactions, ...event };
+  state.afterCompact = { state: "pending" };
   return stats.nativeCompactions;
 }
 

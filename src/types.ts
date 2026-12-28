@@ -43,6 +43,7 @@ export interface LiveCompactSettings {
     thresholdRatio?: number;
     headroomTokens?: number;
     maxTokens?: number;
+    minSummaryTokens?: number;
     retainTokens?: number;
     retainRatio?: number;
     retainTail?: boolean;
@@ -50,6 +51,7 @@ export interface LiveCompactSettings {
   headroomTokens: number;
   implicitHeadroomTokens?: boolean;
   maxTokens?: number;
+  minSummaryTokens?: number;
   retainTail?: boolean;
   retainTokens: number;
   retainRatio?: number;
@@ -70,6 +72,10 @@ export interface LiveCompactSettings {
 }
 
 export interface HookCommonInput {
+  origin?: string;
+  isSubagent?: boolean;
+  subagentName?: string;
+  isSeeded?: boolean;
   lastUserInput?: string;
   conversationId?: string;
   rootConversationId?: string;
@@ -129,9 +135,21 @@ export interface ProgressAnchor {
   archives?: string[];
 }
 
+export interface StepReading {
+  state: "pending" | "observed" | "absent" | "unavailable" | "inherited";
+  instructions?: boolean;
+  skills?: boolean;
+  cacheReadTokens?: number | null;
+  measuredPromptTokens?: number | null;
+}
+
 // Updated independently from the request planner. A late Bridge response
 // must never overwrite a newly saved anchor or rearm a delivered notice.
 export interface CheckpointState {
+  firstStep?: StepReading;
+  afterCompact?: StepReading;
+  parentAgent?: { id: string; createdAt: number; seeded: boolean };
+  childAgents?: Array<{ id: string; name?: string; createdAt: number }>;
   requestSavings?: {
     usd: number | null;
     // Operations before this boundary are already in the opening balance.
@@ -251,10 +269,12 @@ export interface SpineCutRecord {
 }
 
 export interface CommittedFoldSpanPlan {
+  foldTokenDelta?: number;
   /** A correction is appended after the matching tool receipt, never substituted in place. */
   append?: boolean;
   isDeleted?: boolean;
   receiptCallId?: string;
+  receiptAttachment?: string;
   receiptAction?: string;
   receiptFingerprint?: string;
   receiptUserHash?: string;

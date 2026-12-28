@@ -231,6 +231,11 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
   .disable-row { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 10px; }
   .disable-row .hint { flex: 1 1 16em; }
   #session-preview { margin-top: 12px; }
+  #step-cache dd { overflow-wrap: anywhere; }
+  #agent-cache { margin-top: 12px; }
+  #agent-cache .layers { margin-block: 4px; }
+  #agent-samples { max-height: 180px; overflow: auto; }
+  #agent-samples th { overflow-wrap: anywhere; }
   #freeze-confirmation { margin-top: 10px; padding: 12px; background: var(--field); border-radius: var(--radius); }
   #freeze-confirmation .controls-row { margin-top: 8px; }
   .layers { margin-top: 16px; width: 100%; border-collapse: collapse; font-size: var(--small); }
@@ -356,6 +361,7 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
         </div>
       </div>
       <p id="session-preview" class="hint" role="status" hidden></p>
+      <button id="read-history" type="button" class="quiet" data-i18n="refreshStatus" hidden></button>
       <div id="freeze-confirmation" role="group" aria-labelledby="freeze-prompt" hidden>
         <p id="freeze-prompt" data-i18n="freezePrompt"></p>
         <div class="controls-row">
@@ -396,6 +402,20 @@ export function sessionPanel(viewId: string, hasBridge: boolean): string {
           <dd class="window-meter"><progress id="window-usage" aria-labelledby="window-label" hidden></progress></dd>
         </div>
       </dl>
+      <dl class="stats" id="step-cache" hidden>
+        <div id="first-cache-row"><dt data-i18n="prefixCache"></dt><dd id="first-cache"></dd></div>
+        <div id="compact-cache-row"><dt data-i18n="afterCompact"></dt><dd id="compact-cache"></dd></div>
+      </dl>
+      <details id="agent-cache" hidden>
+        <summary><span data-i18n="childCache"></span><span class="summary-note" id="child-total"></span></summary>
+        <div id="agent-samples">
+          <table class="layers">
+            <thead><tr><th data-i18n="childCache"></th><th data-i18n="prefixCache"></th></tr></thead>
+            <tbody id="child-rows"></tbody>
+          </table>
+        </div>
+        <button type="button" class="quiet" id="refresh-children" data-i18n="refreshList"></button>
+      </details>
       <table class="layers">
         <caption id="stat-scope"></caption>
         <thead><tr>
@@ -1144,13 +1164,56 @@ function showFreezeConfirmation(show) {
   if (show) cancelFreeze.focus();
 }
 
+let childSnapshot;
+function sampleText(receipt) {
+  const sample = receipt?.state === "observed" && reading(receipt);
+  if (sample) return sample.rate + " · " + formatInteger(sample.read) + " / " + formatInteger(sample.input);
+  if (receipt?.state === "inherited") return t("childInherited");
+  if (receipt?.state === "pending") return t("cachePending");
+  if (receipt?.state === "absent") return t("prefixAbsent");
+  return t("prefixUnreported");
+}
+
+function renderCache(data) {
+  $("step-cache").hidden = !data.firstStepPrefix && !data.afterCompact;
+  $("first-cache-row").hidden = !data.firstStepPrefix;
+  $("compact-cache-row").hidden = !data.afterCompact;
+  $("first-cache").textContent = sampleText(data.firstStepPrefix);
+  $("compact-cache").textContent = sampleText(data.afterCompact);
+  const childCount = data.childCount;
+  const group = $("agent-cache");
+  group.hidden = !Number.isSafeInteger(childCount) || childCount < 1;
+  if (group.hidden) { childSnapshot = undefined; group.open = false; return; }
+  const rows = $("child-rows");
+  rows.replaceChildren();
+  $("child-total").textContent = formatInteger(childCount);
+  if (!group.open || childSnapshot?.length !== childCount) return;
+  let read = 0, input = 0, measured = 0;
+  for (const [index, child] of childSnapshot.entries()) {
+    const sample = child?.state === "observed" && (child.instructions || child.skills) && reading(child);
+    if (sample) { read += sample.read; input += sample.input; measured++; }
+    const row = document.createElement("tr");
+    const name = document.createElement("th");
+    name.scope = "row";
+    name.dir = "auto";
+    name.textContent = child?.name || formatInteger(index + 1);
+    const value = document.createElement("td");
+    value.textContent = sampleText(child);
+    row.append(name, value);
+    rows.append(row);
+  }
+  const total = reading({ cacheReadTokens: read, measuredPromptTokens: input });
+  $("child-total").textContent = measured + " / " + childCount + (total ? " · " + total.rate + " · " + total.pair : "");
+}
+
 function renderStatus() {
   detail.hidden = !selectedId || statusData?.managed === false;
   if (statusData?.managed === false) {
     showFreezeConfirmation(false);
     return;
   }
-  const preview = statusData?.restoring === true || statusData?.cold === true;
+  const readOnly = statusData?.readOnly === true;
+  const preview = statusData?.restoring === true || (statusData?.cold === true && !readOnly);
   const previewKey = statusData?.restoring ? "restoring" : "cold";
   if (!statusData || statusData.frozen || writeInFlight || !panelOpen || preview) showFreezeConfirmation(false);
   const stopped = !!statusData?.frozen || statusData?.enabled === false;
@@ -1169,21 +1232,25 @@ function renderStatus() {
   const busy = !!writeInFlight, usable = !preview && !!statusData && statusData.sessionId === selectedId;
   const disabled = usable && statusData.enabled === false;
   $("session-data").hidden = !usable;
+  $("session-advanced").hidden = readOnly;
+  $("read-history").hidden = !preview || !statusData?.inspectStored;
+  $("read-history").disabled = !!readInFlight;
+  if (usable) renderCache(statusData);
   $("session-preview").hidden = !preview;
   $("session-preview").textContent = preview ? t(previewKey + "Hint") : "";
-  sessionToggle.hidden = !disabled;
+  sessionToggle.hidden = !disabled || readOnly;
   sessionToggle.disabled = !connected || !disabled || busy;
   sessionToggle.setAttribute("aria-label", sessionToggle.textContent + " · " + selectedId);
   $("disable-row").hidden = !usable || disabled;
   disableSession.disabled = !connected || !usable || disabled || busy;
   disableSession.setAttribute("aria-label", t("disableSession") + " · " + selectedId);
-  freezeButton.hidden = preview;
+  freezeButton.hidden = preview || readOnly;
   freezeButton.dataset.frozen = String(usable && statusData.frozen);
   freezeButton.disabled = !connected || !usable || busy;
   refreshStatusButton.disabled = !connected || busy || !!readInFlight;
   freezeButton.textContent = t(usable ? (statusData.frozen ? "resume" : "freeze") : "loading");
   freezeButton.setAttribute("aria-label", freezeButton.textContent + " · " + selectedId);
-  stateBadge.textContent = preview ? t(previewKey) : usable
+  stateBadge.textContent = readOnly ? t("cold") : preview ? t(previewKey) : usable
     ? t(disabled ? "off" : "on") + " · " + t(statusData.frozen ? "frozen" : "notFrozen")
     : t("loading");
   stateBadge.dataset.frozen = String(usable && stopped);
@@ -1242,6 +1309,8 @@ function selectSession(sessionId) {
     clearError(); void fetchStatus(); return;
   }
   selectedId = sessionId;
+  childSnapshot = undefined;
+  $("agent-cache").open = false;
   $("session-advanced").open = false;
   targetEpoch += 1; statusGeneration += 1;
   readInFlight = null; writeInFlight = null; statusData = null;
@@ -1288,12 +1357,12 @@ function acceptStatus(next, request) {
   }
 }
 
-async function fetchStatus() {
+async function fetchStatus(details = false) {
   if (!connected || !selectedId || writeInFlight || readInFlight || document.hidden) return;
   const req = { id: selectedId, epoch: targetEpoch, gen: ++statusGeneration, prefRevision };
   readInFlight = req; renderStatus();
   try {
-    const result = await callTool({ viewId, sessionId: req.id, action: "status" });
+    const result = await callTool({ viewId, sessionId: req.id, action: "status", ...(details && { details: true }) });
     if (readInFlight !== req || req.epoch !== targetEpoch || req.id !== selectedId || req.gen !== statusGeneration) return;
     const next = result?.isError ? null : parseStatus(result?.structuredContent, req.id);
     if (!next) {
@@ -1303,6 +1372,8 @@ async function fetchStatus() {
     }
     if (!statusData || statusData.enabled !== next.enabled || statusData.frozen !== next.frozen || statusData.preset !== next.preset ||
         notices.get(feedback)?.key === "refreshing") report("");
+    if (details && Array.isArray(next.children)) childSnapshot = next.children;
+    if (!details && next.cold && statusData?.readOnly) return;
     acceptStatus(next, req);
     clearError();
   } catch {
@@ -1441,7 +1512,7 @@ reloadAdvancedButton.addEventListener("click", event => {
 });
 refreshSessionsButton.addEventListener("click", event => { if (event.isTrusted && connected) void loadSessions(false); });
 refreshStatusButton.addEventListener("click", event => {
-  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(); }
+  if (event.isTrusted && connected && selectedId) { clearError(); report("refreshing"); void fetchStatus(!!statusData?.readOnly); }
 });
 sessionToggle.addEventListener("click", event => {
   if (event.isTrusted && statusData?.enabled === false) void sendAction("enable");
@@ -1474,6 +1545,14 @@ for (const button of presetButtons) {
     if (!event.isTrusted || !connected || !statusData || writeInFlight || document.hidden) return;
     const preset = button.dataset.preset;
     if (statusData.preset !== preset || statusData.presetOverride === false) void sendAction("preset", preset);
+  });
+}
+$("agent-cache").addEventListener("toggle", () => {
+  if ($("agent-cache").open && !document.hidden && panelOpen) void fetchStatus(true);
+});
+for (const id of ["refresh-children", "read-history"]) {
+  $(id).addEventListener("click", event => {
+    if (event.isTrusted) void fetchStatus(true);
   });
 }
 function pollStatus(recoverOwnership) {

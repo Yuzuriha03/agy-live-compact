@@ -41,7 +41,7 @@ import {
 import { captureThunderPrefix, compactSummaryHistory, detectNativeCompaction, prepareThunder, restoreSummaryHistory } from "../host/thunder.js";
 import { applyBridgeIngress } from "../host/bridge-ingress.js";
 import { captureBridgeResults } from "../host/raw-results.js";
-import { applyLocalPrune, generateStageFoldNotice, locateFoldEvents, recordL3Diagnostics } from "../host/penro-session.js";
+import { applyLocalPrune, generateStageFoldNotice, locateFoldEvents, recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
 import { bindRequestGuard, requestGuard, resolveRequestEngine, updateRequestGuard } from "../host/route.js";
 import { rawCallBinding } from "../economics/penro-ingress.js";
 import type { RequestSavings } from "../economics/request-savings.js";
@@ -495,6 +495,10 @@ function bindPendingStageFoldsInWorking(
     // invocation and its result to different Gemini indexes.
     const { receiptCallId, receiptAction, receiptFingerprint, receiptUserHash, receiptSurfaceHash } = plans[0] ?? {};
     const correction = plans.some(plan => plan.append);
+    if (correction && plans[0]?.receiptAttachment && plans[0].receiptAttachment !== sessionAttachment(store, conversationKey)) {
+      store.markStageFoldBound(pending.foldId);
+      continue;
+    }
     // Some hosts echo only the action. Check all supplied arguments on a
     // mirrored call as well as on the eventual invocation/receipt pair.
     function matchesInvocation(call: NonNullable<GeminiPart["functionCall"]>) {
@@ -673,6 +677,7 @@ function bindPendingStageFoldsInWorking(
         continue;
       }
       const cutRecsToRecord: Array<SpineCutRecord> = [];
+      let growth = 0;
       const next = working.slice();
 
       for (const { pl, sIdx, eIdx } of located) {
@@ -684,6 +689,8 @@ function bindPendingStageFoldsInWorking(
         if (!correction) replacement.push(...span.filter(isFoldReminder));
         const beforeTok = correction ? 0 : span.reduce((s, m) => s + estimateContentTokens(m), 0);
         const afterTok = replacement.reduce((s, m) => s + estimateContentTokens(m), 0);
+        const delta = correction ? 0 : Number.isSafeInteger(pl.foldTokenDelta) ? pl.foldTokenDelta! : beforeTok - afterTok;
+        if (delta < 0) growth -= delta;
         const suffixTok = next.slice(end + 1).reduce((s, m) => s + estimateContentTokens(m), 0);
         // Multi-range commits replay in descending order. Each record sees
         // the replacements of the preceding records in the same batch.
@@ -698,7 +705,7 @@ function bindPendingStageFoldsInWorking(
           cutSpanHash,
           cardText: pl.checkpointText,
           pointerOnly: false,
-          savedTokens: Math.max(0, beforeTok - afterTok),
+          savedTokens: Math.max(0, delta),
           rewriteTokens: afterTok + suffixTok,
           triggerType: "stage-fold",
           stepEndSeq: end,
@@ -710,6 +717,14 @@ function bindPendingStageFoldsInWorking(
         if (correction) next.splice(end + 1, 0, ...replacement);
         else next.splice(sIdx, end - sIdx + 1, ...replacement);
         cutRecsToRecord.push(cutRec);
+      }
+      // The store and old readers expect nonnegative individual rows. Settle
+      // signed DSH deltas once per tool call, before any history pagination.
+      for (const row of cutRecsToRecord) {
+        if (!growth) break;
+        const absorbed = Math.min(growth, row.savedTokens);
+        row.savedTokens -= absorbed;
+        growth -= absorbed;
       }
       store.bindStageFold(pending.foldId, cutRecsToRecord);
       working.splice(0, working.length, ...next);
@@ -917,6 +932,7 @@ function selectNewestGeminiChunk(
 }
 
 export interface LocalCutOutcome {
+  firstStepInstructions?: boolean;
   payload: DualProtocolGeminiPayload;
   requestFingerprint?: string;
   checkpointId?: string;
@@ -1120,6 +1136,11 @@ export function applyGeminiLocalCuts(
   const detection = detectNativeCompaction(payload);
   const auxiliary = detection.kind === "native-compaction" || payload.requestType === "checkpoint";
   const attachment = leaseOwner?.instance ?? "direct";
+  function checkAttachment() {
+    if (!leaseOwner) return;
+    signal?.throwIfAborted();
+    if (sessionAttachment(store, conversationKey) !== attachment) throw Error("Superseded Bridge attachment");
+  }
   const previousAttachment = auxiliary ? undefined
     : recordL3Diagnostics(store, conversationKey, { requests: 1 }, attachment);
   // A Hook may have issued the notice for this very HTTP generation.
@@ -1129,6 +1150,7 @@ export function applyGeminiLocalCuts(
     penro.grant = null;
     penro.deferredGrant = undefined;
     penro.noticeFingerprint = undefined;
+    penro.foldRejections = undefined;
   }
   if (paused) {
     const reason = settings.enabled === false ? "session-disabled" : "frozen";
@@ -1335,7 +1357,11 @@ export function applyGeminiLocalCuts(
       working, conversationKey, Boolean(store.getForkLineage(conversationKey)), fingerprintContent, signal,
     );
   }
-  if (!guard) replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
+  const reordered = !guard && replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
+  const firstStepInstructions = !penro.steps && !working.some(message => message.role === "model") &&
+    working.filter(isRealUserPrompt).length === 1 && !store.getForkLineage(conversationKey)
+    ? reordered || (isStablePrefix(working[0]!) && working.findIndex(isRealUserPrompt) > 0)
+    : undefined;
 
   // Identify delayed prefixes before a summary can reset either cursor.
   const fingerprints = working.map(fingerprintContent);
@@ -1484,6 +1510,7 @@ export function applyGeminiLocalCuts(
     newCuts: number,
     skipReason?: string
   ): LocalCutOutcome => {
+    checkAttachment();
     if (completedTurn && !guard && settings.localCut) sess.prevMeasuredTokens = currentTokens;
     if (trailing.length) working = working.concat(trailing);
     const afterCutTokens = currentTokens + surfaceTokens(trailing);
@@ -1524,6 +1551,7 @@ export function applyGeminiLocalCuts(
 
     return {
       payload: replacePayloadContents(payload, env.isCodeAssistV1Internal, outgoingContents),
+      firstStepInstructions,
       requestFingerprint: wireFingerprint,
       conversationKey,
       activeModel,
@@ -1667,6 +1695,7 @@ export function applyGeminiLocalCuts(
       stepEndSeq: chunk.endIdx,
       createdAt: nowMs,
     };
+    checkAttachment();
     const atomic = store.saveCutWithBlobs(record, blobs);
 
     if (!atomic.ok) {

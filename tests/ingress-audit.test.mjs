@@ -28,6 +28,25 @@ function hook(dir, payload) {
   return JSON.parse(run.stdout.trim() || "{}");
 }
 
+test("an oversized Hook result is only replaced after a confirmed immutable save", async t => {
+  const dir = tempDir(t);
+  const conversationId = "large-ingress";
+  const input = {
+    conversationId, stepIdx: 2, toolCall: { id: "large", name: "run_command", args: { command: "build" } },
+    result: "long tool output\n".repeat(15000),
+  };
+  const accepted = hook(dir, input);
+  assert.match(accepted.overwriteResult, /shadow:ingress:large/);
+  const store = await app.openSpineStore(dir);
+  try {
+    assert.equal(store.getScopedBlob("ingress:large", conversationId, false).rawText, input.result);
+    assert.deepEqual(hook(dir, { ...input, result: input.result + "changed" }), {});
+    assert.equal(store.getScopedBlob("ingress:large", conversationId, false).rawText, input.result);
+  } finally {
+    store.close();
+  }
+});
+
 function transcript(dir, rows, fullRows) {
   const main = path.join(dir, "transcript.jsonl");
   fs.writeFileSync(main, rows.map(row => JSON.stringify(row)).join("\n") + "\n", "utf8");

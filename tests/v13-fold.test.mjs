@@ -244,6 +244,25 @@ test("v13 text:null fold binds a minimal <live_compact_deleted/> [shadow:fold:..
   assert.equal(catalog.isError, undefined, catalog.text);
 });
 
+test("nonadjacent summary growth offsets savings in the same committed fold", async t => {
+  const fx = await twoSummaryFixture(t);
+  const { id, base, summaries } = fx;
+  const changes = [
+    { start_id: summaries[0].id, text: null },
+    { start_id: summaries[1].id, text: "constraint omega\n".repeat(1240) },
+  ];
+  const result = await fx.foldCall(id, "replace", { changes }, "merge-growth");
+  assert.equal(result.isError, undefined, result.text);
+  const plans = JSON.parse(fx.store.listUnboundStageFolds(id)[0].plansJson);
+  assert.ok(plans.some(p => p.foldTokenDelta < 0) && plans.some(p => p.foldTokenDelta > 0));
+  const net = plans.reduce((sum, plan) => sum + plan.foldTokenDelta, 0);
+  const bound = fx.bind(id, base, "merge-growth", "replace", { changes }, result);
+  assert.equal(bound.stageFoldsBound, 2);
+  assert.equal(fx.store.listCuts(id).reduce((sum, cut) => sum + cut.savedTokens, 0), net);
+  assert.equal(fx.bind(id, base, "merge-growth", "replace", { changes }, result).replayedCuts, 2);
+  assert.equal(fx.store.listCuts(id).reduce((sum, cut) => sum + cut.savedTokens, 0), net);
+});
+
 test("v13 nonadjacent summary merge with text:null links deleted evidence from reconciled survivor and preserves skipped work", async (t) => {
   const fx = await twoSummaryFixture(t);
   const { id, base, summaries } = fx;
@@ -319,6 +338,24 @@ test("v13 settings.frozen suppresses notices and rejects fold with settings.pres
   );
   assert.equal(frozenFold.isError, true);
   assert.match(frozenFold.text, /frozen/i);
+});
+
+test("a pending correction cannot follow a new Bridge owner on an identical surface", async t => {
+  const fx = await twoSummaryFixture(t, { settings: { preset: "experimental", frozen: false } });
+  const { id, base, summaries, settings, store } = fx;
+  const change = { start_id: summaries[0].id, text: "This pending change belongs to the original owner.", correction: true };
+  const args = { changes: [change] };
+  const reply = await fx.foldCall(id, "fold", args, "old-owner");
+  assert.equal(JSON.parse(reply.text).pending, true);
+  const contents = [
+    ...base, modelCalls("old-owner", CONTEXT_TOOL, { action: "fold", ...args }),
+    toolReply("old-owner", CONTEXT_TOOL, { output: reply.text }),
+  ];
+  const result = applyGeminiLocalCuts({ conversation_id: id, model: "gemini-2.5-pro", contents },
+    settings, store, "", Date.now(), undefined, { pid: process.pid, instance: "new-owner" });
+  assert.equal(result.stageFoldsBound, 0);
+  assert.equal(store.listUnboundStageFolds(id).length, 0);
+  assert.ok(!result.payload.contents.some(message => checkpointText(message).includes("Correction to " + change.start_id)));
 });
 
 test("v13 experimental correction appends after matching receipt on wire and preserves the source summary", async (t) => {

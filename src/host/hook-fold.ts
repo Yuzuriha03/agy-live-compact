@@ -588,6 +588,7 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
       runtime.grant = null;
       runtime.deferredGrant = undefined;
       runtime.noticeFingerprint = undefined;
+      runtime.foldRejections = undefined;
     }
     const diagnostics = { evaluations: 0 };
     const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics);

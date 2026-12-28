@@ -58,6 +58,7 @@ const sessionControl = {
     properties: {
       viewId: { type: "string" }, sessionId: { type: "string" },
       action: { type: "string", enum: [...SESSION_ACTIONS, "preferences"] },
+      details: { type: "boolean" },
       revision: { type: "string" }, changes: { type: "object" },
       preset: { type: "string", enum: ["latest", "vnext", "paper-v1", "experimental", "inherit"] },
     },
@@ -134,13 +135,15 @@ export class BridgeApp {
       }
       if (typeof args.sessionId !== "string" || typeof args.action !== "string" ||
           !SESSION_ACTIONS.includes(args.action) ||
+          (args.details !== undefined && (args.action !== "status" || typeof args.details !== "boolean")) ||
           (args.action === "preset" ? typeof args.preset !== "string" : args.preset !== undefined) ||
-          keys.some(key => !["viewId", "sessionId", "action", "preset"].includes(key))) {
+          keys.some(key => !["viewId", "sessionId", "action", "preset", "details"].includes(key))) {
         return toolError("会话操作无效。");
       }
       try {
         const state = await applySessionControl(
-          store, loadSettings(), args.sessionId, args.action, args.preset as string | undefined, { dock: true },
+          store, loadSettings(), args.sessionId, args.action, args.preset as string | undefined,
+          { dock: true, details: args.details === true },
         );
         return { structuredContent: state, content: [{ type: "text", text: resource.title }] };
       } catch {

@@ -23,7 +23,7 @@ const meter = readFileSync(path.join(upstream, "token-meter/estimate.js"));
 if (createHash("sha256").update(meter).digest("hex") !== manifest.tokenMeter.sha256) {
   throw Error("Token meter source differs from the pinned DSH package");
 }
-for (const [file, expected] of Object.entries(manifest.files)) {
+for (const [file, expected] of Object.entries({ ...manifest.files, ...manifest.resources })) {
   const bytes = readFileSync(path.join(upstream, file));
   const hash = createHash("sha1").update("blob " + bytes.length + "\0").update(bytes).digest("hex");
   if (hash !== expected) {

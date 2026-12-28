@@ -40,8 +40,9 @@ function clientSettings(file) {
   // Embed the original names as a closed scope in the panel. A bundler
   // can rename module bindings, so serializing one bundled function loses
   // its references to the other validators.
-  const script = "const { checkRoutes, parseSetting } = (() => {\n" + bindings +
-    "\nreturn { checkRoutes, parseSetting };\n})();";
+  const readings = ["firstStepRate", "reading"].map(name => functionBody(body, name).parent.getText()).join("\n");
+  const script = "const { checkRoutes, parseSetting, reading } = (() => {\n" + bindings + "\n" + readings +
+    "\nreturn { checkRoutes, parseSetting, reading };\n})();";
   return bindings + "\nexport { GROUPS, OPTIONS, BOOLEAN_DEFAULTS, SELECT_DEFAULTS, NUMBER_MIN, readRoutes, checkRoutes, parseSetting };" +
     "\nexport const settingScript = " + JSON.stringify(script) + ";";
 }
@@ -70,11 +71,11 @@ function sessionControls(file) {
   const state = unique(body, variable("state"), "session state");
   return file.text + "\nexport { applyControls };\n" +
     "export function controlSnapshot(engine, agent, controller, { dock, sessionTotals }) {\n" +
-    [state, ...statements].map(node => node.getText()).join("\n") + "\n}";
+    [state, unique(body, variable("session"), "status session"), ...statements].map(node => node.getText()).join("\n") + "\n}";
 }
 
 function observeIngress(file) {
-  const body = functionBody(file, "offload");
+  const body = functionBody(file, "prepareOffload");
   const candidate = unique(body, variable("candidate"), "pressure candidate");
   if (candidate.parent !== body) throw Error("Unexpected DSH ingress scope");
   // Observe the actual decision once. A Hook without a priced request

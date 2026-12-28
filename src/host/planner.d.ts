@@ -20,6 +20,7 @@ declare module "*/upstream/penro-host.js" {
 }
 
 declare module "dsh:planner" {
+  export function firstStepKind(message: unknown): string | undefined;
   export function officialSummaryPlan(tokens: number, window: number): { preSlim: boolean; retryEligible: boolean };
   export function orderFirstStep<M>(
     engine: object, event: { agent: object; messages: M[]; signal?: AbortSignal },
@@ -72,7 +73,7 @@ declare module "dsh:planner" {
     tryMidTurnCut(event: object, revision: number): void | Promise<void>;
     finishTurn(agent: object, events: unknown[], options: object): boolean | null | Promise<boolean | null>;
   };
-  export function reserveStep(session: { id: string }, phase: "mid-turn" | "turn-end", seq: number):
+  export function reserveStep(session: { id: string }, phase: "mid-turn" | "turn-end", seq: number, owner: object):
     { committed: boolean; finish(): void } | null;
   type Todo = { index: number; open: boolean };
   export function visibleTodoUpdates(session: unknown, nodes: number[]): Todo[];

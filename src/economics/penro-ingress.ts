@@ -280,6 +280,7 @@ export interface IngressDecision {
 }
 
 export interface IngressInput {
+  current?: () => boolean;
   callId: string;
   hookStepIdx?: number;
   resultPositions?: readonly number[];
@@ -443,10 +444,13 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
   const session = {
     id: sessionState.conversationId,
     seq: input.session?.seq,
+    stage: (target: string, text: string, lengths: number[], extra?: { resultFrom?: number }) =>
+      engine.stage(target, text, lengths, extra),
     snapshotEvents: () => outerDispatches,
   };
   const pressure = settings.auto !== false && runtime.appendOnly && input.guardedPressure;
   const engine = {
+    current: input.current ?? (() => true),
     observeIngress(threshold, read, ptcSearch, large) {
       result.thresholdTokens = threshold;
       if (read) result.readLike = true;
@@ -455,7 +459,7 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
     },
     config: { auto: settings.auto !== false },
     appendOnlyGuard: () => runtime.appendOnly,
-    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure && pressure.used() }) } },
+    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure ? pressure.used() : sessionState.totalTokensEst }) } },
     avoidsGuardedPressure: bindGuardedPressure((_agent, _config, request) =>
       pressure && request === pressure ? pressure.limit : 0),
     stage(target, text, lengths, extra) {
@@ -505,7 +509,8 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
       isRecallTool(toolName, toolArgs) || isToolCallSealed(runtime, {
         transport: "host-tool", callId, rootCallId: input.rootCallId, parentCallId: input.parentCallId,
       }),
-    log(_kind, details) {
+    log(_kind, details, record) {
+      record?.();
       result.savedTokens = details.ingressSavedTokens;
       if (details.reason) result.reason = details.reason;
     },
@@ -548,7 +553,7 @@ export function commitIngress(
   decision: IngressDecision,
   metadata: Record<string, unknown>
 ): boolean {
-  if (!decision.shouldArchive || !decision.previewCard) return false;
+  if (!decision.shouldArchive || !decision.previewCard || input.signal?.aborted || input.current?.() === false) return false;
   const resultFrom = nonNegativeInt(metadata.resultFrom)
     ?? nonNegativeInt(metadata.stepIdx)
     ?? decision.resultFrom;
@@ -626,7 +631,11 @@ export function commitIngress(
       savedTokens: decision.savedTokens,
     },
   });
-  if (!saved.ok) return false;
+  if (!saved.ok || input.current?.() === false) return false;
+  if (input.rawText.length > 200000) {
+    const stored = store.getScopedBlob(decision.refId, conversationId, false);
+    if (!stored || stored.sha256 !== saved.sha256 || stored.rawText !== input.rawText) return false;
+  }
   input.sessionState.archiveCount++;
   if (decision.updatedPenroJson) input.sessionState.penroStateJson = decision.updatedPenroJson;
   return true;

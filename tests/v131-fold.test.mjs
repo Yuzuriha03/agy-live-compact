@@ -45,6 +45,26 @@ async function fixture(t) {
   return { store, settings, conversationId, state, send, call, fold, ids, range, contents };
 }
 
+test("ignored fold invitations retain upstream deadlines across Gemini replays", async t => {
+  const { state, contents, send } = await fixture(t);
+  const notices = [0];
+  for (let step = 1; step <= 15; step++) {
+    const pair = round("ignored-" + step);
+    pair[1].parts[0].functionResponse.response.output = "short evidence";
+    contents.push(...pair);
+    const notice = send().stageFoldNoticeAttached;
+    const before = state().foldRejections;
+    if (notice) notices.push(step);
+    assert.equal(send().stageFoldNoticeAttached, notice);
+    assert.deepEqual(state().foldRejections, before);
+    if (step % 5 === 1) {
+      assert.equal(before.urgentCooldown - state().steps, 4);
+      assert.equal(before.noticeCooldown - state().steps, [8, 16, 32][Math.floor(step / 5)]);
+    }
+  }
+  assert.deepEqual(notices, [0, 5, 10, 15]);
+});
+
 test("v132 L3 counts requests, evaluations, notices, submissions and bound entries per attachment", async t => {
   const { store, settings, conversationId, contents, ids, call } = await fixture(t);
   const other = await openSpineStore(settings.shadowDir);
@@ -240,10 +260,10 @@ test("#158 synthetic recall suppresses notices across route switches", async t =
 test("a projected unfinished tool cannot be replaced with an unrelated MCP invocation", async t => {
   const { store, conversationId, state, contents, send, call, fold } = await fixture(t);
   contents.push(round("still-running")[0]);
-  assert.equal(send().stageFoldNoticeAttached, true);
+  assert.equal(send().stageFoldNoticeAttached, false, "upstream waits for the unfinished tool before another notice");
   const found = await call("find", { queries: ["report evidence"] }, { transport: "host-tool", callId: "other" });
   assert.equal(found.isError, undefined, found.text);
-  assert.equal(state().grant.retryStepFp, undefined);
+  assert.equal(state().grant, null);
   const result = await fold({}, { transport: "host-tool", callId: "separate-fold" });
   assert.equal(result.text, "Fold must be called alone");
   assert.equal(store.listUnboundStageFolds(conversationId).length, 0);

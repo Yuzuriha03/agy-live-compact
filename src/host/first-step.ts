@@ -1,11 +1,26 @@
-import { createUserMessage, orderFirstStep } from "dsh:planner";
+import { createUserMessage, firstStepKind, orderFirstStep } from "dsh:planner";
+import { firstStepFromHistory, observeNativeStep, observePrompt } from "../upstream/penro-history.js";
+import { prefixInspector } from "../upstream/penro-subagents.js";
+import { hasExplicitSubagentSignal } from "./fork-lineage.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
 import { isHostSystemEnvelopeOnly } from "../economics/penro-fold.js";
 import type { FirstStepPrefixCommit } from "../economics/penro-estimators.js";
-import type { GeminiContent } from "../types.js";
+import type { CheckpointState, GeminiContent, HookCommonInput, StepReading } from "../types.js";
 
 export function isStablePrefix(message: GeminiContent): boolean {
   return isHostSystemEnvelopeOnly(message) &&
     message.parts[0]?.text?.trimStart().startsWith("<SYSTEM_MESSAGE>") === true;
+}
+
+function baseline(hostFps: string[], content: { type: string; text?: string }[]) {
+  return createUserMessage({
+    id: hostFps.join(","), content,
+    source: {
+      kind: "agent-instructions", form: "instructions", baseline: true,
+      baselineIdentity: hostFps.join(","),
+      changes: hostFps.map((digest, index) => ({ action: "set", path: "contents/" + (index + 1), digest })),
+    },
+  });
 }
 
 // Gemini can split a single instruction baseline across consecutive rows.
@@ -22,15 +37,7 @@ export function firstStepCommit(
   const hostFps = stable.map(fingerprint);
   const userFp = fingerprint(rows[0]!);
   const task = createUserMessage({ id: userFp, source: { kind: "user" } });
-  const instructions = createUserMessage({
-    id: hostFps.join(","),
-    content: stable.flatMap(row => row.parts.map(part => ({ type: "text", text: part.text }))),
-    source: {
-      kind: "agent-instructions", form: "instructions", baseline: true,
-      baselineIdentity: hostFps.join(","),
-      changes: hostFps.map((digest, index) => ({ action: "set", path: "contents/" + (index + 1), digest })),
-    },
-  });
+  const instructions = baseline(hostFps, stable.flatMap(row => row.parts.map(part => ({ type: "text", text: part.text }))));
   const messages = [task, instructions];
   const engine = { standDown: () => false };
   const session = {
@@ -40,4 +47,86 @@ export function firstStepCommit(
   const agent = { session, ctx: { compaction: engine } };
   const decision = orderFirstStep(engine, { agent, messages: [task], signal }, { kind: "enter", messages });
   return decision.messages[0] === instructions ? { userFp, hostCount: stable.length, hostFps } : null;
+}
+
+// Rebuild only the first-step event kinds and their measured usage. Neither
+// prompts nor tool output belong in the session statistics or child catalog.
+function firstEvents(instructions: boolean, usage?: object) {
+  const messages = [
+    ...(instructions ? [baseline(["prefix"], [{ type: "text", text: "prefix" }])] : []),
+    createUserMessage({ id: "task", source: { kind: "user" } }),
+  ];
+  return [
+    ...messages.map((data, seq) => ({ seq, type: "user/message", surfaceOp: "append", data })),
+    { seq: messages.length, type: "assistant/message", surfaceOp: "append", data: { turn: 1, step: 1, usage } },
+  ];
+}
+
+export function recordStepUsage(
+  state: CheckpointState, usage: object | undefined, first: boolean | undefined, replacement?: number,
+) {
+  if (replacement !== undefined && state.nativeReplacement?.count !== replacement) return;
+  if (state.afterCompact?.state === "pending") {
+    const session = { seq: 0 };
+    const statsPrefix = { session: new WeakRef(session), nativeNext: 0, end: 0, afterCompact: state.afterCompact };
+    observeNativeStep({ statsPrefix }, session, { seq: 0, type: "assistant/message", surfaceOp: "append", data: { usage } });
+    state.afterCompact = statsPrefix.afterCompact;
+  } else if (first !== undefined && !state.firstStep && !state.nativeReplacement) {
+    const events = firstEvents(first, usage);
+    state.firstStep = firstStepFromHistory({
+      header: { isSeeded: false }, inheritedEventCount: 0, seq: events.length,
+    }, events, firstStepKind);
+  }
+}
+
+type Catalog = NonNullable<CheckpointState["childAgents"]>;
+
+// Only an explicit subagent Hook with a direct parent can add a catalog
+// entry. The root conversation alone cannot distinguish a nested agent.
+export function registerSubagent(store: ISpineStore, id: string, input: HookCommonInput) {
+  if (!hasExplicitSubagentSignal({ ...input })) return;
+  const parent = input.parentConversationId ?? input.parent_conversation_id ?? input._meta?.parentConversationId;
+  if (typeof parent !== "string" || !parent || parent === id || !store.hasSession(parent) ||
+      store.resolveCanonicalSessionId(parent) !== parent || store.getForkLineage(id)) return;
+  if (input.parentConversationId && input.parent_conversation_id && input.parentConversationId !== input.parent_conversation_id) return;
+  if (input._meta?.parentConversationId !== undefined && input._meta.parentConversationId !== parent) return;
+  const owner = store.updateCheckpoint(id, state =>
+    state.parentAgent ??= { id: parent, createdAt: Date.now(), seeded: input.isSeeded === true || input._meta?.isSeeded === true });
+  if (owner.id !== parent) return;
+  store.updateCheckpoint(parent, state => {
+    if (state.childAgents?.some(child => child.id === id)) return;
+    const children = new Map<string, Catalog[number]>();
+    observePrompt({ statsPrefix: { children } }, { type: "subagent/catalog", data: {
+      mode: "unknown", childId: id, name: input.subagentName ?? input._meta?.subagentName, childCreatedAt: owner.createdAt,
+    } });
+    const child = children.get(id);
+    if (child) (state.childAgents ??= []).push(child);
+  });
+}
+
+const inspect = prefixInspector(firstStepKind);
+export async function childReadings(store: ISpineStore, parent: string, children: Catalog) {
+  const sessions = {
+    get(id: string) {
+      if (store.resolveCanonicalSessionId(id) !== id || !store.hasSession(id)) return;
+      const { owner, first } = store.updateCheckpoint(id, state => ({ owner: state.parentAgent, first: state.firstStep }));
+      if (!owner || owner.id !== parent) return;
+      const events = childEvents(first);
+      return {
+        header: { id, origin: "subagent", parentSession: owner.id, createdAt: owner.createdAt, isSeeded: owner.seeded },
+        inheritedEventCount: 0, seq: events.length, snapshotEvents: () => events,
+      };
+    },
+  };
+  return inspect.children({ hostService: (name: string) => name === "sessions" ? sessions : undefined },
+    parent, new Map(children.map(row => [row.id, row])));
+}
+
+function childEvents(first?: StepReading) {
+  if (!first || first.state === "pending") return [];
+  if (first.state !== "observed" && first.state !== "absent") return [{ seq: 0, type: "turn/end" }];
+  const { cacheReadTokens, measuredPromptTokens } = first;
+  const usage = cacheReadTokens != null && measuredPromptTokens != null
+    ? { cacheReadTokens, inputTokens: measuredPromptTokens - cacheReadTokens } : undefined;
+  return firstEvents(first.instructions === true, usage);
 }

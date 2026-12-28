@@ -157,10 +157,11 @@ test("Hook receipts preserve the issuing reserve and use DSH's total-only usage 
   const model = "gemini-2.5-pro";
   const settings = { activeModel: model, contextWindow: 80000, stageFold: false, appendOnlyReasoningGuard: "off" };
   const route = { model, contextWindow: settings.contextWindow, maxTokens: 4096 };
-  const dsh = new PenroSessionController({ liveConfig: settings }, {}, {}).configure({ session: {}, options: route });
+  const session = { surface: { contentGeneration: 0 } };
+  const dsh = new PenroSessionController({ liveConfig: settings }, {}, {}).configure({ session, options: route });
   dsh.observe({ type: "assistant/message", seq: 1, data: {
-    message: { content: [] }, usage: { totalTokens: 450, outputTokens: 30 },
-  } });
+    message: { content: [], source: { model } }, usage: { totalTokens: 450, outputTokens: 30 },
+  } }, session);
   const issued = hydratePenroRuntime(settings, model, route.contextWindow, route.maxTokens);
   const toolCall = { id: "a", name: "read_file", args: { Path: "a.ts" } };
   const transcript = [
@@ -187,8 +188,9 @@ test("paused provider usage follows DSH through restore", () => {
   for (const flags of [{ frozen: true }, { enabled: false }]) {
     const settings = { activeModel: "gemini-2.5-pro", contextWindow: 80000, ...flags };
     const runtime = hydratePenroRuntime(settings);
-    const dsh = new PenroSessionController({}, flags, {}).configure({ session: {}, options: settings });
-    dsh.observe({ type: "assistant/message", data: { message: { content: [] }, usage: { inputTokens: 800, outputTokens: 40 } } });
+    const session = { surface: { contentGeneration: 0 } };
+    const dsh = new PenroSessionController({}, flags, {}).configure({ session, options: settings });
+    dsh.observe({ type: "assistant/message", data: { message: { content: [] }, usage: { inputTokens: 800, outputTokens: 40 } } }, session);
     observeProviderUsage(runtime, 800, 40);
     const restored = hydratePenroRuntime(settings, undefined, undefined, undefined, serializePenroRuntime(runtime));
     for (const key of ["steps", "latest", "latestFromUsage", "lastOutputTokens"]) assert.equal(restored[key], dsh[key]);
@@ -802,7 +804,8 @@ for (const action of ["find", "fold"]) {
       assert.equal(Boolean(result.isError), action === "fold");
       contents = [...contents, ...pair("outer" + n, toolName, { action, ...args }, result.text)];
       const outcome = send(contents);
-      assert.equal(outcome.stageFoldNoticeAttached, n === 1, "attempt " + n);
+      const silent = action === "find" && original.decision.urgent;
+      assert.equal(outcome.stageFoldNoticeAttached, n === 1 && !silent, "attempt " + n);
       if (n === 1) {
         assert.equal(runtime().grant.retry, true);
         assert.deepEqual(runtime().grant.spans, original.spans);

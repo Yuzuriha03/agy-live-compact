@@ -188,12 +188,13 @@ export function buildSurfaceGroups(
       })),
     }),
   };
-  const groups = groupsOf({ ctx: { tokenMeter: meter } }, session, {
+  const boundaries = {
     before: toolPairingBalancedBefore,
     after: toolPairingBalancedAfter,
     visibleTodoUpdates,
     genuineUser: (_session: unknown, seq: number) => classifyUserEvent(session, seq).isGenuineUserBoundary,
-  });
+  };
+  const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, meter.measure());
 
   const result: SerializedSurfaceGroup[] = [];
   for (const group of groups) {

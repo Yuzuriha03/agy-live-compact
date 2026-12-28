@@ -43,7 +43,12 @@ export interface SerializedFoldGrant {
   retry: boolean;
   window: number;
   userGroupId: string | undefined;
-  notice: string;
+  notice?: string;
+  step?: number;
+  end?: number;
+  bypass?: boolean;
+  minimumRelief?: number;
+  searchId?: string;
   allowed: string[];
   spans: Array<[string, string]>;
   retryStepFp?: string;
@@ -77,7 +82,9 @@ export interface MeterRequest {
 }
 
 type FoldRejections = Pick<PenroSessionController,
-  "turnFoldRejections" | "consecutiveFoldRejections" | "foldPausedForTurn" | "foldCooldownUntilStep">;
+  "turnFoldRejections" | "consecutiveFoldRejections" | "foldPausedForTurn" | "foldCooldownUntilStep" |
+  "ignoreStreak" | "noticeCooldown" | "urgentCooldown" | "detachedSteps" | "detachedRepeatStep" |
+  "postFoldUntil" | "exchangeTokens" | "invitation">;
 
 interface UsageAnchor extends MeterRequest {
   prompt: number;
@@ -260,6 +267,7 @@ function restoreController(
     usableWindow: finiteNumber(saved.usableWindow) ?? 0,
   });
   controller.policy = policy;
+  controller.routeKey = JSON.stringify([saved.state?.provider ?? "antigravity", saved.model ?? model]);
   controller.steps = finiteNumber(saved.steps) ?? 0;
   controller.latest = finiteNumber(saved.latest) ?? 0;
   controller.latestFromUsage = Boolean(saved.latestFromUsage);
@@ -349,7 +357,9 @@ export function hydratePenroRuntime(
   // Pre-preset archives were issued under the latest preset.
   const persistedPreset = persisted ? safePreset(persisted.preset) : preset;
   if (persisted) restoreController(controller, persisted, persistedPreset, model);
-  controller.configure({ session: {}, options: { maxTokens } }, { model, contextWindow: window });
+  controller.configure({ session: {}, options: { maxTokens } }, {
+    provider: persisted?.state?.provider ?? "antigravity", model, contextWindow: window,
+  });
   const paused = isPaused(state);
   if (paused) {
     applyControls({ penro: controller }, undefined,
@@ -583,13 +593,17 @@ export function observeProviderUsage(
 ): void {
   const usage = typeof usageOrPrompt === "number" ? { inputTokens: usageOrPrompt, outputTokens } : usageOrPrompt;
   const controller = new PenroSessionController({}, runtime.state ?? {}, {});
+  const session = { surface: { contentGeneration: 0 } };
+  controller.session = new WeakRef(session);
+  const source = { provider: runtime.state?.provider ?? "antigravity", model: runtime.model };
+  controller.routeKey = JSON.stringify([source.provider, source.model]);
   controller.policy = runtime.policy;
   controller.latestFromUsage = runtime.latestFromUsage;
   controller.lastOutputTokens = runtime.lastOutputTokens;
   controller.observe({
     type: "assistant/message",
-    data: { message: { content: [] }, usage },
-  }, { surface: { contentGeneration: 0 } });
+    data: { message: { content: [], source }, usage },
+  }, session);
   runtime.lastOutputTokens = controller.lastOutputTokens;
   if (controller.latestSurfaceGen !== undefined) {
     runtime.latest = controller.latest;
@@ -658,7 +672,13 @@ export function foldPaused(runtime: PenroRuntimeController): boolean {
 
 export function retainFoldRejections(runtime: PenroRuntimeController, controller: PenroSessionController): void {
   const { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep } = controller;
-  runtime.foldRejections = { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep };
+  const { ignoreStreak, noticeCooldown, urgentCooldown, detachedSteps, detachedRepeatStep,
+    postFoldUntil, exchangeTokens, invitation } = controller;
+  runtime.foldRejections = {
+    turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep,
+    ignoreStreak, noticeCooldown, urgentCooldown, detachedSteps, detachedRepeatStep,
+    postFoldUntil, exchangeTokens, invitation,
+  };
   if (controller.foldPaused()) {
     runtime.grant = null;
     runtime.deferredGrant = undefined;
@@ -682,7 +702,7 @@ export function observeNewUserTurn(runtime: PenroRuntimeController, controller: 
   runtime.archiveReadSteps?.clear();
   runtime.bridgeTools?.clear();
   runtime.bridgeUsageEcho = undefined;
-  controller.observe({ type: "turn/start" });
+  controller.observe({ type: "turn/start" }, controller.session?.deref());
   retainFoldRejections(runtime, controller);
   runtime.grant = null;
   if (isPaused(controller.state)) return;
@@ -831,7 +851,11 @@ export function observeAssistantSteps(
   onAssistant?: (index: number, echo?: BridgeUsageEcho) => void,
   hookStepIdx?: number,
 ) {
-  const controller = observer(runtime);
+  // A Gemini row is not necessarily the end of a tool group. Settle the
+  // invitation in notice() after the complete, paired surface is available.
+  const controller = observer(runtime, {}, { after: () => false });
+  const session = { snapshotEvents: (): unknown[] => [] };
+  controller.session = new WeakRef(session);
   const paused = isPaused(controller.state);
   const pairing = paused ? undefined : pairToolResponses(contents);
   const tools = runtime.bridgeTools ??= new Map<string, BridgeTool>();
@@ -927,7 +951,7 @@ export function observeAssistantSteps(
             const siblings = entry[2]?.filter(event => event.data.rootCallId !== call.id) ?? [];
             entry[2] = [...siblings, ...events];
           }
-          const session = entry[2] && { snapshotEvents: () => entry[2] };
+          session.snapshotEvents = () => entry[2] ?? [];
           controller.observe({ type: "tool/result", seq: index, data: { message } }, session);
         }
       }
@@ -981,11 +1005,12 @@ export function observeAssistantSteps(
       // without advancing the live step or expiring its pending trials.
       const recipient = prior ? new PenroSessionController({}, runtime.state ?? {}, {}) : controller;
       if (prior) {
+        recipient.session = controller.session;
         recipient.policy = controller.policy;
         recipient.readSteps = controller.readSteps;
         recipient.steps = prior[1] - 1;
       }
-      recipient.observe({ type: "assistant/message", seq: index, data: { message } });
+      recipient.observe({ type: "assistant/message", seq: index, data: { message } }, session);
       const lastId = message.content.at(-1)?.id;
       const group = lastId && controller.readSteps.get(lastId);
       if (group && group.messages[0] === message) {

@@ -16,14 +16,15 @@ function gitBlobSha1(text) {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
-test("Upstream Thunder path matches the pinned v1.3.3 source manifest", () => {
-  assert.equal(manifest.version, "1.3.3");
-  assert.equal(manifest.revision, "d60a4397263a15908d719e482b54f7c16cdd9676");
+test("Upstream Thunder path matches the pinned v1.3.4 source manifest", () => {
+  assert.equal(manifest.version, "1.3.4");
+  assert.equal(manifest.revision, "bf03be8dcc0e1493d916d712e9c07230dc692dcd");
   const snapshots = readdirSync(upstreamDir).filter(file => file.endsWith(".js"));
   assert.deepEqual(Object.keys(manifest.files).sort(), snapshots.sort());
-  for (const [file, hash] of Object.entries(manifest.files)) {
+  for (const [file, hash] of Object.entries({ ...manifest.files, ...manifest.resources })) {
     assert.equal(gitBlobSha1(readFileSync(join(upstreamDir, file))), hash, file);
   }
+  assert.equal(import.meta.resolve("agy-live-compact/icon"), new URL("../src/upstream/icon.svg", import.meta.url).href);
 });
 
 test("sharedPrefixLength handles empty inputs and 64-character chunk boundaries", () => {
@@ -122,7 +123,7 @@ test("buildSendLess formats facts and truncates prose on code point boundaries",
   assert.equal(defaultCap.split("\n").at(-1).length, 128000);
 });
 
-// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.3.3 checkout.
+// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.3.4 checkout.
 function findEngineReference() {
   const candidate = process.env.SPINE_UPSTREAM_REF_DIR;
   if (!candidate) return;
@@ -139,7 +140,7 @@ function findEngineReference() {
 test("upstream DSH Live Compact uses one model read for each Thunder path (attach or send-less)", async (t) => {
   const reference = findEngineReference();
   if (!reference) {
-    t.skip("Pinned DSH v1.3.3 engine checkout with node_modules is unavailable; pure-function checks still ran.");
+    t.skip("Pinned DSH v1.3.4 engine checkout with node_modules is unavailable; pure-function checks still ran.");
     return;
   }
 
