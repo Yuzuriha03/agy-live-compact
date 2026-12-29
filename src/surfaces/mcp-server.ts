@@ -195,18 +195,22 @@ function projectedGroups(json: string): SerializedSurfaceGroup[] {
   }
 }
 
-function issuingUserHash(groups: SerializedSurfaceGroup[]): string {
+type ReceiptGroup = NonNullable<SerializedSurfaceGroup["rawReceiptGroups"]>[number] &
+  Partial<Pick<SerializedSurfaceGroup, "genuineUser" | "toolCallCount" | "messages">>;
+
+function issuingUserHash(groups: ReceiptGroup[]): string {
   return sha256Hex(groups.filter(group => group.kind === "user" && group.genuineUser !== false)
     .map(group => group.startMsgFp).join(","));
 }
 
 // The same pending call may be absent from the Bridge request or mirrored
 // at its tail. Clock reminders do not change the issuing surface.
-function correctionSurfaceHash(groups: SerializedSurfaceGroup[], callId?: string, normalized = true): string {
+function correctionSurfaceHash(groups: ReceiptGroup[], callId?: string, normalized = true): string {
   const visible = groups.filter(group => group.genuineUser !== false);
   const tail = visible.at(-1);
-  if (callId && tail?.toolCallCount === 1 && tail.messages.length === 1 &&
-      tail.messages[0]?.calls?.[0]?.id === callId) visible.pop();
+  const soleCall = tail?.toolCallCount === 1 && tail.messages?.length === 1
+    ? tail.messages[0]?.calls?.[0]?.id : tail?.soleCallId;
+  if (callId && soleCall === callId) visible.pop();
   const fps = visible.flatMap(group => normalized ? group.eventFps ?? group.msgFps : group.msgFps);
   return (normalized ? "v2:" : "") + sha256Hex(fps.join(","));
 }
@@ -223,10 +227,23 @@ function hasPendingCorrection(
     } catch {
       // An unreadable plan cannot bind to a future receipt.
     }
-    const matches = plan?.receiptSurfaceHash
-      ? plan.receiptSurfaceHash === correctionSurfaceHash(groups, plan.receiptCallId, plan.receiptSurfaceHash.startsWith("v2:"))
-      : plan?.receiptUserHash === issuingUserHash(groups) && groups.some(group => group.id === plan?.startId);
-    if (active && plan?.append && matches && (!plan.receiptAttachment || plan.receiptAttachment === attachment)) {
+    const matches = (surface: ReceiptGroup[]) => plan?.receiptSurfaceHash
+      ? plan.receiptSurfaceHash === correctionSurfaceHash(surface, plan.receiptCallId, plan.receiptSurfaceHash.startsWith("v2:"))
+      : plan?.receiptUserHash === issuingUserHash(surface) && surface.some(group => group.id === plan?.startId);
+    // A pre-upgrade correction can outlive a new Bridge projection. Match
+    // the entire issuing surface using one fingerprint convention at a time.
+    const matchesLegacy = () => {
+      if (groups[0]?.rawReceiptGroups) return matches(groups[0].rawReceiptGroups);
+      if (!groups.some(group => group.rawMsgFps || group.rawEventFps)) return false;
+      return matches(groups.map(group => ({
+        ...group,
+        startMsgFp: group.rawMsgFps?.[0] ?? group.startMsgFp,
+        msgFps: group.rawMsgFps ?? group.msgFps,
+        eventFps: group.rawEventFps ?? group.eventFps,
+      })));
+    };
+    if (active && plan?.append && (!plan.receiptAttachment || plan.receiptAttachment === attachment) &&
+        (matches(groups) || matchesLegacy())) {
       busy = true;
     } else {
       // DSH cancels a staged correction on the next user turn, another
@@ -278,6 +295,19 @@ function readableMatches(
     }
     return inheritedMatches(store, conversationId, queries, readable, ARCHIVE_MATCH_LIMIT, blob => resolveTarget(blob.refId, blob));
   }).value;
+}
+
+// Upstream v1.4.0 read() awaits linkedEvidence before recording recall feedback.
+// Serialize reads per conversation so concurrent calls cannot clobber pending feedback.
+const activeReadTails = new Map<string, Promise<unknown>>();
+function runSerializedRead<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = activeReadTails.get(key) ?? Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  activeReadTails.set(key, next);
+  next.finally(() => {
+    if (activeReadTails.get(key) === next) activeReadTails.delete(key);
+  }).catch(() => {});
+  return next;
 }
 
 export async function executeUpstreamContextTool(
@@ -359,27 +389,36 @@ export async function executeUpstreamContextTool(
     }
 
     try {
-      const spec = parseArchiveTargetSpec(target);
-      // Let the native reader reject malformed limits and offsets instead of
-      // silently converting them to a request for the first page.
-      // Forward only read arguments; never pass unrelated fields to the reader.
-      const readArgs: { target: string; [key: string]: unknown } = { target: spec.normalized };
-      for (const key of ["offset", "limit", "query", "column"] as const) {
-        if (args[key] !== undefined) readArgs[key] = args[key];
-      }
-      const directory = spec.key === "fold:index";
-      const commitRecall = () => {
-        const current = store.getSessionState(activeConv, sessionSettings.mode);
-        current.recallCount++;
-        if (!directory) current.penroStateJson = serializePenroRuntime(penro);
-        store.upsertSessionState(current);
-      };
-      const page = await readContext(penro, sessionSettings, activeConv, store, readArgs, commitRecall, exec);
       throwIfExecutionAborted(exec);
-      // Directory navigation only increments the host's recall counter.
-      if (directory) commitRecall();
-
-      return { text: JSON.stringify(page) };
+      return await runSerializedRead(activeConv, async () => {
+        const spec = parseArchiveTargetSpec(target);
+        // Let the native reader reject malformed limits and offsets instead of
+        // silently converting them to a request for the first page.
+        // Forward only read arguments; never pass unrelated fields to the reader.
+        const readArgs: { target: string; [key: string]: unknown } = { target: spec.normalized };
+        for (const key of ["offset", "limit", "query", "column"] as const) {
+          if (args[key] !== undefined) readArgs[key] = args[key];
+        }
+        const directory = spec.key === "fold:index";
+        // A separate MCP process or hook can update the policy during evidence
+        // lookup. Retry once against its state, never against a new #S mapping.
+        for (let attempt = 0; attempt < 2; attempt++) {
+          throwIfExecutionAborted(exec);
+          const fresh = store.getSessionState(activeConv, sessionSettings.mode);
+          if (fresh.conversationId !== activeConv || fresh.surfaceGroupsJson !== sess.surfaceGroupsJson) break;
+          const readPenro = hydratePenroRuntime(
+            sessionSettings, undefined, sessionSettings.contextWindow, undefined, fresh.penroStateJson,
+          );
+          if (isToolCallSealed(readPenro, exec)) throw Error(FOLD_SOLO_ERROR);
+          const page = await readContext(readPenro, sessionSettings, activeConv, store, readArgs, exec);
+          throwIfExecutionAborted(exec);
+          // Directory navigation only increments the host's recall counter.
+          if (store.commitRecall(fresh, directory ? undefined : serializePenroRuntime(readPenro))) {
+            return { text: JSON.stringify(page) };
+          }
+        }
+        throw Error("Session busy");
+      });
     } catch (err) {
       return {
         isError: true,

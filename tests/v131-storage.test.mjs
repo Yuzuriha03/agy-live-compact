@@ -302,7 +302,7 @@ for (const backend of ["json", "sqlite"]) {
       send(previous);
       assert.ok(store.getScopedBlob("raw:item_1", id, false));
       const cut = send([...previous, { role: "model", parts: [{ text: "done" }] }, task],
-        { engineMode: "local", minTokens: 1000, chunkMinTokens: 600 });
+        { engineMode: "local", billingMode: "metered", minTokens: 1000, chunkMinTokens: 600 });
       assert.ok(cut.newCuts > 0, cut.skipReason);
       store.releaseGatewayLease(id, store.getSessionState(id).gatewayActiveUntil);
       const before = store.getStats(settings).totalBytesUsed;

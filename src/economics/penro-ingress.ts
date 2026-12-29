@@ -2,11 +2,12 @@ import { bindGuardedPressure } from "dsh:planner";
 import { sha256Hex } from "../cutter/encoding.js";
 import { canonicalToolArgs as surfaceToolArgs, formatGeminiToolResponseText, shellStatus } from "../cutter/gemini-surface-session.js";
 import { estimateTokens } from "../cutter/token-estimator.js";
-import { withShadowDirectory, type IngressEngine } from "../host/ingress-vault.js";
-import { postExecuteIngress, prepareIngress } from "../host/dsh-tools.js";
+import { withShadowDirectory, type IngressEngine, type IngressMessage } from "../host/ingress-vault.js";
+import { bridgeIngress, postExecuteIngress, prepareIngress } from "../host/dsh-tools.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { CheckpointState, LiveCompactSettings, SerializedSurfaceGroup, SessionRuntimeState } from "../types.js";
-import { offload } from "../upstream/penro-ingress.js";
+import type { offload } from "../upstream/penro-ingress.js";
+import { revisionText } from "../upstream/penro-revisions.js";
 import { ingressHint } from "../upstream/penro-ingress-kind.js";
 import { isBridgeCallId } from "../upstream/penro-fold.js";
 import { ptcDispatches, readTargets } from "../upstream/penro-read-targets.js";
@@ -45,7 +46,7 @@ function normalizeToolName(name: string): string {
 
 // Keep the archive binding stable for previews saved before the search
 // pressure exception existed. Translate AGY names only for policy evaluation.
-function policyToolName(name: string): string {
+export function policyToolName(name: string): string {
   const normalized = normalizeToolName(name);
   switch (normalized) {
     case "grep_search": return "grep";
@@ -214,6 +215,7 @@ function previewBinding(input: PreviewContext, dispatches = dispatchesFor(input)
     dispatches: dispatches.length ? dispatches : undefined,
     ingress: meta?.liveCompact?.ingress,
     toolOperation: meta?.toolOperation,
+    table: asRecord(input.resultMeta?.liveCompact)?.table,
   });
 }
 
@@ -306,7 +308,16 @@ export interface IngressInput {
   // Transport/host-supplied PTC dispatches for a run_code outer call. Never
   // read these from model-authored tool arguments.
   ptcDispatches?: readonly IngressPtcDispatch[];
-  session?: { id?: string; seq?: number; snapshotEvents?: () => unknown[]; eventAt?: (seq: number) => unknown };
+  session?: {
+    id?: string;
+    seq?: number;
+    snapshotEvents?: () => unknown[];
+    eventAt?: (seq: number) => unknown;
+    surface?: { nodes: number[] };
+    inheritedEventCount?: number;
+    header?: { isSeeded?: boolean; origin?: string };
+  };
+  revisionHistory?: Pick<NonNullable<IngressInput["session"]>, "seq" | "eventAt" | "surface">;
 }
 
 export interface IngressPtcDispatch {
@@ -393,15 +404,17 @@ export function completedPtcSearch(
   return { binding: outerResultBinding(input), stepIdx, dispatches };
 }
 
-// DSH meters a trial frame and the final one, both appended at the same
-// offset. Map only that footer, even when the original quotes a preview.
+// DSH can meter a bare sample and several frames of different lengths.
+// Only the last footer in each frame is ours, earlier ones may be quotations.
 function previewRenderer(target: string) {
   const header = "\n[shadow:" + target + "]\n[Live Compact ingress preview:";
-  let offset: number | undefined;
+  const pointer = "Verbatim output archived as " + target + " — call ";
   return (text: string) => {
-    offset ??= text.lastIndexOf(header);
-    if (offset < 0 || !text.startsWith(header, offset)) return text;
-    return text.slice(0, offset) + text.slice(offset).replace(" — call live_compact_context {", " — call " + AGY_CONTEXT_TOOL_NAME + " {");
+    const offset = text.lastIndexOf(header);
+    if (offset < 0) return text;
+    return text.slice(0, offset) + text.slice(offset).replace(
+      pointer + "live_compact_context {", pointer + AGY_CONTEXT_TOOL_NAME + " {",
+    );
   };
 }
 
@@ -441,13 +454,29 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
   // also supplies Cwd separately, which can itself be the archive root.
   const inVault = (directory: unknown) => typeof directory === "string" &&
     readTargets("read", { path: directory }, settings.shadowDir).length > 0;
+  const history = name === "run_code" ? undefined : input.revisionHistory ?? input.session;
   const session = {
     id: sessionState.conversationId,
-    seq: input.session?.seq,
+    seq: history?.seq ?? input.session?.seq,
+    eventAt: (seq: number) => history?.eventAt?.(seq),
+    surface: history?.surface ?? { nodes: [] },
+    inheritedEventCount: input.session?.inheritedEventCount,
+    header: input.session?.header,
     stage: (target: string, text: string, lengths: number[], extra?: { resultFrom?: number }) =>
       engine.stage(target, text, lengths, extra),
     snapshotEvents: () => outerDispatches,
   };
+  const render = previewRenderer(result.refId);
+  let measuredText = false;
+  let measuredPreview = false;
+  // DSH can put complete rows in a second text block. Both AGY transports
+  // emit a single string, so meter the same joined text that we publish.
+  function renderContent(content: IngressMessage["content"]) {
+    return content
+      .filter((block): block is { type: "text"; text: string } => block.type === "text" && typeof block.text === "string")
+      .map((block, index) => index === 0 ? render(block.text) : block.text)
+      .join("\n");
+  }
   const pressure = settings.auto !== false && runtime.appendOnly && input.guardedPressure;
   const engine = {
     current: input.current ?? (() => true),
@@ -459,13 +488,39 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
     },
     config: { auto: settings.auto !== false },
     appendOnlyGuard: () => runtime.appendOnly,
-    ctx: { tokenMeter: { measure: () => ({ totalTokens: pressure ? pressure.used() : sessionState.totalTokensEst }) } },
+    ctx: {
+      tokenMeter: {
+        measure: () => ({ totalTokens: pressure ? pressure.used() : sessionState.totalTokensEst }),
+        estimateMessage(message) {
+          measuredPreview = true;
+          return estimateTokens(renderContent(message.content));
+        },
+      },
+    },
     avoidsGuardedPressure: bindGuardedPressure((_agent, _config, request) =>
       pressure && request === pressure ? pressure.limit : 0),
+    tableFits(_agent, controller, total) {
+      const ctrl = controller as { contextWindow: number; latest: number };
+      const window = ctrl.contextWindow;
+      if (!Number.isSafeInteger(window) || window <= 0) return false;
+      const limit = (pressure ? pressure.limit : 0) || Math.floor(window / 2);
+      const used = Math.max(ctrl.latest, engine.ctx.tokenMeter.measure().totalTokens);
+      return Number.isSafeInteger(used) && used >= 0 && used + total + 512 < limit;
+    },
+    tableChange(_agent, request, body) {
+      // AGY's projection supplies the verified original inline. Never
+      // follow a printed pointer through the upstream filesystem vault.
+      if (request.preview || request.inline === undefined) return;
+      try {
+        return revisionText(session.id, request, body);
+      } catch {
+        return;
+      }
+    },
     stage(target, text, lengths, extra) {
       if (target !== result.refId || text !== rawText) throw Error("Unexpected ingress archive");
       result.lengths = lengths;
-      const fromStage = nonNegativeInt(extra?.resultFrom);
+      const fromStage = input.revisionHistory ? undefined : nonNegativeInt(extra?.resultFrom);
       if (fromStage !== undefined) result.resultFrom = fromStage;
     },
   } satisfies IngressEngine & Record<string, unknown>;
@@ -482,9 +537,6 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
     value: input.resultValue,
     meta: input.resultMeta,
   };
-  const render = previewRenderer(result.refId);
-  let measuredText = false;
-  let measuredPreview = false;
   const controller: Parameters<typeof offload>[3] = {
     ...runtime,
     markBridge() {
@@ -526,7 +578,7 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
         return result;
       }
       result.shouldArchive = true;
-      result.previewCard = render(response.content[0]!.text);
+      result.previewCard = renderContent(response.content);
       result.previewSha256 = sha256Hex(result.previewCard);
       result.previewTokens = rawTokens - result.savedTokens;
       result.updatedPenroJson = serializePenroRuntime(runtime);
@@ -538,7 +590,8 @@ function prepareOffload(input: IngressInput): IngressDecision | PreparedIngress 
 export function evaluateIngressOffload(input: IngressInput): IngressDecision {
   const pending = prepareOffload(input);
   if (!("args" in pending)) return pending;
-  return pending.finish(withShadowDirectory(input.settings.shadowDir, () => offload(...pending.args)));
+  const declared = asRecord(input.resultMeta?.liveCompact)?.table !== undefined;
+  return pending.finish(withShadowDirectory(input.settings.shadowDir, () => bridgeIngress(declared, ...pending.args)));
 }
 
 export async function evaluateHookIngressOffload(input: IngressInput): Promise<IngressDecision> {
@@ -606,7 +659,8 @@ export function commitIngress(
   const dispatches = dispatchesFor(input);
   const binding = previewBinding(input, dispatches);
   const handoff = dispatches.length ? digestValue([binding, outerResultBinding(input)]) : undefined;
-  const hookResult = metadata.source !== "bridge" && ingressHint(input.resultMeta) !== undefined
+  const table = asRecord(input.resultMeta?.liveCompact)?.table;
+  const hookResult = metadata.source !== "bridge" && (ingressHint(input.resultMeta) !== undefined || table !== undefined)
     ? digestValue([binding, outerResultBinding(input)]) : undefined;
   const saved = store.saveBlob({
     refId: decision.refId,
@@ -621,6 +675,7 @@ export function commitIngress(
       preview: decision.previewCard,
       previewSha256,
       previewBinding: binding,
+      table,
       ...(handoff ? { ptcOuterBinding: handoff } : {}),
       ...(hookResult ? { hookResultBinding: hookResult } : {}),
       ...(hookStepIdx !== undefined ? { hookStepIdx, rawCallBinding: rawCallBinding(input.toolName, input.toolArgs) } : {}),
@@ -668,7 +723,8 @@ export function canReplayStoredPreview(
     if (meta.previewBinding !== previewBinding(input)) {
       if (!input.callId || input.ptcDispatches || input.session || input.resultPositions?.length !== 1) return undefined;
       const ptc = input.toolName.trim() === "run_code";
-      if (!ptc && (meta.source === "bridge" || ingressHint(input.resultMeta) !== undefined)) return undefined;
+      if (!ptc && (meta.source === "bridge" || ingressHint(input.resultMeta) !== undefined ||
+          asRecord(input.resultMeta?.liveCompact)?.table !== undefined)) return undefined;
       const expected = ptc ? meta.ptcOuterBinding : meta.hookResultBinding;
       if (expected !== digestValue([meta.previewBinding, outerResultBinding(input)])) return undefined;
     }

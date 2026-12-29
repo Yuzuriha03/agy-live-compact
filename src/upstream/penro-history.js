@@ -1,16 +1,19 @@
 // Rebuild display counters from the session log, never the process-wide Shadow totals.
 // Replay never holds on to raw messages or feeds historical data to the policy.
 import { validArchiveId } from "./penro-ids.js";
+import { terminalStatus } from "./penro-tables.js";
+import { backgroundJobReceipt } from "./plan.js";
 
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const totals = ["ingressOffloadCount", "ingressSavedTokens", "localCutCount", "cutSavedTokens",
-  "stageFoldCount", "foldSavedTokens", "nativeCompactions", "cacheReads", "promptTokens"];
+  "stageFoldCount", "foldCallCount", "foldSavedTokens", "nativeCompactions", "cacheReads", "promptTokens"];
 
 // Several compaction engines can maintain one live Session. Only the writer
 // sees the commit, while the status route may belong to another engine.
 // Snapshots contain only live deltas, never replayed totals or messages.
 const liveCuts = new WeakMap();
 const liveNative = new WeakMap();
+const countedNative = new WeakMap();
 // Session.append may synchronously bind a sibling engine before recordLocalCut.
 // Exclude that replacement from its prefix so it belongs only to the live delta.
 const pendingCuts = new WeakMap();
@@ -73,9 +76,18 @@ function syncNative(state, session) {
   prefix.native = current;
 }
 
-export function recordNativeCompaction(state, session) {
+export function recordNativeCompaction(state, session, seq, compactionId) {
+  if (!Number.isSafeInteger(seq) || seq < 1 || !compactionId) return false;
+  const event = session.eventAt(seq);
+  if (event?.seq !== seq || event.type !== "user/message" || event.data?.source?.compactionId !== compactionId ||
+      replacementKind(event, session.eventAt(seq - 1)) !== "native") return false;
+  let seen = countedNative.get(session);
+  if (!seen) countedNative.set(session, seen = new Set());
+  if (seen.has(seq)) return false;
+  seen.add(seq);
   liveNative.set(session, (liveNative.get(session) ?? 0) + 1);
   syncNative(state, session);
+  return true;
 }
 
 function syncLive(state, session) {
@@ -211,7 +223,9 @@ function ingressReceipt(event, estimate) {
   const message = event.data?.message, id = message?.toolCallId;
   const text = message?.content?.[0]?.text;
   if (event.surfaceOp !== "append" || typeof text !== "string" || !validArchiveId("ingress", id)) return;
-  const tail = text.slice(-2048);
+  // Cover the entire 650-token preview (four characters per token on the
+  // host meter), including repeated call IDs and the final shell receipt.
+  const tail = text.slice(-8192);
   const prefix = "\n[shadow:ingress:" + id + "]\n[Live Compact ingress preview: ";
   const index = tail.lastIndexOf(prefix);
   if (index < 0) return;
@@ -219,20 +233,28 @@ function ingressReceipt(event, estimate) {
   const match = /^\d+ lines \/ ~(\d+) tokens \((\d+) saved\)\. Verbatim output archived as /.exec(footer);
   const link = `ingress:${id} — call live_compact_context {"action":"read","target":"ingress:${id}"`;
   if (!match || !footer.slice(match[0].length).startsWith(link)) return;
-  const [receipt, marker, hintLine, extra] = footer.split("\n", 4);
-  if (!receipt.endsWith(" for omitted lines.]") || extra !== undefined) return;
-  if (marker && !/^\[(?:exit code: -?\d+|still running after \d+ms; moved to background job [\w.:-]+)\]$/.test(marker)) return;
-  if (hintLine && hintLine !== "[hint: description omitted; include a short summary next time]") return;
+  const [receipt, ...suffix] = footer.split("\n");
+  if (!receipt.endsWith(" for omitted lines.]")) return;
+  // Reuse ingress's parsers, but require the entire suffix to match. A
+  // valid status after unrelated text is not a generated receipt.
+  const marker = suffix.join("\n");
+  if (marker && terminalStatus("\n" + marker)?.marker !== marker &&
+      backgroundJobReceipt(marker)?.marker !== marker) return;
   const original = Number(match[1]), hint = Number(match[2]);
   if (!positive(original) || !positive(hint) || hint > original) return;
-  // Ingress prices the finished preview, including its own savings line.
-  const cost = estimate({ role: "user", content: [{ type: "text", text }] });
+  // Modern receipts agree with the full block price. Paper (and legacy)
+  // priced only the preview text, including its final savings digits. The
+  // session's current preset need not be the one that wrote this receipt.
+  const { content } = message;
+  let cost = estimate({ role: "user", content });
+  if (original - cost !== hint && content.length > 1 && content.slice(1).every(b => b.type !== "text"))
+    cost = estimate({ role: "user", content: [content[0]] });
   return positive(cost) && cost < original ? original - cost : hint;
 }
 
 // The host and Live Compact use different sources for native summaries.
 // A deterministic local extract can use the same source as a native rewrite.
-function replacementKind(event, previous) {
+export function replacementKind(event, previous) {
   const src = event.data?.source, op = event.surfaceOp, refs = event.sourceEventSeqs;
   if (typeof src?.compactionId !== "string" || !src.compactionId || !Array.isArray(refs)) return;
   if (op?.op !== "replace" || !["compaction/prune", "compaction/summary"].includes(previous?.type)) return;
@@ -303,6 +325,7 @@ function checkpoint(stats, event, previous, lastTool, estimate) {
   // event can be interleaved in the log. Corrections do not save tokens.
   if (fold && op === "append" && refs.length >= 3 && lastTool != null && refs[1] === lastTool) {
     stats.stageFoldCount++;
+    stats.foldCallCount++;
     return;
   }
   const kind = replacementKind(event, previous);
@@ -318,7 +341,7 @@ function checkpoint(stats, event, previous, lastTool, estimate) {
       const change = price.shadowedTokenCount - card;
       if (fold) return change;
       stats.cutSavedTokens += Math.max(0, change);
-    }
+    } else if (fold) return 0;
   } else if (kind === "native") {
     stats.nativeCompactions++;
     stats.afterCompact = { state: "pending" };
@@ -359,6 +382,7 @@ async function summarize(session, end, meter, classify) {
       const change = checkpoint(stats, event, previous, lastTool, estimate);
       if (change !== undefined) {
         if (lastFoldSeq !== seq - 2) {
+          stats.foldCallCount++;
           stats.foldSavedTokens += Math.max(0, foldNet);
           foldNet = 0;
         }

@@ -83,10 +83,11 @@ test("a verified stateless Responses request permits one replacement until the n
     ...settings, engineMode: "cloud", turnEndMinGain: 0, ingressOffload: false,
     chunkMaxTokens: 18000, keepRounds: 1, statelessResponsesRoutes: [route],
   };
-  const rounds = Array.from({ length: 8 }, (_, i) => {
-    const [call, result] = pair("result" + i, "long command log\n".repeat(2350));
+  const round = id => {
+    const [call, result] = pair(id, "long command log\n".repeat(2350));
     return [{ ...call, source }, result];
-  });
+  };
+  const rounds = Array.from({ length: 8 }, (_, i) => round("result" + i));
   const rows = [user("start"), ...rounds.flat(), { ...model("done"), source }, user("next")];
   const send = (api, contents, extra = {}) => applyGeminiLocalCuts({
     ...route, api, session_id: api, contents, ...extra,
@@ -96,13 +97,17 @@ test("a verified stateless Responses request permits one replacement until the n
   assert.equal(first.newCuts, 1);
   assert.ok(first.afterTokens < first.beforeTokens);
   assert.equal(JSON.parse(store.getSessionState("responses").penroStateJson).appendOnly, true);
-  const next = [...rows, { ...model("done again"), source }, user("continue")];
+  // Below pressure the previous turn is protected. Give the fresh request
+  // an eligible tool batch in the active turn as well as the retained tail.
+  const latest = round("latest");
+  const next = [...rows, ...round("fresh"), ...latest, { ...model("done again"), source }, user("continue")];
   const protectedRequest = await send("responses", next, { previous_response_id: "previous" });
   assert.equal(protectedRequest.skipReason, "append-only");
   assert.equal(protectedRequest.replayedCuts, 0);
   const fresh = await send("responses", next);
   assert.equal(fresh.replayedCuts, 1);
   assert.equal(fresh.newCuts, 1);
+  assert.deepEqual(fresh.payload.contents.slice(-4), next.slice(-4));
 });
 
 test("only protected reasoning blocks activate replay protection on Gemini", async t => {
@@ -155,7 +160,7 @@ test("the automatic 8x cache rewrite guard yields to explicit zero and pressure"
   assert.equal(store.listCuts("default-guard").length, 0);
   assert.ok(run("explicit-zero", { turnEndMinGain: 0 }).newCuts > 0);
   assert.equal(run("explicit-zero", { turnEndMinGain: 0 }).newCuts, 0);
-  assert.ok(run("pressure", { contextWindow: 90000 }).newCuts > 0);
+  assert.ok(run("pressure", { contextWindow: 100000, headroomTokens: 8192 }).newCuts > 0);
   const log = readFileSync(join(settings.shadowDir, "spine-decisions.jsonl"), "utf8");
   const engines = log.trim().split("\n").map(JSON.parse).filter(row => row.phase === "engine");
   assert.deepEqual(engines.map(row => [row.conversationKey, row.maxRewriteRatio]),

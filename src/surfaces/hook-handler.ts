@@ -15,7 +15,8 @@ import { evaluateHookFoldNotice, expireHookGrantOnUserInput, prepareHookReplay, 
 import { captureToolResults } from "../host/raw-results.js";
 import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
-import { observeForkLineage } from "../host/fork-lineage.js";
+import { hasExplicitSubagentSignal, observeForkLineage } from "../host/fork-lineage.js";
+import { revisionHistory } from "../host/ingress-revisions.js";
 import { registerSubagent } from "../host/first-step.js";
 import { applySessionControl, clearSessionGrant, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
 import { recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
@@ -84,6 +85,9 @@ async function onToolResult(
     rawText,
     explicitIsError: resolved.isError,
     resultMeta: input.resultMeta,
+    revisionHistory: stableId && replay && !input.isSeeded && !input._meta?.isSeeded && !hasExplicitSubagentSignal({ ...input })
+      ? revisionHistory(store, sess, replay, replay.length - 1, callId, toolName, rawText)
+      : undefined,
     ...(resolved.resultValue ? { resultValue: resolved.resultValue } : {}),
     settings,
     model: bridgeActive ? undefined : input.modelName,

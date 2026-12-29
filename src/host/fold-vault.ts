@@ -3,9 +3,10 @@ import { isForkRawOriginal, parseRawToolRef, type ForkGrant, type ForkLineage, t
 import type { SerializedSurfaceGroup, ShadowBlobRecord } from "../types.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
 import { officialIndexTarget } from "../upstream/penro-vault.js";
+import { findEvidence } from "../upstream/penro-evidence.js";
 import { contentHash } from "../upstream/raw.js";
 import { denied, isOfficialTarget, parseArchiveTargetSpec, readUpstreamArchivePage, type ReadArguments } from "./read.js";
-import { storageTarget, VaultStorage } from "./vault-storage.js";
+import { storageTarget, VaultStorage, withVaultStorage } from "./vault-storage.js";
 import { matchesOfficialSummary, officialBlob, officialEntries, type OfficialBackup } from "./official-backup.js";
 
 export interface PendingVaultWrite {
@@ -162,24 +163,45 @@ function cutSource(key: string) {
 }
 
 function summaryEvent(target: string) {
-  return { summary: [{ type: "text", text: "[shadow:" + target + "]" }] };
+  return { officialBackup: target, summary: [{ type: "text", text: "[shadow:" + target + "]" }] };
 }
 
 function addCheckpoint(view: VaultStorage, group: SerializedSurfaceGroup, target: string) {
   const line = view.surface.nodes.length + 1;
   let seq = Number(group.id.slice(1));
   if (!Number.isSafeInteger(seq) || seq < 0 || view.events.has(seq)) seq = line;
-  while (view.events.has(seq)) seq++;
-  const content = [{ type: "text", text: "" }, { type: "text", text: group.title }];
   const key = target.replace(/:catalog$/, "");
+  if (key.startsWith("official:")) {
+    if (seq < 2) seq = 2;
+    while (view.events.has(seq - 2) || view.events.has(seq - 1) || view.events.has(seq)) seq++;
+  } else {
+    while (view.events.has(seq)) seq++;
+  }
+  const content = [{ type: "text", text: "" }, { type: "text", text: group.title }];
   if (group.id !== "x" + String(seq).padStart(6, "0") || key !== storageTarget(key)) {
     view.labels.set(line, { id: group.id, target });
   }
   if (key.startsWith("official:")) {
-    // Summary receipts are not visible nodes and need a separate sequence.
-    const ref = Number.MAX_SAFE_INTEGER - line;
-    view.addEvent(ref, "compaction/summary", summaryEvent(key));
-    view.addEvent(seq, "user/message", { content }, true, [ref]);
+    // Summary receipts are not visible nodes; replacementKind requires adjacent
+    // (prior, compaction/summary, user/message) slots with matching compactionId.
+    const prior = seq - 2;
+    const ref = seq - 1;
+    const compactionId = key.slice("official:".length);
+    view.addEvent(prior, "user/message", { content: [] }, false);
+    view.addEvent(ref, "compaction/summary", {
+      ...summaryEvent(key),
+      compactionId,
+      shadowedSeqs: [prior],
+      shadowedRange: { start: prior, end: prior },
+    });
+    view.addEvent(
+      seq,
+      "user/message",
+      { source: { kind: "compact-checkpoint", compactionId }, content },
+      true,
+      [ref, prior],
+      { op: "replace", startSeq: prior, endSeq: prior },
+    );
     return;
   }
   const source = key.startsWith("fold:")
@@ -204,7 +226,7 @@ function readFoldIndex(scope: VaultScope): VaultStorage {
           typeof message.text === "string" &&
           message.text.includes("[shadow:official:")) {
         official ??= confirmedBackups(scope);
-        const target = officialIndexTarget([message.text]);
+        const target = officialIndexTarget({ summary: [message.text] });
         const entry = official.find(item => item.target === target && matchesOfficialSummary(item, message.text));
         if (!entry || listed.has(entry.target)) continue;
         try {
@@ -671,6 +693,54 @@ export function readArchive(
   if (!scope || scope.conversationId !== session.id) denied();
   const spec = parseArchiveTargetSpec(args.target);
   return readUpstreamArchivePage(() => resolveArchive(scope, spec), { ...args, target: spec.normalized }, estimate, onContent);
+}
+
+// The evidence page is optional. Only the current local replacement and its
+// own verified ingress records may participate, even on a fork-aware read.
+export function lookupEvidence(
+  agent: { session: { id: string } }, query: string | undefined, target: string, signal?: AbortSignal,
+) {
+  const scope = vaultScope.getStore();
+  if (!scope || signal?.aborted || scope.conversationId !== agent.session.id) return;
+  const { store, conversationId } = scope;
+  try {
+    const groups = readGroups(scope);
+    const cards = groups?.flatMap(group => group.messages).filter(m => checkpointTarget(m)?.refId === target);
+    if (cards?.length !== 1) return;
+    const card = cards[0]!;
+    const link = card.evidence;
+    if (!link || card.isDeleted || !Array.isArray(link.proofs) || !link.proofs.length || link.proofs.length > 4 ||
+        store.getForkLineage?.(conversationId) || store.updateCheckpoint?.(conversationId, state => !!state.parentAgent)) return;
+    const cut = store.listCuts(conversationId).find(row => row.cutId === link.cutId);
+    if (!cut || cut.conversationKey !== conversationId || cut.cardText !== card.text ||
+        !cut.cutSpanHash?.startsWith("v3:") || cut.cutSpanHash !== link.cutSpanHash) return;
+
+    const view = new VaultStorage(conversationId);
+    const seen = new Set<string>();
+    for (const proof of link.proofs) {
+      const key = proof.target;
+      if (!key.startsWith("ingress:") || !validArchiveId("ingress", key.slice(8)) || seen.has(key) ||
+          !Number.isSafeInteger(proof.seq) || !Number.isSafeInteger(proof.from) ||
+          proof.from < 0 || proof.from > proof.seq) return;
+      seen.add(key);
+      const blob = store.getScopedBlob(key, conversationId, false);
+      if (!blob || blob.conversationId !== conversationId || blob.kind !== "ingress" || blob.refId !== key ||
+          blob.isError || blob.sha256 !== proof.sha256) return;
+      const meta = parseMetaJson(blob.metaJson);
+      if (!meta || meta.target !== key || meta.sha256 !== blob.sha256 || meta.bytes !== blob.byteLen ||
+          typeof meta.sid !== "string" || store.resolveCanonicalSessionId?.(meta.sid) !== conversationId ||
+          !Number.isSafeInteger(proof.resultFrom) || proof.resultFrom < 0 || meta.resultFrom !== proof.resultFrom ||
+          typeof meta.preview !== "string" || meta.previewSha256 !== contentHash(meta.preview) ||
+          meta.previewSha256 !== proof.previewSha256) return;
+      // Bridge content indexes and Hook steps are different coordinates.
+      // The verified replay established this exact pre-replacement event.
+      view.addArchive(key, blob.rawText, { ...meta, resultFrom: proof.seq });
+    }
+    return withVaultStorage(() => view, () => findEvidence({ sessionKey: view.id, proofs: link.proofs, query }));
+  } catch {
+    // An unavailable source must neither disambiguate a query nor suppress the original page.
+    return;
+  }
 }
 
 // Shadow counters are computed from committed rows in the host store.

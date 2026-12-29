@@ -362,14 +362,17 @@ record({
   detail: "planner 的 estimateMessage 回调委托 estimateDshSurfaceMessage，应与 DSH estimateMessage 的 token 估算一致。",
 });
 
-// F. Ingress EV / threshold parity with official estimate (golden from verbatim upstream offload).
+// F. Ingress EV / threshold parity with official estimate (golden from verbatim upstream v1.4.0 offload).
+// The clipped v1.4.0 previews make archival profitable just above the 1300-token floor.
 const verifiedIngressGolden = [
-  { fill: "汉", chars: 6600, expected: { shouldArchive: false, rawTokens: 1658, thresholdTokens: 1300 } },
-  { fill: "汉", chars: 6700, expected: { shouldArchive: false, rawTokens: 1683, thresholdTokens: 1300 } },
-  { fill: "汉", chars: 7000, expected: { shouldArchive: false, rawTokens: 1758, thresholdTokens: 1300 } },
+  { fill: "汉", chars: 5168, expected: { shouldArchive: false, rawTokens: 1300, thresholdTokens: 1300 } },
+  { fill: "汉", chars: 5172, expected: { shouldArchive: true, rawTokens: 1301, thresholdTokens: 1300 } },
+  { fill: "汉", chars: 6600, expected: { shouldArchive: true, rawTokens: 1658, thresholdTokens: 1300 } },
+  { fill: "汉", chars: 6700, expected: { shouldArchive: true, rawTokens: 1683, thresholdTokens: 1300 } },
+  { fill: "汉", chars: 7000, expected: { shouldArchive: true, rawTokens: 1758, thresholdTokens: 1300 } },
   { fill: "汉", chars: 8000, expected: { shouldArchive: true, rawTokens: 2008, thresholdTokens: 1300 } },
-  { fill: "x", chars: 7000, expected: { shouldArchive: false, rawTokens: 1758, thresholdTokens: 1300 } },
-  { fill: "x", chars: 7200, expected: { shouldArchive: false, rawTokens: 1808, thresholdTokens: 1300 } },
+  { fill: "x", chars: 7000, expected: { shouldArchive: true, rawTokens: 1758, thresholdTokens: 1300 } },
+  { fill: "x", chars: 7200, expected: { shouldArchive: true, rawTokens: 1808, thresholdTokens: 1300 } },
   { fill: "x", chars: 7500, expected: { shouldArchive: true, rawTokens: 1883, thresholdTokens: 1300 } },
 ];
 
@@ -455,9 +458,23 @@ if (officialLive) {
           ? { path: "meter-stub-vault", namespace: "meter-stub" }
           : null
       );
-      builder.onLoad({ filter: /.*/, namespace: "meter-stub" }, () => ({
-        contents:
-          "export function archiveIngress() { return true; }",
+      builder.onResolve({ filter: /^\.\/shadow\.js$/ }, (args) =>
+        args.importer.endsWith("penro-session-file.js")
+          ? { path: "meter-stub-shadow", namespace: "meter-stub" }
+          : null
+      );
+      builder.onLoad({ filter: /.*/, namespace: "meter-stub" }, (args) => ({
+        contents: args.path === "meter-stub-shadow"
+          ? [
+              "export function shadowDirectory() { return ''; }",
+              "export function directoryIdentity() { return null; }",
+              "export function ensureShadowDirIdentity() { return null; }",
+              "export function sessionDir() { return ''; }",
+              "export function shadowDirLocked() { return false; }",
+              "export function shadowFileIdentity() { return null; }",
+              "export function tightenCreatedShadow() {}",
+            ].join("\n")
+          : "export function archiveIngress() { return true; }",
       }));
     },
   };
@@ -529,34 +546,39 @@ if (officialLive) {
   }
 }
 
-// G. End-to-end applyGeminiLocalCuts gate decisions at default minTokens=20000.
+// G. Pin the threshold explicitly so adaptive defaults and local KV preservation
+// cannot mask a metering regression on either side of the gate.
 const store = await openSpineStore(storeDir, 268_435_456);
-const cutSettings = loadSettings(testEnv);
-Object.assign(cutSettings, {
-  minTokens: 20_000,
-  localCut: true,
-  midTurnCut: false,
-  stageFold: false,
-  ingressOffload: false,
-  engine: "local",
-  keepRounds: 1,
-  keepRoundTokens: 1000,
-  cardUsage: false,
+const cutSettings = loadSettings({
+  ...testEnv,
+  SPINE_MIN_TOKENS: "20000",
+  SPINE_LOCAL_CUT: "1",
+  SPINE_MID_TURN: "0",
+  SPINE_STAGE_FOLD: "0",
+  SPINE_INGRESS_OFFLOAD: "0",
+  SPINE_ENGINE: "local",
+  SPINE_BILLING_MODE: "metered",
+  SPINE_KEEP_ROUNDS: "1",
+  SPINE_KEEP_ROUND_TOKENS: "1000",
 });
 
 const cutCases = [
   {
     key: "ascii-6000",
     contents: buildToolRoundConversation(6000),
-    construction:
-      "buildToolRoundConversation(6000, {cjk:false, rounds:12}): 12 段 read_file 输出各 6000 个 ASCII 字符，minTokens=20000 (默认), keepRounds=1, keepRoundTokens=1000, engine='local'",
+    construction: "12 段 read_file 输出各 6000 个 ASCII 字符",
     officialSurface: 18_463,
+  },
+  {
+    key: "ascii-6600",
+    contents: buildToolRoundConversation(6600),
+    construction: "12 段 read_file 输出各 6600 个 ASCII 字符",
+    officialSurface: 20_263,
   },
   {
     key: "cjk-1100",
     contents: buildToolRoundConversation(1100, { cjk: true }),
-    construction:
-      "buildToolRoundConversation(1100, {cjk:true, rounds:12}): 12 段 read_file 输出各 '汉'.repeat(1100)（每段严格 1100 字，共 13200 个汉字），minTokens=20000 (默认), keepRounds=1, keepRoundTokens=1000, engine='local'",
+    construction: "12 段 read_file 输出各 1100 个汉字",
     officialSurface: 3_763,
   },
 ];
@@ -576,13 +598,18 @@ for (const item of cutCases) {
     "/v1internal:streamGenerateContent",
     1_000_000
   );
+  const shouldCut = officialSurface >= 20_000;
   record({
-    id: "G-gate-overtrigger-" + item.key,
-    title: `低于默认 minTokens=20000 时跳过本地小切 (${item.key})`,
-    construction: item.construction,
-    expected: { dshBelowThresholdSkipsCut: true },
-    actual: { dshBelowThresholdSkipsCut: out.newCuts === 0 },
-    detail: `DSH 估算的输入 token 总数=${officialSurface}（低于 20000，跳过本地小切），AGY beforeTokens=${out.beforeTokens}，实测 newCuts=${out.newCuts}, afterTokens=${out.afterTokens}。`,
+    id: (shouldCut ? "G-gate-undertrigger-" : "G-gate-overtrigger-") + item.key,
+    title: `按显式 minTokens=20000 决定是否执行本地小切 (${item.key})`,
+    construction: item.construction + "，keepRounds=1, keepRoundTokens=1000, engine=local, billingMode=metered",
+    expected: { beforeTokens: officialSurface, cut: shouldCut, belowThreshold: !shouldCut },
+    actual: {
+      beforeTokens: out.beforeTokens,
+      cut: out.newCuts > 0,
+      belowThreshold: /^below-threshold\(\d+<20000\)$/.test(out.skipReason ?? ""),
+    },
+    detail: `实测 newCuts=${out.newCuts}, afterTokens=${out.afterTokens}, skipReason=${out.skipReason}。`,
   });
 }
 
@@ -603,11 +630,11 @@ const tinyOut = applyGeminiLocalCuts(
 );
 record({
   id: "G-gate-undertrigger-reverse-parts",
-  title: "多段短文本达到 minTokens 时与 DSH 的本地小切判断一致",
+  title: "多段短文本的输入 token 总数与 DSH 一致",
   construction:
-    "150 条 user 消息，每条 40 个 {text:'a'} part；minTokens=20000 (默认), keepRounds=1, keepRoundTokens=1000, engine='local'",
-  expected: { dshGatePasses: tinyOfficialSurface >= 20_000, agyGatePasses: tinyOfficialSurface >= 20_000 },
-  actual: { dshGatePasses: tinyOfficialSurface >= 20_000, agyGatePasses: tinyOut.beforeTokens >= 20_000 },
+    "150 条 user 消息，每条 40 个 {text:'a'} part",
+  expected: tinyOfficialSurface,
+  actual: tinyOut.beforeTokens,
   detail: `DSH 输入 token 总数=${tinyOfficialSurface}，planner beforeTokens=${tinyOut.beforeTokens}，各条消息的 token 总数=${tinyProj.measurement.totalTokens}，实测 newCuts=${tinyOut.newCuts}, skipReason=${tinyOut.skipReason}。`,
 });
 

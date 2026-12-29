@@ -27,7 +27,7 @@ declare module "*/upstream/penro-route.js" {
     engine: object, agent: { session: object; options?: object }, mode: string,
     options?: Record<string, unknown>, selected?: object | null,
     routes?: ReadonlyArray<{ provider: string; model: string }>,
-  ): "forced" | "protected-replay" | "responses" | null;
+  ): "forced" | "protected-replay" | "responses" | "continuation" | null;
 }
 
 declare module "*/upstream/shadow-search.js" {
@@ -47,6 +47,7 @@ declare module "*/upstream/shadow.js" {
   export function appendCutUsage(dir: string, batch: object): void;
   export function readCutUsage(dir: string): object[];
   export function sessionDir(root: string, key: string): string;
+  export function shadowDirLocked(dir: string): boolean;
   export function directoryIdentity(dir: string): string | undefined;
   export function ensureShadowDirIdentity(dir: string): string | undefined;
   export function shadowFileIdentity(file: string, fd: number): boolean;
@@ -105,12 +106,16 @@ declare module "*/upstream/penro-ingress.js" {
       log: (kind: string, details: { target: string; ingressSavedTokens: number; reason?: "append-only-pressure" }, record?: () => void) => void;
       state?: { frozen?: boolean; enabled?: boolean; guardedRequest?: unknown };
     },
-    settings: { ingressOffload: boolean; ingressMinTokens: number }
+    settings: { ingressOffload: boolean; ingressMinTokens: number },
+    revisionNotice?: unknown,
+    previousRead?: unknown
   ): { kind: "accept"; content: Array<{ type: "text"; text: string }> } | undefined;
 }
 
 declare module "*/upstream/penro-vault.js" {
-  export function officialIndexTarget(blocks: Array<string | { text: string }>): string | undefined;
+  export function officialIndexTarget(
+    data: { officialBackup?: string; summary?: Array<string | { text: string }> } | Array<string | { text: string }>
+  ): string | undefined;
   export function readArchive(
     session: { id: string; snapshotEvents(): unknown[]; eventAt(seq: number): unknown; surface: { nodes: number[] } },
     args: import("../host/read.js").ReadArguments,
@@ -164,7 +169,7 @@ declare module "*/upstream/penro-presets.js" {
 declare module "*/upstream/penro-history.js" {
   export function firstStepFromHistory(session: object, events: object[], classify: (event: unknown) => unknown): import("../types.js").StepReading;
   export function observeNativeStep(state: object, session: object, event: object): void;
-  export function recordNativeCompaction(state: object, session: object): void;
+  export function recordNativeCompaction(state: object, session: object, seq?: number, compactionId?: string): boolean | void;
   export function appendCutCheckpoint(session: object, message: object, options: object): unknown;
   export function recordLocalCut(state: object, session: object, saved: number): void;
   export function bindStats(state: object, session: object): void;
@@ -225,12 +230,36 @@ declare module "*/upstream/penro-structure-view.js" {
 
 declare module "*/upstream/penro-rates.js" {
   export type RateTuple = [number, number, number];
+  export type BillingRegime = "known_cloud" | "unlisted_cloud" | "local" | "flat";
+  export const LOCAL_COMPUTE_RATES: readonly [number, number, number];
+  export const UNLISTED_CLOUD_RATES: readonly [number, number, number];
+  export function isLocalProviderId(provider?: string): boolean;
+  export function isLocalEndpointUrl(baseUrl?: string): boolean;
+  export function isZeroCostCard(cost?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }): boolean;
   export function normalizeModelId(model?: string): string;
   export function resolvePricingCliff(model?: string): number | undefined;
+  export function resolveBillingRegime(
+    route?: {
+      billingMode?: string;
+      engine?: string;
+      provider?: string;
+      model?: string;
+      baseURL?: string;
+      baseUrl?: string;
+      endpoint?: string;
+      url?: string;
+      transport?: string;
+      cost?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number };
+      explicitRates?: RateTuple;
+      priceRates?: RateTuple;
+    },
+    sources?: Array<Record<string, unknown>>
+  ): BillingRegime;
   export function resolvePriceRates(
     model?: string,
     explicit?: RateTuple,
-    cost?: { input: number; cacheRead: number; output: number }
+    cost?: { input: number; cacheRead: number; output: number },
+    options?: { regime?: BillingRegime; billingMode?: string; provider?: string; baseURL?: string; transport?: string }
   ): RateTuple;
 }
 
@@ -527,7 +556,10 @@ declare module "*/upstream/penro-policy.js" {
   ): RateTuple;
   export function resolveModelConservatism(
     model?: string,
-    override?: "auto" | "light" | "standard" | number
+    override?: "auto" | "light" | "standard" | number,
+    preset?: string,
+    hysteresis?: number,
+    options?: { regime?: import("*/upstream/penro-rates.js").BillingRegime; uncachedObserved?: boolean }
   ): {
     lambda: number;
     activeWorkHysteresis: number;
@@ -717,6 +749,8 @@ declare module "*/upstream/settings.js" {
   export const HYBRID_DEFAULTS: Readonly<{
     penroPreset: string;
     activeWorkHysteresis: number;
+    penroUsableWindow: number;
+    billingMode: string;
     firstStepPrefix: boolean;
     showStatusPill: boolean;
     localCut: boolean;
@@ -729,8 +763,12 @@ declare module "*/upstream/settings.js" {
     config?: Record<string, unknown>,
     env?: Record<string, string | undefined>
   ): {
+    minTokensExplicit: boolean;
+    bigGateExplicit: boolean;
     penroPreset: "latest" | "paper-v1" | "experimental";
     activeWorkHysteresis: number;
+    penroUsableWindow: number;
+    billingMode: "auto" | "metered" | "local" | "flat";
     firstStepPrefix: boolean;
     showStatusPill: boolean;
     localCut: boolean;
@@ -739,6 +777,10 @@ declare module "*/upstream/settings.js" {
     stageFold: boolean;
     foldConservatism: "auto" | "light" | "standard" | number;
   };
+  export function cutSettings(
+    config?: Record<string, unknown>,
+    env?: Record<string, string | undefined>
+  ): ReturnType<typeof readSettings> & { minTokensExplicit: boolean; bigGateExplicit: boolean };
   export function readSettings(
     config?: Record<string, unknown>,
     env?: Record<string, string | undefined>

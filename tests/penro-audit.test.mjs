@@ -142,7 +142,9 @@ test("an unrelated function response cannot complete a protected tool group", as
 });
 
 test("provider completion reserve survives MCP hydration for the last priced request", async t => {
-  const { cfg, store, id, runtime, call } = await fixture(t, { SPINE_CONTEXT_WINDOW: "80000" });
+  const { cfg, store, id, runtime, call } = await fixture(t, {
+    SPINE_CONTEXT_WINDOW: "80000", SPINE_HEADROOM_TOKENS: "4096", SPINE_THRESHOLD_RATIO: "0.99",
+  });
   applyGeminiLocalCuts({
     conversation_id: id,
     request: { contents: history, generationConfig: { maxOutputTokens: 4096 } },
@@ -150,6 +152,13 @@ test("provider completion reserve survives MCP hydration for the last priced req
   assert.equal(runtime().usableWindow, 75904);
   await call("find", { queries: ["evidence"] });
   assert.equal(runtime().usableWindow, 75904);
+  // Under default 65536 headroom on an 80k window, v1.4.0 hostPressureLimit caps usableWindow to 14464.
+  const capped = await fixture(t, { SPINE_CONTEXT_WINDOW: "80000" });
+  applyGeminiLocalCuts({
+    conversation_id: capped.id,
+    request: { contents: history, generationConfig: { maxOutputTokens: 4096 } },
+  }, capped.cfg, capped.store);
+  assert.equal(capped.runtime().usableWindow, 14464);
 });
 
 test("Hook receipts preserve the issuing reserve and use DSH's total-only usage fallback", async () => {
@@ -180,8 +189,53 @@ test("Hook receipts preserve the issuing reserve and use DSH's total-only usage 
     assert.equal(restored.usableWindow, dsh.policy.cfg.usableWindow);
     for (const key of ["steps", "latest", "latestFromUsage", "lastOutputTokens"]) assert.equal(restored[key], dsh[key]);
     const next = hydratePenroRuntime(settings, model, route.contextWindow, undefined, notice.penroStateJson);
-    assert.equal(next.usableWindow, 68000);
+    // Upstream v1.4.0 reserves zero for an omitted output cap.
+    assert.equal(next.usableWindow, 80000);
   }
+});
+
+test("Hook-only provider switches discard the old Bridge endpoint before recording cache usage", async () => {
+  const { prepareHookReplay } = await importHost("hook-fold");
+  const settings = {
+    activeModel: "custom-model", contextWindow: 80000, stageFold: false, appendOnlyReasoningGuard: "off",
+    engineMode: "cloud", engine: "cloud", codeAssistUpstream: "http://127.0.0.1:11434",
+  };
+  const previous = hydratePenroRuntime(settings, settings.activeModel, 80000, 4096, undefined,
+    "wire", { provider: "ollama", codeAssist: true });
+  previous.state.provider = "ollama";
+  assert.equal(previous.regime, "local");
+  const sess = { conversationId: "handoff", penroStateJson: serializePenroRuntime(previous) };
+  const toolCall = { id: "a", name: "read_file", args: { Path: "a.ts" } };
+  const transcript = [
+    { step_index: 0, type: "USER_INPUT", content: "inspect" },
+    { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", input_tokens: 5000,
+      cache_read_tokens: 1024, output_tokens: 30, tool_calls: [toolCall] },
+    { step_index: 2, type: "VIEW_FILE", status: "DONE", content: "ok" },
+  ];
+  prepareHookReplay({
+    settings, model: settings.activeModel, sess, transcriptPath: "unused",
+    input: { stepIdx: 2, toolCall, _meta: { provider: "remote" } },
+    resolved: { text: "ok", isError: false, transcript },
+  });
+  const saved = hydratePenroRuntime(settings, undefined, undefined, undefined, sess.penroStateJson);
+  assert.equal(saved.state.provider, "remote");
+  assert.equal(saved.regime, "unlisted_cloud");
+  assert.equal(saved.observedRequests, 1);
+  assert.equal(saved.observedCacheRead, 1024);
+  assert.equal(saved.observedCache, true);
+  assert.equal(saved.maxTokens, 0);
+});
+
+test("a local outbound endpoint preserves KV even when the cloud planner is selected", async t => {
+  const { cfg, store } = await fixture(t, {
+    SPINE_MODE: "classic", SPINE_ENGINE: "cloud", SPINE_CODE_ASSIST_UPSTREAM: "http://127.0.0.1:11434",
+    SPINE_CONTEXT_WINDOW: "1000000", SPINE_MIN_TOKENS: "1000", SPINE_KEEP_ROUNDS: "1", SPINE_KEEP_ROUND_TOKENS: "1000",
+  });
+  const result = applyGeminiLocalCuts({
+    conversation_id: "cloud-planner", request: { contents: history },
+  }, cfg, store, "/v1internal:generateContent");
+  assert.equal(result.skipReason, "preserve-kv");
+  assert.equal(result.newCuts, 0);
 });
 
 test("paused provider usage follows DSH through restore", () => {
@@ -433,7 +487,7 @@ test("parallel receipt envelopes preserve event IDs, authorized spans and the ex
 });
 
 test("a parallel grant stays bound to ordered results, attachments, arguments and the issuing user", async t => {
-  const { send, runtime } = await fixture(t, { SPINE_INGRESS_OFFLOAD: "0" });
+  const { send, runtime } = await fixture(t, { SPINE_INGRESS_OFFLOAD: "0", SPINE_CONTEXT_WINDOW: "25500" });
   const { joined } = parallelHistory();
   send(joined);
   for (const edit of [
@@ -712,8 +766,9 @@ test("identical call IDs and model payloads belong to the prompt in a replacemen
   assert.deepEqual([...runtime().lastRead], [["src/with spaces.ts", 2]]);
 });
 
-test("policy pressure latches follow window and pricing changes while session cache evidence persists", async t => {
-  const { cfg } = await fixture(t);
+test("policy pressure latches follow window and pricing changes while cache evidence stays with its route", async t => {
+  const { cfg: baseCfg } = await fixture(t, { SPINE_HEADROOM_TOKENS: "0" });
+  const cfg = { ...baseCfg, auto: false };
   const first = hydratePenroRuntime(cfg, "gemini-2.5-pro", 1_000_000, 8192);
   first.observedCache = true;
   first.policy.lastUrgentHeadroom = 800;
@@ -728,7 +783,27 @@ test("policy pressure latches follow window and pricing changes while session ca
   const switched = hydratePenroRuntime(cfg, "gemini-4-flash", 1_000_000, 8192, json);
   assert.equal(switched.policy.lastCliffHeadroom, undefined);
   assert.equal(switched.policy.lastUrgentHeadroom, 800);
-  assert.equal(switched.observedCache, true);
+  assert.equal(switched.observedCache, false);
+  const returned = hydratePenroRuntime(cfg, first.model, 1_000_000, 8192, serializePenroRuntime(switched));
+  assert.equal(returned.observedCache, true);
+  const legacy = JSON.parse(json);
+  delete legacy.observedCacheRoutes;
+  const endpoint = { provider: "antigravity", codeAssist: true };
+  const oldReceipt = hydratePenroRuntime(cfg, undefined, undefined, undefined, JSON.stringify(legacy));
+  assert.equal(oldReceipt.observedCache, true);
+  const newWire = hydratePenroRuntime(cfg, first.model, 1_000_000, 8192, JSON.stringify(legacy), "wire", endpoint);
+  assert.equal(newWire.observedCache, false);
+  newWire.observedCache = true;
+  const saved = serializePenroRuntime(newWire);
+  assert.equal(saved.includes(cfg.codeAssistUpstream), false);
+  assert.equal(hydratePenroRuntime(cfg, undefined, undefined, undefined, saved).observedCache, true);
+  const other = hydratePenroRuntime(cfg, first.model, 1_000_000, 8192, saved, "wire", { ...endpoint, provider: "other" });
+  assert.equal(other.observedCache, false);
+  const local = { ...cfg, engineMode: "cloud", codeAssistUpstream: "http://127.0.0.1:11434" };
+  const redirected = hydratePenroRuntime(local, first.model, 1_000_000, 8192, saved, "wire", endpoint);
+  assert.equal(redirected.observedCache, false);
+  assert.equal(redirected.regime, "local");
+  assert.equal(hydratePenroRuntime(cfg, first.model, 1_000_000, 8192, serializePenroRuntime(redirected), "wire", endpoint).observedCache, true);
 });
 
 test("notice: repeated wire sends are idempotent, repeated assistant messages at different positions are separate steps", async t => {

@@ -1,4 +1,5 @@
 import { sha256Hex } from "../cutter/encoding.js";
+import { normalizeContentForFingerprint } from "../economics/penro-fold.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type { DualProtocolGeminiPayload, GeminiContent } from "../types.js";
 
@@ -54,15 +55,25 @@ function resolveCanonical(store: ISpineStore, rawId: string): string {
   return current;
 }
 
-/** Legacy v321 fingerprint key so existing conv-... aliases stay resolvable. */
-function legacyHashKey(project: unknown, contents: GeminiContent[]): string {
-  const first = contents[0];
-  if (!first) return "session-empty";
+function contentHashKey(project: unknown, first: GeminiContent): string {
   const projectPrefix = typeof project === "string" && project ? `${project}:` : "";
   const fingerprint = sha256Hex(
     JSON.stringify({ role: first.role, parts: first.parts })
   ).slice(0, 24);
   return `conv-${sha256Hex(projectPrefix + fingerprint).slice(0, 16)}`;
+}
+
+function conversationHashes(project: unknown, contents: GeminiContent[]) {
+  for (const first of contents) {
+    const normalized = normalizeContentForFingerprint(first);
+    // A leading standalone settings message is shared by unrelated tasks.
+    // Neither its raw text nor its empty normalized form identifies a session.
+    if (normalized !== first && normalized.parts.every(p => p.text === "" && Object.keys(p).length === 1)) continue;
+    const hashKey = contentHashKey(project, normalized);
+    const rawHashKey = first === normalized ? hashKey : contentHashKey(project, first);
+    return { hashKey, rawHashKey };
+  }
+  return { hashKey: "session-empty", rawHashKey: "session-empty" };
 }
 
 function canonicalExplicitId(raw: unknown, store: ISpineStore): string | undefined {
@@ -128,31 +139,6 @@ function resolveForkChildKey(
 }
 
 /**
- * True when a candidate key already has persisted session activity of its own.
- * Used both to verify unknown requestId prefixes and to avoid merging active
- * hash-keyed sessions whose session_state rows bindSessionAlias would strand.
- */
-function hasOwnSessionActivity(
-  store: ISpineStore,
-  id: string,
-  startedAt: number
-): boolean {
-  if (store.listCuts(id).length > 0) return true;
-  const state = store.getSessionState(id);
-  return (
-    state.conversationId === id &&
-    (state.updatedAt < startedAt ||
-      state.gatewayActiveUntil > 0 ||
-      state.archiveCount > 0 ||
-      state.stepCountEst > 0 ||
-      state.totalTokensEst > 0 ||
-      state.transcriptByteCursor > 0 ||
-      state.penroStateJson !== "" ||
-      state.lastTurnAnchorFp !== "")
-  );
-}
-
-/**
  * Bind an alias without redundant writes or destructive merges:
  * - existing aliases pointing at canonicalId (or already chained to it) are no-ops;
  * - aliases pointing at a different session are left untouched;
@@ -161,20 +147,19 @@ function hasOwnSessionActivity(
 function bindSessionAliasSafely(
   store: ISpineStore,
   aliasKey: string,
-  canonicalId: string,
-  startedAt: number
+  canonicalId: string
 ): void {
   if (!aliasKey || aliasKey === canonicalId) return;
   const immediateTarget = store.resolveCanonicalSessionId(aliasKey);
   if (immediateTarget !== aliasKey) return;
-  if (hasOwnSessionActivity(store, aliasKey, startedAt)) return;
+  // A legacy hash may own an archive before it has any session_state row.
+  if (store.hasSession(aliasKey)) return;
   store.bindSessionAlias(aliasKey, canonicalId);
 }
 
 function extractCodeAssistHookConversationId(
   payload: DualProtocolGeminiPayload,
-  store: ISpineStore,
-  startedAt: number
+  store: ISpineStore
 ): string | undefined {
   if (typeof payload.requestId !== "string") return undefined;
   const requestId = payload.requestId.trim();
@@ -193,7 +178,7 @@ function extractCodeAssistHookConversationId(
   if (!leading) return undefined;
   const canonical = resolveCanonical(store, leading);
   if (!isValidSessionIdentifier(canonical)) return undefined;
-  if (canonical !== leading || hasOwnSessionActivity(store, canonical, startedAt)) {
+  if (canonical !== leading || store.hasSession(canonical)) {
     return canonical;
   }
   return undefined;
@@ -286,19 +271,28 @@ export function resolveAndBindConversationKey(
   contents: GeminiContent[],
   store: ISpineStore
 ): string {
-  const startedAt = Date.now();
   const safeContents = Array.isArray(contents) ? contents : [];
-  const hashKey = legacyHashKey(payload.project, safeContents);
   const lineage = forkLineageHint(payload);
   if (lineage.isFork) {
     return resolveForkChildKey(payload, store, lineage.parentIds);
   }
+  const { hashKey, rawHashKey } = conversationHashes(payload.project, safeContents);
   const canonical =
     canonicalExplicitId(payload.conversation_id, store) ??
     canonicalExplicitId(payload.session_id, store) ??
-    extractCodeAssistHookConversationId(payload, store, startedAt) ??
+    extractCodeAssistHookConversationId(payload, store) ??
     resolveVerifiedPointerOwner(safeContents, store);
-  if (!canonical) return resolveCanonical(store, hashKey);
-  if (safeContents.length > 0) bindSessionAliasSafely(store, hashKey, canonical, startedAt);
+  if (hashKey === "session-empty") return canonical ?? hashKey;
+  if (!canonical) {
+    if (
+      rawHashKey !== hashKey &&
+      (store.resolveCanonicalSessionId(rawHashKey) !== rawHashKey || store.hasSession(rawHashKey))
+    ) {
+      return resolveCanonical(store, rawHashKey);
+    }
+    return resolveCanonical(store, hashKey);
+  }
+  bindSessionAliasSafely(store, hashKey, canonical);
+  if (rawHashKey !== hashKey) bindSessionAliasSafely(store, rawHashKey, canonical);
   return canonical;
 }

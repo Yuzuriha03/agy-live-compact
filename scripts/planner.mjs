@@ -6,11 +6,12 @@ import { engineSource, synchronousMethod, unique, variable } from "./engine.mjs"
 const exports = [
   "reserveStep", "makeSpineCheckpoint", "CHECKPOINT_PREAMBLE", "MARK",
   "classifyUserEvent", "orderFirstStep", "firstStepKind", "visibleTodoUpdates", "protectedTodoIndex", "midTurnSkipReason",
-  "turnEndGainFloor", "roomToDefer", "routePressureLimit", "projectedDrain", "lowGainBatch",
+  "turnEndGainFloor", "roomToDefer", "routePressureLimit", "localCutPolicy", "projectedDrain", "lowGainBatch",
   "CUT_SKIPPED", "TODO_SPLIT", "URGENT_TOKENS", "MAX_TAIL", "MID_TURN_MIN_GAIN",
   "MID_TURN_WINDOW", "MID_TURN_STEP_GAP", "MID_TURN_MAX_CUTS", "MID_TURN_REWRITE_LIMIT",
   "MID_TURN_PREFIX_FLOOR", "MID_TURN_REPEAT_GAIN",
 ];
+const preExported = ["resolveDshPressureLimit", "effectiveCutSettings"];
 const summaries = ["estimateOfficialSummaryInput", "preSlimOfficialInput", "officialSummaryOverflow"];
 
 function statementsBefore(block, first, end) {
@@ -47,19 +48,21 @@ function thunderInput(method) {
 function admissionChecks(prestep, finish) {
   const budget = statementsBefore(prestep.body, "budget", "admission");
   const checks = budget.filter(ts.isIfStatement).map(node => node.expression);
-  const [interval, spent, growth, surface] = checks;
-  if (checks.length !== 4 || !ts.isBinaryExpression(surface)) throw Error("Unexpected DSH pre-step admission");
+  const [interval, spent, preserve, defer, growth, surface] = checks;
+  if (checks.length !== 6 || !ts.isBinaryExpression(surface)) throw Error("Unexpected DSH pre-step admission");
   const threshold = unique(finish, node => ts.isPropertyAssignment(node) && node.name.getText() === "reason" &&
-    ts.isConditionalExpression(node.initializer) && node.initializer.whenTrue.text === "below-min-tokens",
+    ts.isConditionalExpression(node.initializer) && node.initializer.getText().includes("below-min-tokens"),
   "maintenance token threshold");
   const branch = ts.findAncestor(threshold, ts.isIfStatement);
   if (!branch) throw Error("Unexpected DSH maintenance threshold branch");
+  const gates = ["pressure", "preserve", "deferL2"].map(name =>
+    unique(branch.parent, variable(name), "maintenance " + name));
   const keep = unique(surface, node => ts.isBinaryExpression(node) &&
     ts.isPropertyAccessExpression(node.right) && node.right.name.text === "keepRoundTokens", "retained token floor");
   return {
-    interval, spent, growth, keep, balance: surface.right,
+    interval, spent, preserve, defer, growth, keep, balance: surface.right,
     charge: budget.filter(node => variable("charges")(node) || variable("spent")(node)),
-    threshold: branch.expression, reason: threshold.initializer,
+    gates, threshold: branch.expression, reason: threshold.initializer,
   };
 }
 
@@ -104,9 +107,12 @@ function commitVeto(method) {
 // AGY has already verified the saved official backup. Reuse the tagging
 // portion of summarize(), including the upstream filename and duplicate checks.
 function summaryTag(method) {
-  const target = unique(method, variable("officialTarget"), "official archive target");
-  const tag = target.parent.parent;
-  if (!ts.isIfStatement(tag)) throw Error("Unexpected DSH official summary guard");
+  const assigned = unique(method, node => ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    node.left.getText() === "officialTarget", "official archive target");
+  const tag = ts.findAncestor(assigned, node => ts.isIfStatement(node) &&
+    node.expression.getText().includes("match"));
+  if (!tag) throw Error("Unexpected DSH official summary guard");
   const match = unique(tag.parent, variable("match"), "official filename");
   return [match, tag];
 }
@@ -127,6 +133,8 @@ function generate(source) {
   const pricing = localPricing(commit, summarize);
   const command = declaration("commandFromCall");
   const selector = declaration("selectNewestChunk");
+  const cacheKeys = ["endpoint", "key"].map(name =>
+    unique(declaration("observedCache"), variable(name), "cache route " + name));
 
   const exportToken = selector.modifiers?.find(node => node.kind === ts.SyntaxKind.ExportKeyword);
   if (!exportToken) throw Error("Missing DSH selector export");
@@ -138,7 +146,7 @@ function generate(source) {
     ...status.map(node => node.name.text),
   ]);
   const module = dependencies([
-    ...exports.map(declaration), ...methods, ...status, ...summary, command, selector, pressure, ...tag,
+    ...exports.map(declaration), ...preExported.map(declaration), ...methods, ...status, ...summary, command, selector, pressure, ...tag,
     gates.preSlim, gates.skipRetry,
     veto.using, veto.raw, ...veto.quote, ...veto.decision, ...thunder, ...pricing.price, pricing.charge, pricing.source, ...pricing.summary,
     // Preserve the upstream guarded HOME_DIR initialization used by diagnostics.
@@ -181,6 +189,7 @@ export function buildThunderInput(messages, joined, taskLine) {
 }
 export function tagOfficialSummary(officialResult, officialShadowFile) {
   const original = officialResult;
+  let officialTarget = null;
   ${tag.map(original).join("\n")}
   return tagAgyPointer(original, officialResult);
 }
@@ -210,24 +219,34 @@ export function checkTurnEndCommit(state, chunk, options, quote = () => chunk.fr
 export function bindGuardedPressure(routePressureLimit) {
   return ({ ${original(pressure)} }).avoidsGuardedPressure;
 }
-export function tokenThresholdReason(measurement, settings) {
+export function tokenThresholdReason(measurement, settings, state, session, midTurn) {
+  ${checks.gates.map(original).join("\n")}
   if (${original(checks.threshold)}) return ${original(checks.reason)};
 }
-export function explainMidTurn(session, tool, step, budget, settings, totalTokens) {
+export function explainMidTurn(session, tool, step, budget, settings, totalTokens, state = {}) {
   if (${original(checks.interval)}) return "mid-turn-step-interval";
   ${checks.charge.map(original).join("\n")}
   if (${original(checks.spent)}) return "rewrite-budget";
+  if (${original(checks.preserve)}) return "preserve-kv";
+  if (${original(checks.defer)}) return "stage-fold-cooldown";
   if (${original(checks.growth)}) return "mid-turn-awaiting-growth";
   if (!(${original(checks.keep)})) return "below-keep-round-tokens";
   if (tool.type !== "tool/result" || ${original(checks.balance)}) return "incomplete-tool-round";
   return "rewrite-budget";
 }
 const checkCooldown = inCooldown;
+export function cacheRouteKey(provider, model, baseURL) {
+  ${cacheKeys.map(original).join("\n")}
+  const route = { provider, model, baseURL };
+  return key(route, endpoint(route));
+}
 export function bindMaintenance(services, synchronous) {
   const { selectNewestChunk, observeBatch, shadowDirectory } = services;
   ${status.map(original).join("\n")}
   const inCooldown = (session, options) => checkCooldown(session, { ...options, now: services.nowMs });
-  if (services.observedCache) cacheObservations.set(services.session, true);
+  if (services.observedCacheRoutes?.size) {
+    cacheObservations.set(services.session, { next: 0, routes: new Set(services.observedCacheRoutes) });
+  }
   return synchronous ? { ${methods.map(synchronousMethod).join(",\n")} } : { ${methods.map(original).join(",\n")} };
 }
 `;

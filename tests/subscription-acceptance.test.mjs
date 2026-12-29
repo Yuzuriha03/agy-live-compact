@@ -311,12 +311,12 @@ test("a turn-end gain floor defers an expensive rewrite with headroom and yields
     const evaluate = (turnEndMinGain, contextWindow) => applyGeminiLocalCuts({
       conversation_id: "gain-" + engineMode + "-" + turnEndMinGain + "-" + contextWindow,
       model: "gemini-2.5-pro", generationConfig: { maxOutputTokens: 8192 }, contents,
-    }, { ...cfg, engineMode, turnEndMinGain, contextWindow }, store);
+    }, { ...cfg, engineMode, billingMode: "metered", headroomTokens: 8192, turnEndMinGain, contextWindow }, store);
     assert.ok(evaluate(0, 256000).newCuts > 0);
     const delayed = evaluate(8000, 256000);
     assert.equal(delayed.skipReason, "turn-end-low-gain");
     assert.deepEqual(delayed.payload.contents, contents);
     assert.equal(store.listCuts(delayed.conversationKey).length, 0);
-    assert.ok(evaluate(8000, 90000).newCuts > 0);
+    assert.ok(evaluate(8000, 100000).newCuts > 0);
   }
 });

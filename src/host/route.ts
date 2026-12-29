@@ -1,7 +1,7 @@
 import type { DualProtocolGeminiPayload, GeminiContent, GeminiPart, LiveCompactSettings } from "../types.js";
 import type { PenroRuntimeController } from "../economics/penro-estimators.js";
 import { logSpineDecisionJsonl } from "../storage/jsonl-logs.js";
-import { appendOnlyReason } from "../upstream/penro-route.js";
+import { adapter, appendOnlyReason, boundApis, reasoningModel } from "../upstream/penro-route.js";
 import { resolveEngine } from "../upstream/plan.js";
 
 function replayBlock(part: GeminiPart) {
@@ -36,6 +36,23 @@ function replayMessage(message: GeminiContent) {
   return { ...metadata, role: "assistant", content: parts.map(replayBlock) };
 }
 
+function isResponsesRoute(route?: Record<string, unknown>): boolean {
+  const raw = adapter(route);
+  const api = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  return (boundApis.has(api) && api.endsWith("responses")) ||
+    (typeof route?.provider === "string" && /responses/i.test(route.provider));
+}
+
+function stripSessionRoutingIds(
+  value: Record<string, unknown> | undefined,
+  keepConversationIds: boolean,
+): Record<string, unknown> {
+  if (!value) return {};
+  if (keepConversationIds) return value;
+  const { conversation_id: _c1, conversationId: _c2, ...rest } = value;
+  return rest;
+}
+
 export function bindRequestGuard(
   contents: GeminiContent[],
   settings: LiveCompactSettings,
@@ -44,7 +61,7 @@ export function bindRequestGuard(
   sessionId?: string,
 ) {
   const messages = contents.map(replayMessage);
-  const route = {
+  const rawRoute = {
     ...envelope,
     model,
     provider: envelope?.provider ?? envelope?.request?.provider,
@@ -52,12 +69,18 @@ export function bindRequestGuard(
     adapter: envelope?.adapter ?? envelope?.request?.adapter,
     apiType: envelope?.apiType ?? envelope?.request?.apiType,
   };
+  // AGY envelopes carry conversation_id/conversationId as a local session routing key.
+  // Only forward them to DSH's continuation check on Responses/reasoning routes;
+  // previous_response_id, continuation_id, conversation and store always stay intact.
+  const keepConversationIds = reasoningModel(model) || isResponsesRoute(rawRoute) || isResponsesRoute(envelope?.request);
+  const route = stripSessionRoutingIds(rawRoute, keepConversationIds);
+  const requestContext = stripSessionRoutingIds(envelope?.request, keepConversationIds);
   // DSH binds replay permission to one session object and surface generation.
   // Keep that identity from request preparation through the first replacement.
   const session = {
     id: sessionId,
     requestHeader: () => ({ config: route }),
-    requestContext: () => ({ ...route, ...envelope?.request }),
+    requestContext: () => ({ ...route, ...requestContext }),
     surface: { contentGeneration: 0, nodes: messages.map((_, index) => index) },
     eventAt(index: number) {
       const message = messages[index];

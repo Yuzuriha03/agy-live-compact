@@ -88,8 +88,9 @@ await runTest("Upstream test/penro-policy.test.mjs: tariff priority, accounting,
   assert.deepEqual(resolvePriceRates("zai/glm-5.3-flash"), [0.15, 0.03, 0.5]);
   assert.deepEqual(resolvePriceRates("claude-opus-4-6-20260101"), [5, 0.5, 25]);
   assert.deepEqual(resolvePriceRates("hy4-flash", undefined, { input: 2, cacheRead: 1, output: 4 }), [2, 1, 4]);
-  assert.deepEqual(resolvePriceRates("step-5", rates, { input: 2, cacheRead: 1, output: 4 }), rates);
-  assert.throws(() => resolvePriceRates("any", [1, 0, 4]));
+  assert.deepEqual(resolvePriceRates("step-3.7-flash", rates, { input: 2, cacheRead: 1, output: 4 }), rates);
+  assert.deepEqual(resolvePriceRates("any", [1, 0, 4]), [1, 0.05, 4]);
+  assert.throws(() => resolvePriceRates("any", [1, 2, 4]));
   assert.equal(resolvePricingCliff("openai/gpt-5.4"), 272000);
   assert.equal(resolvePricingCliff("gemini-2.5-pro"), 200000);
   assert.equal(resolvePricingCliff("gpt-5.4-mini"), undefined);
@@ -136,9 +137,14 @@ await runTest("Upstream test/penro-policy.test.mjs: tariff priority, accounting,
   assert.equal(p.decide(history, 999999).mode, "urgent");
   assert.ok(!decision.authorizedIds.includes("user"));
 
-  for (const model of ["step-5", "hy4-flash", "glm-5.3-flash", "deepseek-v4.1-flash", "mini", "lite", "haiku", "nano", "small"]) {
+  for (const model of ["hy4-flash", "glm-5.3-flash", "deepseek-v4.1-flash", "mini", "lite", "haiku", "nano", "small"]) {
     assert.deepEqual(resolveModelConservatism(model), { lambda: 2, activeWorkHysteresis: 2, fidelityContract: true });
   }
+  assert.deepEqual(resolveModelConservatism("deepseek-v4-pro"), { lambda: 1, activeWorkHysteresis: 2, fidelityContract: false });
+  assert.deepEqual(resolveModelConservatism("custom-model", "auto", "latest", undefined, { regime: "unlisted_cloud" }),
+    { lambda: 2, activeWorkHysteresis: 2, fidelityContract: true });
+  assert.deepEqual(resolveModelConservatism("custom-model", "auto", "latest", undefined, { regime: "unlisted_cloud", uncachedObserved: true }),
+    { lambda: 3, activeWorkHysteresis: 2, fidelityContract: true });
 
   const env = { SPINE_INGRESS_MIN_TOKENS: "13500" };
   assert.equal(hybridSettings({}, env).ingressMinTokens, 13500);
@@ -146,12 +152,20 @@ await runTest("Upstream test/penro-policy.test.mjs: tariff priority, accounting,
 
   const user = node("u", "user", 100);
   const cases = [
-    ["done", "rentDone", [node("a", "work", 5500), user], 5060, 13],
-    ["active", "rentActive", [user, ...Array.from({ length: 21 }, (_, i) => node("r" + i, "work", 2000))], 34960, 23],
-    ["fold", "rentSummary", [node("x1", "summary", 6000), node("x2", "summary", 6000), user], 7500, 10],
+    ["done", "rentDone", [node("a", "work", 5500), user], 5060, 7],
+    ["active", "rentActive", [user, ...Array.from({ length: 21 }, (_, i) => node("r" + i, "work", 2000))], 34960, 12],
+    ["fold", "rentSummary", [node("x1", "summary", 6000), node("x2", "summary", 6000), user], 7500, 5],
   ];
   for (const [mode, key, nodes, rent, due] of cases) {
-    const pc = new PolicyController({ usableWindow: 200000, rates: [1, 1, 1], lambda: 2, preset: "latest" });
+    const config = { usableWindow: 200000, rates: [1, 1, 1] };
+    const latest = new PolicyController({ ...config, lambda: 2, preset: "latest" });
+    // Even after rent accrues, 30k is below the 32k occupancy floor on this window.
+    for (let step = 0; step < 30; step++) {
+      assert.equal(latest.decide(nodes, 30000).shouldNotify, false);
+    }
+    assert.ok(latest[key] > 0);
+
+    const pc = new PolicyController({ ...config, preset: "paper-v1" });
     for (let step = 1; step < due; step++) {
       assert.equal(pc.decide(nodes, 30000).shouldNotify, false);
       assert.equal(pc[key], step * rent);
@@ -490,6 +504,8 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
 
   process.env.SPINE_SHADOW_DIR = tmpShadow;
   process.env.SPINE_ENGINE = "cloud";
+  // The loopback receiver simulates a metered Code Assist endpoint.
+  process.env.SPINE_BILLING_MODE = "metered";
   process.env.SPINE_CONTEXT_WINDOW = "60000";
 
   const bridge = await startSpineBridge({
@@ -648,7 +664,7 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
 
     fs.writeFileSync(
       path.join(tmpShadow, "settings.json"),
-      JSON.stringify({ mode: "penro", contextWindow: 40000 }, null, 2),
+      JSON.stringify({ mode: "penro", contextWindow: 30000 }, null, 2),
       "utf8"
     );
 
@@ -826,6 +842,7 @@ await runTest("Code Assist v1internal: L2 local cuts and L3 stage folding throug
     await new Promise((resolve) => mockUpstream.close(resolve));
     delete process.env.SPINE_CONTEXT_WINDOW;
     delete process.env.SPINE_ENGINE;
+    delete process.env.SPINE_BILLING_MODE;
   }
 });
 
@@ -893,7 +910,7 @@ await runTest("Edge 9: Official compaction baseline on restored session vs skip-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-edge9-"));
   const store = await openStoreDirect(tmpDir);
   try {
-    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_ENGINE: "local" });
+    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_MIN_TOKENS: "20000" });
     const round = (n) => [
       { role: "model", parts: [{ functionCall: { id: `r${n}`, name: "execute_bash", args: { command: "echo ok" } } }] },
       { role: "user", parts: [{ functionResponse: { id: `r${n}`, name: "execute_bash", response: { output: "line ok\n".repeat(4000) } } }] },
@@ -942,7 +959,7 @@ await runTest("Edge 10: Penro fold rejects parallel tool call ('Fold must be cal
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-edge10-"));
   const store = await openStoreDirect(tmpDir);
   try {
-    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_MODE: "penro", SPINE_CONTEXT_WINDOW: "36000" });
+    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_MODE: "penro", SPINE_CONTEXT_WINDOW: "30000" });
     const round = (n, size = 35000) => [
       { role: "model", parts: [{ functionCall: { id: `f${n}`, name: "execute_bash", args: { command: `step-${n}` } } }] },
       { role: "user", parts: [{ functionResponse: { id: `f${n}`, name: "execute_bash", response: { output: `data-${n} `.repeat(Math.ceil(size / 8)) } } }] },
@@ -1052,7 +1069,7 @@ await runTest("Edge 11: Mid-turn open todo_write protection, SPINE_CARD_USAGE=1 
   const store = await openStoreDirect(tmpDir);
   try {
     // 1. v1.2.2 `SPINE_FIRST_STEP_PREFIX=1` moves `<SYSTEM_MESSAGE>` host context before initial user task on step 1
-    const cfgPrefix = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_FIRST_STEP_PREFIX: "1", SPINE_CARD_USAGE: "1", SPINE_ENGINE: "local" });
+    const cfgPrefix = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_FIRST_STEP_PREFIX: "1", SPINE_CARD_USAGE: "1", SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_MIN_TOKENS: "20000" });
     const step1Out = applyGeminiLocalCuts(
       {
         conversation_id: "conv_prefix",
@@ -1174,7 +1191,9 @@ await runTest("Edge 12: penro-ingress CRLF normalization, non-error shell exit m
     });
     assert.equal(readDec.shouldArchive, true);
     assert.equal(readDec.isError, false);
-    assert.match(readDec.previewCard, /^JSON object keys: items/);
+    // Upstream v1.4.0 penro-tables.js emits a lossless structured JSON row table preview for uniform arrays.
+    assert.match(readDec.previewCard, /^Structured tool result\n/);
+    assert.match(readDec.previewCard, /Envelope: \{"items":\{\{rows:0\}\}\}/);
 
     // 3. `explicitIsError=true` on `execute_bash` raises threshold to >= 8000 (`ERROR_INGRESS_FLOOR_TOKENS`)
     //    and suppresses `shellExitMarker` + `structured()`!
@@ -1261,7 +1280,7 @@ await runTest("Edge 14: Immediate fold grant consumption + multi-span atomic #11
   const tightCfg = loadSettings({
     SPINE_SHADOW_DIR: tmpDir,
     SPINE_MODE: "penro",
-    SPINE_CONTEXT_WINDOW: "32000",
+    SPINE_CONTEXT_WINDOW: "26000",
     SPINE_SHADOW_MAX_BYTES: "45000",
   });
   assert.equal(tightCfg.shadowMaxBytes, 45000);
@@ -1300,7 +1319,7 @@ await runTest("Edge 14: Immediate fold grant consumption + multi-span atomic #11
   }
 
   // Part B: Immediate grant consumption after a successful fold
-  const normalCfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_MODE: "penro", SPINE_CONTEXT_WINDOW: "32000" });
+  const normalCfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_MODE: "penro", SPINE_CONTEXT_WINDOW: "26000" });
   const normalStore = await openStoreDirect(tmpDir, normalCfg.shadowMaxBytes);
   try {
     const out2 = applyGeminiLocalCuts({ conversation_id: "conv_once", model: "gemini-2.5-pro", contents: baseContents }, normalCfg, normalStore);
@@ -1390,7 +1409,7 @@ await runTest("Edge 16: Bare <toolCallId> recall after localCut & safe [shadow:c
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-edge16-"));
   const store = await openStoreDirect(tmpDir);
   try {
-    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_ENGINE: "local" });
+    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_MIN_TOKENS: "20000" });
     const mkRound = (idx, extraLine = "") => [
       { role: "model", parts: [{ functionCall: { id: `call_raw_cut_${idx}`, name: "execute_bash", args: { command: `check-${idx}` } } }] },
       {
@@ -1497,13 +1516,14 @@ await runTest("Edge 17: Live gzipped SSE usageMetadata tap in Bridge + resetStep
   const upPort = mockUpstream.address().port;
 
   process.env.SPINE_SHADOW_DIR = tmpDir;
-  fs.writeFileSync(path.join(tmpDir, "settings.json"), JSON.stringify({ mode: "penro", contextWindow: 36000 }), "utf8");
+  // Bridge and the MCP reader must see the same route when restoring a fold grant.
+  fs.writeFileSync(path.join(tmpDir, "settings.json"), JSON.stringify({
+    mode: "penro", contextWindow: 36000, codeAssistUpstream: `http://127.0.0.1:${upPort}`,
+  }), "utf8");
 
   const bridge = await startSpineBridge({
     port: 0,
     host: "127.0.0.1",
-    codeAssistUpstream: `http://127.0.0.1:${upPort}`,
-    geminiApiUpstream: `http://127.0.0.1:${upPort}`,
   });
   const bPort = bridge.address().port;
 
@@ -1529,9 +1549,10 @@ await runTest("Edge 17: Live gzipped SSE usageMetadata tap in Bridge + resetStep
       req.end();
     });
 
+  let checkStore;
   try {
-    // Keep the 36k window under the same pressure with 4 chars per token.
-    const mkWork = (n, chars = 41000) => [
+    // Keep the 36k window under urgent pressure (25k >= 36k - 12k) with 4 chars per token.
+    const mkWork = (n, chars = 50000) => [
       { role: "model", parts: [{ functionCall: { id: `u_call_${n}`, name: "execute_bash", args: { command: `cmd-${n}` } } }] },
       { role: "user", parts: [{ functionResponse: { id: `u_call_${n}`, name: "execute_bash", response: { output: "z".repeat(chars) } } }] },
     ];
@@ -1552,7 +1573,7 @@ await runTest("Edge 17: Live gzipped SSE usageMetadata tap in Bridge + resetStep
     // Wait a tick for `upstreamRes.on("end")` side tap to commit to SQLite
     await new Promise((r) => setTimeout(r, 40));
 
-    const checkStore = await openStoreDirect(tmpDir);
+    checkStore = await openStoreDirect(tmpDir);
     const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir });
     const s1 = checkStore.getSessionState("conv_usage_tap");
     const p1 = hydratePenroRuntime(cfg, "gemini-2.5-pro", 36000, undefined, s1.penroStateJson);
@@ -1583,8 +1604,6 @@ await runTest("Edge 17: Live gzipped SSE usageMetadata tap in Bridge + resetStep
     const folded = JSON.parse(foldRes.text).folded;
     const pAfterFold = hydratePenroRuntime(cfg, "gemini-2.5-pro", 36000, undefined, checkStore.getSessionState("conv_usage_tap").penroStateJson);
     assert.ok(pAfterFold.policy.est.getCompactOut() > beforeEwmaOut, "Proportional lastOutputTokens=3000 must raise ewmaCompactOut above 1000");
-    checkStore.close();
-
     // Next Bridge request binds the fold AND rebases `penro.latest` downward so no duplicate urgent notice fires!
     mockPromptTokens = 4200;
     mockCandTokens = 50;
@@ -1602,6 +1621,7 @@ await runTest("Edge 17: Live gzipped SSE usageMetadata tap in Bridge + resetStep
     assert.equal(r2.headers["x-spine-stage-folds"], "1");
     assert.equal(r2.headers["x-spine-fold-notice"], "0", "Rebased penro.latest after stage fold must prevent phantom duplicate urgent notice");
   } finally {
+    checkStore?.close();
     await bridge.closeAll();
     await new Promise((resolve) => mockUpstream.close(resolve));
     delete process.env.SPINE_SHADOW_DIR;
@@ -1613,7 +1633,7 @@ await runTest("Edge 18: Deduplicated chronological observeAssistantStep, persist
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-edge18-"));
   const store = await openStoreDirect(tmpDir);
   try {
-    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_FIRST_STEP_PREFIX: "1", SPINE_ENGINE: "cloud" });
+    const cfg = loadSettings({ SPINE_SHADOW_DIR: tmpDir, SPINE_FIRST_STEP_PREFIX: "1", SPINE_ENGINE: "cloud", SPINE_MIN_TOKENS: "20000" });
 
     // 1. Step 1 commits `[<SYSTEM_MESSAGE>, userTask]`, and Step 2 (stateless HTTP history from client) keeps `[<SYSTEM_MESSAGE>, userTask, ...]`!
     const step1 = applyGeminiLocalCuts(

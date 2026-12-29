@@ -882,7 +882,7 @@ for (const same of [false, true]) {
     const toolCall = { id: "x", name: "read_file", args: { Path: "src/file.ts" } };
     const bodies = ["line a\n".repeat(6000), (same ? "line a\n" : "line b\n").repeat(6000)];
     fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({
-      engineMode: "local", minTokens: 1000, chunkMinTokens: 600, auto: false, ingressOffload: false,
+      engineMode: "local", billingMode: "metered", minTokens: 1000, chunkMinTokens: 600, auto: false, ingressOffload: false,
     }));
     for (const [i, result] of bodies.entries()) {
       hook(dir, { conversationId, toolCall, stepIdx: 2 + 2 * i, result });

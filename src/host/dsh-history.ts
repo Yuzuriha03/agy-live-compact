@@ -6,7 +6,7 @@ import { estimateMessage } from "../upstream/token-meter/estimate.js";
 import { drainRewrite } from "../upstream/shadow.js";
 
 type Entries = ReturnType<CutHistory["read"]>;
-type Batch = { cutSaved: number; cutRewrite: number; foldRewrite: number };
+type Batch = { cutSaved: number; cutRewrite: number; foldRewrite: number; sawFold?: boolean };
 
 // Bridge and Hook may see the replacement in either order. Merge the two
 // observations under the store's checkpoint lock, never on a summary upload.
@@ -27,8 +27,23 @@ export function recordReplacement(
     return prior.count;
   }
   const stats = { nativeCompactions: prior?.count ?? previousCount };
-  bindStats(stats, session);
-  recordNativeCompaction(stats, session);
+  const cid = event.receipt ?? event.wire ?? event.summaryHash ?? "native-" + (event.step ?? previousCount);
+  const prev = {
+    seq: 1, type: "compaction/summary",
+    data: { compactionId: cid, shadowedSeqs: [0], shadowedRange: { start: 0, end: 0 } },
+  };
+  const marker = {
+    seq: 2, type: "user/message",
+    surfaceOp: { op: "replace", startSeq: 0, endSeq: 0 },
+    sourceEventSeqs: [1, 0],
+    data: { source: { kind: "compact-checkpoint", compactionId: cid } },
+  };
+  const bound = {
+    ...session,
+    eventAt: (seq: number) => seq === 1 ? prev : seq === 2 ? marker : undefined,
+  };
+  bindStats(stats, bound);
+  recordNativeCompaction(stats, bound, 2, cid);
   state.nativeReplacement = { count: stats.nativeCompactions, ...event };
   state.afterCompact = { state: "pending" };
   return stats.nativeCompactions;
@@ -43,6 +58,7 @@ function rewrite(batch: Batch) {
 class Ledger {
   localCutCount = 0;
   stageFoldCount = 0;
+  foldCallCount = 0;
   cutSavedTokens = 0;
   foldSavedTokens = 0;
   rewritten = 0;
@@ -57,6 +73,8 @@ class Ledger {
       for (const row of entries) {
         if (row.triggerType === "stage-fold") {
           this.stageFoldCount++;
+          if (!batch.sawFold) this.foldCallCount++;
+          batch.sawFold = true;
           this.foldSavedTokens += row.savedTokens;
           batch.foldRewrite = Math.max(batch.foldRewrite, row.rewriteTokens);
         } else {
@@ -76,6 +94,7 @@ class Ledger {
   commit(delta: Ledger) {
     this.localCutCount += delta.localCutCount;
     this.stageFoldCount += delta.stageFoldCount;
+    this.foldCallCount += delta.foldCallCount;
     this.cutSavedTokens += delta.cutSavedTokens;
     this.foldSavedTokens += delta.foldSavedTokens;
     this.rewritten += delta.rewritten;
@@ -120,11 +139,14 @@ class HistorySession {
       this.seed();
     }
     bindStats(this.state, this);
+    // A synchronous snapshot consumed every page above. A subsequent dock
+    // poll must not replay an empty tail over its checkpoint readings.
+    if (this.ready) Object.assign(this.state.statsPrefix as object, { restored: true });
   }
 
   private seed() {
-    const { localCutCount, stageFoldCount, cutSavedTokens, foldSavedTokens } = this.ledger;
-    Object.assign(this.state, { localCutCount, stageFoldCount, cutSavedTokens, foldSavedTokens });
+    const { localCutCount, stageFoldCount, foldCallCount, cutSavedTokens, foldSavedTokens } = this.ledger;
+    Object.assign(this.state, { localCutCount, stageFoldCount, foldCallCount, cutSavedTokens, foldSavedTokens });
     this.saved = cutSavedTokens + foldSavedTokens;
     this.rewritten = this.ledger.rewritten;
   }

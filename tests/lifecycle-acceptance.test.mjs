@@ -334,7 +334,10 @@ test("parallel responses pair by ID in reverse arrival order within one user tur
 });
 
 test("out-of-order parallel replies survive local cut without splitting the batch and keep archived originals", async (t) => {
-  const { store, settings } = await withStore(t, { SPINE_ENGINE: "local", SPINE_LOCAL_CUT: "1", SPINE_INGRESS_OFFLOAD: "0", SPINE_KEEP_ROUNDS: "1" });
+  const { store, settings } = await withStore(t, {
+    SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_LOCAL_CUT: "1",
+    SPINE_INGRESS_OFFLOAD: "0", SPINE_KEEP_ROUNDS: "1", SPINE_KEEP_ROUND_TOKENS: "0",
+  });
   const big = (tag) => tag + " evidence\n".repeat(2200);
   const contents = [
     user("Parallel investigation"),
@@ -389,7 +392,10 @@ test("mismatched response name or ambiguous duplicate ID never completes a tool 
 // ---------------------------------------------------------------------------
 
 test("trailing unanswered tool call skips local cut and remains untouched on the wire", async (t) => {
-  const { store, settings } = await withStore(t, { SPINE_ENGINE: "local", SPINE_LOCAL_CUT: "1", SPINE_INGRESS_OFFLOAD: "0", SPINE_KEEP_ROUNDS: "1" });
+  const { store, settings } = await withStore(t, {
+    SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_LOCAL_CUT: "1",
+    SPINE_INGRESS_OFFLOAD: "0", SPINE_KEEP_ROUNDS: "1", SPINE_KEEP_ROUND_TOKENS: "0",
+  });
   const contents = [
     user("Start"),
     ...pair("r1"),
@@ -476,7 +482,9 @@ test("upstream jobCutDecision cuts open jobs and writes explicit open-job warnin
 });
 
 test("Gemini local cut over an open background job receipt records the upstream open-job card warning", async (t) => {
-  const { store, settings } = await withStore(t, { SPINE_ENGINE: "local", SPINE_LOCAL_CUT: "1", SPINE_KEEP_ROUNDS: "1" });
+  const { store, settings } = await withStore(t, {
+    SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_LOCAL_CUT: "1", SPINE_KEEP_ROUNDS: "1",
+  });
   const jobOut = "working line\n".repeat(2000) + "[still running after 500ms; moved to background job bash-77]";
   const contents = [
     user("Run background job then continue"),
@@ -804,7 +812,7 @@ test("parallel fold from the generation stream is rejected before any archive wr
   const prior = process.env.SPINE_SHADOW_DIR;
   process.env.SPINE_SHADOW_DIR = settings.shadowDir;
   fs.writeFileSync(path.join(settings.shadowDir, "settings.json"), JSON.stringify({
-    mode: "penro", contextWindow: settings.contextWindow,
+    mode: "penro", contextWindow: settings.contextWindow, billingMode: "metered",
   }));
   const calls = modelCalls(["fold1", CONTEXT_TOOL, { action: "fold", ...foldArgs(groups) }],
     ["sib1", "execute_bash", { command: "pwd" }]);
@@ -835,6 +843,7 @@ test("parallel fold from the generation stream is rejected before any archive wr
     if (prior === undefined) delete process.env.SPINE_SHADOW_DIR;
     else process.env.SPINE_SHADOW_DIR = prior;
   }
+  assert.equal(JSON.parse(store.getSessionState(id).penroStateJson).grant?.parallel, true);
   const folded = await executeUpstreamContextTool("fold", { conversationId: id, ...foldArgs(groups) }, store, settings);
   assert.equal(folded.isError, true, "parallel fold returned false success to model: " + folded.text);
   assert.equal(folded.text, "Fold must be called alone");

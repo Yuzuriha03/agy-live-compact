@@ -11,8 +11,11 @@ import type { GeminiContent, GeminiPart, LiveCompactSettings, PenroPreset } from
 import {
   canonicalToolArgs, canonicalToolName, isGeminiToolError, isMixedToolResponse, pairToolResponses,
 } from "../cutter/gemini-surface-session.js";
+import { cacheRouteKey, resolveDshPressureLimit } from "dsh:planner";
 import { withShadowDirectory } from "../host/ingress-vault.js";
 import { getModelRateProfile } from "./penro-rates.js";
+import { resolveRequestEngine } from "../host/route.js";
+import type { BillingRegime } from "../upstream/penro-rates.js";
 
 import { isBridgeCallId, PenroSessionController } from "../upstream/penro-fold.js";
 import { markBridgeRoute } from "../host/tool-lifecycle.js";
@@ -34,6 +37,7 @@ export type PenroRuntimeState = {
   cacheReads?: number;
   promptTokens?: number;
   nativeCompactions?: number;
+  foldCallCount?: number;
 };
 
 export interface SerializedFoldGrant {
@@ -48,6 +52,7 @@ export interface SerializedFoldGrant {
   end?: number;
   bypass?: boolean;
   minimumRelief?: number;
+  maxChanges?: number;
   searchId?: string;
   allowed: string[];
   spans: Array<[string, string]>;
@@ -84,7 +89,12 @@ export interface MeterRequest {
 type FoldRejections = Pick<PenroSessionController,
   "turnFoldRejections" | "consecutiveFoldRejections" | "foldPausedForTurn" | "foldCooldownUntilStep" |
   "ignoreStreak" | "noticeCooldown" | "urgentCooldown" | "detachedSteps" | "detachedRepeatStep" |
-  "postFoldUntil" | "exchangeTokens" | "invitation">;
+  "postFoldUntil" | "postL3Until" | "exchangeTokens" | "invitation">;
+
+interface PreparedRoute {
+  provider: string;
+  codeAssist: boolean;
+}
 
 interface UsageAnchor extends MeterRequest {
   prompt: number;
@@ -117,6 +127,10 @@ export interface PenroRuntimeController {
   appendOnly?: boolean;
   appendOnlyReason?: ReturnType<typeof appendOnlyReason>;
   observedCache?: boolean;
+  route?: PreparedRoute;
+  cacheRouteKey?: string;
+  observedCacheRoutes?: Set<string>;
+  tierSettings?: Pick<LiveCompactSettings, "foldConservatism" | "activeWorkHysteresis">;
   preset: PenroPreset;
   frozen?: boolean;
   state?: PenroRuntimeState;
@@ -124,6 +138,12 @@ export interface PenroRuntimeController {
   policy: PolicyController;
   tier: { lambda: number; activeWorkHysteresis: number; fidelityContract: boolean };
   rates: [number, number, number];
+  regime?: BillingRegime;
+  observedRequests?: number;
+  observedCacheRead?: number;
+  consecutiveUncachedRequests?: number;
+  uncachedObserved?: boolean;
+  maxTokens?: number;
   contextWindow: number;
   usableWindow: number;
   cacheWriteMultiplier: number;
@@ -165,6 +185,8 @@ interface PersistedPenroBlob {
   appendOnly?: boolean;
   appendOnlyReason?: ReturnType<typeof appendOnlyReason>;
   observedCache?: boolean;
+  route?: PreparedRoute;
+  observedCacheRoutes?: string[];
   frozen?: boolean;
   v: 320 | 321 | 322;
   preset: string;
@@ -197,6 +219,12 @@ interface PersistedPenroBlob {
   noticeFingerprint?: string;
   contextWindow?: number;
   usableWindow?: number;
+  maxTokens?: number;
+  regime?: BillingRegime;
+  observedRequests?: number;
+  observedCacheRead?: number;
+  consecutiveUncachedRequests?: number;
+  uncachedObserved?: boolean;
   midTurnCharges?: MidTurnChargeEntry[];
   midTurnAfterTokens?: number | null;
   firstStepPrefixCommit?: FirstStepPrefixCommit | null;
@@ -235,8 +263,37 @@ interface PersistedPenroBlob {
   };
 }
 
-export function computeUpstreamUsableWindow(contextWindow: number, maxTokens?: number): number {
-  return new PenroSessionController({}, {}, {})
+function pressureEngineFor(settings?: LiveCompactSettings, appendOnly?: boolean) {
+  if (!settings) return {};
+  return {
+    liveConfig: settings,
+    config: {
+      ...settings,
+      retainTokens: settings.retainRatio === undefined ? settings.retainTokens : undefined,
+      maxTokens: settings.maxTokens ?? settings.headroomTokens,
+    },
+    appendOnlyGuard: () => Boolean(appendOnly),
+    engineFor: () => ({
+      engine: settings.engine,
+      source: settings.engineMode === "local" ? "config" : "default",
+    }),
+    resolveDshPressureLimit(
+      agent: unknown,
+      route: { provider?: string; model?: string; reserveTokens?: number; maxTokens?: number } | undefined,
+      window: number,
+      reserve?: number,
+    ) {
+      return resolveDshPressureLimit(agent, this, route, window, reserve, { penro: true });
+    },
+  };
+}
+
+export function computeUpstreamUsableWindow(
+  contextWindow: number,
+  maxTokens?: number,
+  settings?: LiveCompactSettings,
+): number {
+  return new PenroSessionController(pressureEngineFor(settings), {}, {})
     .configure({ session: {}, options: { maxTokens } }, { contextWindow }).policy.cfg.usableWindow;
 }
 
@@ -267,7 +324,20 @@ function restoreController(
     usableWindow: finiteNumber(saved.usableWindow) ?? 0,
   });
   controller.policy = policy;
-  controller.routeKey = JSON.stringify([saved.state?.provider ?? "antigravity", saved.model ?? model]);
+  controller.routeKey = JSON.stringify([saved.route?.provider ?? saved.state?.provider ?? "antigravity", saved.model ?? model]);
+  if (saved.regime) controller.regime = saved.regime;
+  if (typeof saved.observedRequests === "number" && Number.isFinite(saved.observedRequests)) {
+    controller.observedRequests = saved.observedRequests;
+  }
+  if (typeof saved.observedCacheRead === "number" && Number.isFinite(saved.observedCacheRead)) {
+    controller.observedCacheRead = saved.observedCacheRead;
+  }
+  if (typeof saved.consecutiveUncachedRequests === "number" && Number.isFinite(saved.consecutiveUncachedRequests)) {
+    controller.consecutiveUncachedRequests = saved.consecutiveUncachedRequests;
+  }
+  if (typeof saved.uncachedObserved === "boolean") {
+    controller.uncachedObserved = saved.uncachedObserved;
+  }
   controller.steps = finiteNumber(saved.steps) ?? 0;
   controller.latest = finiteNumber(saved.latest) ?? 0;
   controller.latestFromUsage = Boolean(saved.latestFromUsage);
@@ -324,7 +394,8 @@ export function hydratePenroRuntime(
   contextWindowOverride?: number,
   maxTokens?: number,
   rawJson?: string,
-  source: "wire" | "receipt" = explicitWireModel ? "wire" : "receipt"
+  source: "wire" | "receipt" = explicitWireModel ? "wire" : "receipt",
+  prepared?: { provider: string; codeAssist?: boolean; foldProvider?: string; appendOnly?: boolean },
 ): PenroRuntimeController {
   let persisted: PersistedPenroBlob | null = null;
   if (rawJson && rawJson.trim()) {
@@ -338,6 +409,23 @@ export function hydratePenroRuntime(
 
   const model = explicitWireModel || persisted?.model || settings.activeModel;
   const modelChanged = Boolean(persisted?.model && persisted.model !== model);
+  const previousRoute = persisted?.route;
+  const previousProvider = previousRoute?.provider ?? persisted?.state?.provider ?? "antigravity";
+  const provider = prepared?.provider ?? previousProvider;
+  // A Hook-only replay has a provider, but no prepared HTTP endpoint.
+  const codeAssist = prepared ? prepared.codeAssist : previousRoute?.codeAssist;
+  const route = codeAssist === undefined ? undefined : { provider, codeAssist };
+  const endpoint = route && (route.codeAssist ? settings.codeAssistUpstream : settings.geminiApiUpstream);
+  const cacheKey = cacheRouteKey(provider, model, endpoint);
+  const observedCacheRoutes = new Set(Array.isArray(persisted?.observedCacheRoutes)
+    ? persisted.observedCacheRoutes.filter(key => typeof key === "string" && /^[a-f0-9]{64}$/.test(key)) : []);
+  // Older records identify only a provider/model. DSH treats endpoint-free
+  // evidence as belonging exclusively to an endpoint-free lookup.
+  if (persisted?.observedCache && !persisted.observedCacheRoutes && persisted.model) {
+    observedCacheRoutes.add(cacheRouteKey(persisted.state?.provider ?? "antigravity", persisted.model));
+  }
+  const observedCache = observedCacheRoutes.has(cacheKey);
+  const engine = route && endpoint ? resolveRequestEngine(settings, route.codeAssist, provider, observedCache).engine : settings.engine;
   const preset = safePreset(settings.preset, persisted?.preset);
   const rawWin =
     contextWindowOverride ||
@@ -348,17 +436,29 @@ export function hydratePenroRuntime(
   const window = rawWin > 0 ? rawWin : 200_000;
   // A receipt may repeat the model name without repeating the request's
   // output limit. A new generation with no limit uses DSH's default reserve.
-  if (source === "receipt" && !modelChanged && maxTokens === undefined &&
-      persisted?.contextWindow === window && persisted.usableWindow) {
-    maxTokens = window - persisted.usableWindow;
+  // #246: prefer persisted maxTokens over window - usableWindow, since
+  // penroUsableWindow or host pressure limits can cap usableWindow independently.
+  if (source === "receipt" && !modelChanged && provider === previousProvider &&
+      maxTokens === undefined && persisted?.contextWindow === window) {
+    if (typeof persisted.maxTokens === "number" && Number.isSafeInteger(persisted.maxTokens) && persisted.maxTokens >= 0) {
+      maxTokens = persisted.maxTokens;
+    } else if (!persisted.regime && persisted.usableWindow && persisted.usableWindow <= window) {
+      maxTokens = window - persisted.usableWindow;
+    }
   }
+  maxTokens ??= 0;
   const state: PenroRuntimeState = { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset };
-  const controller = new PenroSessionController({ liveConfig: settings }, state, {});
+  const controller = new PenroSessionController(
+    pressureEngineFor({ ...settings, engine }, prepared?.appendOnly ?? persisted?.appendOnly), state, {},
+  );
   // Pre-preset archives were issued under the latest preset.
   const persistedPreset = persisted ? safePreset(persisted.preset) : preset;
   if (persisted) restoreController(controller, persisted, persistedPreset, model);
   controller.configure({ session: {}, options: { maxTokens } }, {
-    provider: persisted?.state?.provider ?? "antigravity", model, contextWindow: window,
+    provider,
+    model,
+    contextWindow: window,
+    baseURL: endpoint,
   });
   const paused = isPaused(state);
   if (paused) {
@@ -374,9 +474,20 @@ export function hydratePenroRuntime(
 
   const runtime: PenroRuntimeController = {
     model,
+    route,
+    cacheRouteKey: cacheKey,
+    observedCacheRoutes,
+    observedCache,
+    tierSettings: { foldConservatism: settings.foldConservatism, activeWorkHysteresis: settings.activeWorkHysteresis },
     policy,
     tier,
     rates,
+    regime: controller.regime,
+    observedRequests: controller.observedRequests,
+    observedCacheRead: controller.observedCacheRead,
+    consecutiveUncachedRequests: controller.consecutiveUncachedRequests,
+    uncachedObserved: controller.uncachedObserved,
+    maxTokens,
     contextWindow: controller.contextWindow,
     usableWindow,
     cacheWriteMultiplier,
@@ -453,16 +564,14 @@ export function hydratePenroRuntime(
     if (typeof tool?.fingerprint === "string" && typeof tool.route === "string") {
       runtime.state!.lastToolRoute = tool;
     }
-    for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions"] as const) {
+    for (const key of ["archiveMissCount", "peakTokens", "cacheReads", "promptTokens", "nativeCompactions", "foldCallCount"] as const) {
       const value = finiteNumber(persisted.state[key]);
       if (value !== undefined && value >= 0 && Number.isSafeInteger(value)) runtime.state![key] = value;
     }
   }
 
-  // DSH remembers observed cache traffic for the whole session. Only the
-  // usage anchor and pending batch are tied to one prepared model route.
-  runtime.observedCache = persisted.observedCache;
-  if (!modelChanged) {
+  const sameRoute = !modelChanged && (!previousRoute || previousProvider === provider);
+  if (sameRoute) {
     const echo = persisted.bridgeUsageEcho;
     if (echo && echo.request === runtime.wireFingerprint && Array.isArray(echo.callIds)) {
       runtime.bridgeUsageEcho = echo;
@@ -471,7 +580,11 @@ export function hydratePenroRuntime(
     runtime.meteredRequest = persisted.meteredRequest;
     if (!paused) runtime.usageAnchor = persisted.usageAnchor;
   }
-  if (!modelChanged && !presetChanged && !paused && !foldPaused(runtime)) {
+  const sameBudget = persisted.usableWindow === undefined || persisted.usableWindow === usableWindow;
+  const sameRegime = persisted.regime === undefined || persisted.regime === controller.regime;
+  const foldProvider = prepared?.foldProvider ?? prepared?.provider;
+  const sameFoldRoute = !modelChanged && (!foldProvider || foldProvider === (persisted.state?.provider ?? "antigravity"));
+  if (sameFoldRoute && sameBudget && sameRegime && !presetChanged && !paused && !foldPaused(runtime)) {
     runtime.grant = compatibleHistoricalGrant(persisted.grant, window);
     if (persisted.deferredGrant && !runtime.grant && runtime.noticeFingerprint) {
       runtime.deferredGrant = compatibleHistoricalGrant(persisted.deferredGrant, window) ?? undefined;
@@ -484,6 +597,8 @@ export function hydratePenroRuntime(
 export function serializePenroRuntime(runtime: PenroRuntimeController, activeModel?: string): string {
   const e = runtime.policy.est;
   const p = runtime.policy;
+  const observedCacheRoutes = new Set(runtime.observedCacheRoutes);
+  if (runtime.observedCache && runtime.cacheRouteKey) observedCacheRoutes.add(runtime.cacheRouteKey);
   const blob: PersistedPenroBlob = {
     v: 322,
     preset: p.settings.preset,
@@ -517,12 +632,20 @@ export function serializePenroRuntime(runtime: PenroRuntimeController, activeMod
     appendOnly: runtime.appendOnly,
     appendOnlyReason: runtime.appendOnlyReason,
     observedCache: runtime.observedCache,
+    route: runtime.route,
+    observedCacheRoutes: observedCacheRoutes.size ? [...observedCacheRoutes] : undefined,
     checkpoint: runtime.checkpoint,
     meteredRequest: runtime.meteredRequest,
     usageAnchor: runtime.usageAnchor,
     noticeFingerprint: runtime.noticeFingerprint,
     contextWindow: runtime.contextWindow,
     usableWindow: runtime.usableWindow,
+    maxTokens: runtime.maxTokens,
+    regime: runtime.regime,
+    observedRequests: runtime.observedRequests,
+    observedCacheRead: runtime.observedCacheRead,
+    consecutiveUncachedRequests: runtime.consecutiveUncachedRequests,
+    uncachedObserved: runtime.uncachedObserved,
     midTurnCharges: runtime.midTurnCharges.slice(-48),
     midTurnAfterTokens: runtime.midTurnAfterTokens,
     firstStepPrefixCommit: runtime.firstStepPrefixCommit,
@@ -592,12 +715,19 @@ export function observeProviderUsage(
   outputTokens?: number
 ): void {
   const usage = typeof usageOrPrompt === "number" ? { inputTokens: usageOrPrompt, outputTokens } : usageOrPrompt;
-  const controller = new PenroSessionController({}, runtime.state ?? {}, {});
+  const controller = new PenroSessionController({ liveConfig: runtime.tierSettings }, runtime.state ?? {}, {});
   const session = { surface: { contentGeneration: 0 } };
   controller.session = new WeakRef(session);
   const source = { provider: runtime.state?.provider ?? "antigravity", model: runtime.model };
   controller.routeKey = JSON.stringify([source.provider, source.model]);
+  controller.model = runtime.model;
+  controller.tier = runtime.tier;
   controller.policy = runtime.policy;
+  controller.regime = runtime.regime;
+  controller.observedRequests = runtime.observedRequests ?? 0;
+  controller.observedCacheRead = runtime.observedCacheRead ?? 0;
+  controller.consecutiveUncachedRequests = runtime.consecutiveUncachedRequests ?? 0;
+  controller.uncachedObserved = runtime.uncachedObserved ?? false;
   controller.latestFromUsage = runtime.latestFromUsage;
   controller.lastOutputTokens = runtime.lastOutputTokens;
   controller.observe({
@@ -605,6 +735,11 @@ export function observeProviderUsage(
     data: { message: { content: [], source }, usage },
   }, session);
   runtime.lastOutputTokens = controller.lastOutputTokens;
+  runtime.tier = controller.tier;
+  runtime.observedRequests = controller.observedRequests;
+  runtime.observedCacheRead = controller.observedCacheRead;
+  runtime.consecutiveUncachedRequests = controller.consecutiveUncachedRequests;
+  runtime.uncachedObserved = controller.uncachedObserved;
   if (controller.latestSurfaceGen !== undefined) {
     runtime.latest = controller.latest;
     runtime.latestFromUsage = controller.latestFromUsage;
@@ -656,6 +791,11 @@ export function observer(runtime: PenroRuntimeController, engine: object = {}, p
   const controller = new ReceiptObserver(runtime.state, runtime.archiveReadSteps ??= new Set(), engine, pairing);
   Object.assign(controller, runtime.foldRejections);
   controller.steps = runtime.steps;
+  controller.regime = runtime.regime;
+  controller.observedRequests = runtime.observedRequests;
+  controller.observedCacheRead = runtime.observedCacheRead;
+  controller.consecutiveUncachedRequests = runtime.consecutiveUncachedRequests;
+  controller.uncachedObserved = runtime.uncachedObserved;
   controller.latest = runtime.latest;
   controller.latestFromUsage = runtime.latestFromUsage;
   controller.lastOutputTokens = runtime.lastOutputTokens;
@@ -673,11 +813,11 @@ export function foldPaused(runtime: PenroRuntimeController): boolean {
 export function retainFoldRejections(runtime: PenroRuntimeController, controller: PenroSessionController): void {
   const { turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep } = controller;
   const { ignoreStreak, noticeCooldown, urgentCooldown, detachedSteps, detachedRepeatStep,
-    postFoldUntil, exchangeTokens, invitation } = controller;
+    postFoldUntil, postL3Until, exchangeTokens, invitation } = controller;
   runtime.foldRejections = {
     turnFoldRejections, consecutiveFoldRejections, foldPausedForTurn, foldCooldownUntilStep,
     ignoreStreak, noticeCooldown, urgentCooldown, detachedSteps, detachedRepeatStep,
-    postFoldUntil, exchangeTokens, invitation,
+    postFoldUntil, postL3Until, exchangeTokens, invitation,
   };
   if (controller.foldPaused()) {
     runtime.grant = null;

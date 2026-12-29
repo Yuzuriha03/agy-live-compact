@@ -391,6 +391,7 @@ export interface ISpineStore {
   markStageFoldBound(foldId: string): void;
   bindStageFold(foldId: string, cuts: SpineCutRecord[]): void;
   getSessionState(conversationId: string, defaultMode?: CompactMode): SessionRuntimeState;
+  commitRecall(expected: SessionRuntimeState, feedback?: string): boolean;
   upsertSessionState(state: SessionRuntimeState): void;
   touchGatewayLease(conversationId: string, ttlMs: number, defaultMode?: CompactMode, owner?: GatewayLeaseOwner): SessionRuntimeState;
   releaseGatewayLease(conversationId: string, expectedUntil: number, instance?: string): void;
@@ -684,6 +685,18 @@ export function defaultSessionState(
     surfaceGroupsJson: "",
     updatedAt: Date.now(),
   };
+}
+
+// The upstream reader awaits linked evidence. Apply feedback only to the
+// projection it read and keep unrelated counters from the current row.
+function applyRecall(current: SessionRuntimeState, expected: SessionRuntimeState, feedback?: string): boolean {
+  if (current.conversationId !== expected.conversationId || current.surfaceGroupsJson !== expected.surfaceGroupsJson) return false;
+  if (feedback !== undefined) {
+    if (current.penroStateJson !== expected.penroStateJson) return false;
+    current.penroStateJson = feedback;
+  }
+  current.recallCount++;
+  return true;
 }
 
 export function parseRecallRef(rawRef: string): {
@@ -1980,6 +1993,15 @@ class SqliteSpineStore implements ISpineStore {
     };
   }
 
+  public commitRecall(expected: SessionRuntimeState, feedback?: string): boolean {
+    return this.inTransaction(() => {
+      const current = this.getSessionState(expected.conversationId, expected.mode);
+      if (!applyRecall(current, expected, feedback)) return false;
+      this.upsertSessionState(current);
+      return true;
+    });
+  }
+
   public upsertSessionState(s: SessionRuntimeState): void {
     const canonical = this.resolveCanonicalSessionId(s.conversationId);
     const now = Date.now();
@@ -3089,6 +3111,18 @@ class FileSpineStore implements ISpineStore {
       ...defaultSessionState(canonical, defaultMode),
       ...(state.sessions[canonical] ?? {}),
     };
+  }
+
+  public commitRecall(expected: SessionRuntimeState, feedback?: string): boolean {
+    return this.withFileLock(() => {
+      const state = this.readState();
+      const canonical = this.canonicalFromState(state, expected.conversationId);
+      const current = { ...defaultSessionState(canonical, expected.mode), ...state.sessions[canonical] };
+      if (!applyRecall(current, expected, feedback)) return false;
+      state.sessions[canonical] = { ...current, updatedAt: Date.now() };
+      this.writeState(state);
+      return true;
+    });
   }
 
   public upsertSessionState(s: SessionRuntimeState): void {

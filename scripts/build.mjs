@@ -50,7 +50,8 @@ const host = {
       if (importer === path.join(upstream, "penro-ingress.js")) return hostFile("ingress-vault.ts");
       if (importer === path.join(upstream, "penro-fold.js")) return hostFile("fold-vault.ts");
       if (request === "./shadow.js" && (importer === path.join(upstream, "penro-controls.js") ||
-          importer === path.join(upstream, "penro-economics.js"))) return hostFile("dsh-shadow.ts");
+          importer === path.join(upstream, "penro-economics.js") ||
+          importer === path.join(upstream, "penro-session-file.js"))) return hostFile("dsh-shadow.ts");
     });
 
     // The AGY process supplies its own Agent Loop markers. The DSH desktop
@@ -59,7 +60,7 @@ const host = {
       if (importer === path.join(upstream, "adapter.js")) return { path: request, external: true };
     });
 
-    builder.onLoad({ filter: /[\\/]upstream[\\/](client|settings|penro-(controls|host|fold|ingress|ingress-kind|vault))\.js$/ }, ({ path: file }) => {
+    builder.onLoad({ filter: /[\\/]upstream[\\/](client|settings|penro-(controls|host|fold|ingress|ingress-kind|route|vault))\.js$/ }, ({ path: file }) => {
       const name = path.basename(file);
       return { contents: hostModule(name, sources.get(name)), resolveDir: upstream };
     });

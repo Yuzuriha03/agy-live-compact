@@ -1,4 +1,4 @@
-# Live Compact 上下文协议 · v1.3.4
+# Live Compact 上下文协议 · v1.4.0
 
 [English](../../rules/live-compact-protocol.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
@@ -25,7 +25,7 @@
 
 ## 折叠已完成阶段
 
-任务接近完成或可省略的内容很少时，跳过折叠。常规 `fold` 或 `replace` 需要请求末尾的当前 `<live_compact_notice>`。必须单独调用上下文工具。使用 `changes: [{ start_id, end_id?, text }]`，按提示顺序提交 1 至 8 个连续区间。每个区间限于同一授权块和同一类型，包含中间所有列出的条目。不得跨越用户轮次或受保护轮次。
+任务接近完成或可省略的内容很少时，跳过折叠。常规 `fold` 或 `replace` 需要请求末尾的当前 `<live_compact_notice>`。必须单独调用上下文工具。使用 `changes: [{ start_id, end_id?, text }]`，遵循当前提示的上限，按顺序提交连续区间。常规折叠最多 4 项，紧急或价格阶梯触发时最多 8 项。每个区间限于同一授权块和同一类型，包含中间所有列出的条目。不得跨越用户轮次或受保护轮次。
 
 处理 `A..B` 时传入 `{"start_id":"A","end_id":"B"}`。单个编号省略 `end_id`。若路由提示带外 MCP 调用，停止在该路由重试折叠，继续使用 `read` 与 `find`。
 

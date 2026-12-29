@@ -12,6 +12,7 @@ import { buildThunderInput, estimateOfficialSummaryInput, preSlimOfficialInput }
 import { messageText } from "../upstream/plan.js";
 import { createGeminiDshSession, estimateDshSurfaceMessage, isGeminiToolError, isMixedToolResponse, pairToolResponses } from "../cutter/gemini-surface-session.js";
 import { canReplayStoredPreview, extractToolResultEnvelope, rawCallBinding, sameToolName } from "../economics/penro-ingress.js";
+import { normalizeContentForFingerprint, stripVolatileUserSettingsChange } from "../economics/penro-fold.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
 import { PRUNE_MARKER, pruneMarkerPositions } from "../upstream/prune-marker.js";
 import { prunedTextContradictsOriginal } from "../upstream/raw.js";
@@ -175,7 +176,7 @@ function isSupportedContent(content: GeminiContent): boolean {
 // 2. Begin/End override: supplies verbatim begin/end blocks (and may also end with the wrap line).
 // Neither real-family requires a <result> wrapper.
 function isNativeSummaryInstruction(text: string, checkpoint: boolean): boolean {
-  const trimmed = text.trim();
+  const trimmed = stripVolatileUserSettingsChange(text.trim()).trimEnd();
   // User requests quote templates inside <USER_REQUEST> in ordinary traffic.
   // Native compaction instructions are host-appended raw text.
   if (trimmed.startsWith("<USER_REQUEST>") || trimmed.startsWith("<SYSTEM_MESSAGE>") ||
@@ -253,7 +254,7 @@ function parseCompactionDirective(content: GeminiContent): string | undefined {
 }
 
 function extractUserRequestDirective(text: string): string | undefined {
-  const match = /^<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>([\s\S]*)$/.exec(text.trim());
+  const match = /^<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>([\s\S]*)$/.exec(stripVolatileUserSettingsChange(text.trim()));
   if (!match) return undefined;
   const directive = match[1]?.trim();
   if (!directive) return undefined;
@@ -262,16 +263,30 @@ function extractUserRequestDirective(text: string): string | undefined {
   return directive;
 }
 
+// The DSH renderer inserts newlines between blocks. Reassemble split envelope
+// tags for directive detection without changing the rendered summary history.
+function taskText(message: { role: string; content: unknown }): string {
+  const blocks = message.content;
+  if (Array.isArray(blocks) && blocks.length > 1 && blocks.every(block => block.type === "text")) {
+    const parts = blocks.map(block => ({ text: block.text }));
+    const task = normalizeContentForFingerprint({ role: "user", parts });
+    const joined = task.parts.map(part => part.text).join("");
+    if (task.parts !== parts || joined.trimStart().startsWith("<USER_REQUEST>")) return joined;
+  }
+  return messageText(message);
+}
+
 function selectTaskLine(history: { role: string; content: unknown }[]): string {
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const item = history[index];
     if (!item || item.role !== "user") continue;
-    const text = messageText(item).trim();
+    const text = taskText(item).trim();
     const directive = extractUserRequestDirective(text);
     if (directive !== undefined) return directive;
     if (/^<\/?USER_REQUEST>/.test(text)) continue;
     if (!text || /^<(?:SYSTEM_MESSAGE|ADDITIONAL_METADATA|EPHEMERAL_MESSAGE)>/.test(text)) continue;
-    return text;
+    const task = stripVolatileUserSettingsChange(text).trimEnd();
+    if (task) return task;
   }
   return "";
 }
@@ -418,7 +433,7 @@ export function compactSummaryHistory(history: GeminiContent[], windowLimit: num
   const state = { slimTokens: 0 };
   const estimated = host.estimateOfficialSummaryInput(messages);
   for (const message of messages) {
-    if (message.role === "user") message.content = extractUserRequestDirective(messageText(message)) ?? message.content;
+    if (message.role === "user") message.content = extractUserRequestDirective(taskText(message)) ?? message.content;
   }
   const slim = preSlimOfficialInput.call(host, { messages, tools, inputTokens }, state, estimated, windowLimit);
   return {

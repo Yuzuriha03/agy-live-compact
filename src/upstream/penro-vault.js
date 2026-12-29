@@ -14,6 +14,7 @@ import {
   withShadowRoot,
   ensureShadowDir,
 } from "./shadow.js";
+import { replacementKind } from "./penro-history.js";
 import { readRawToolResult } from "./raw.js";
 import { archiveTarget, validArchiveId, validId } from "./penro-ids.js";
 
@@ -54,7 +55,12 @@ function summaryBlocksText(blocks) {
 
 // A generated footer follows the model output, which can quote older markers.
 // Legacy summaries may have a single bare pointer without a footer.
-function officialIndexTarget(blocks) {
+function officialIndexTarget(data) {
+  if (Object.hasOwn(data, "officialBackup")) {
+    const target = data.officialBackup;
+    return typeof target === "string" && /^official:\d+-[a-f0-9]{8}$/.test(target) ? target : undefined;
+  }
+  const blocks = data.summary;
   let footer, bare, ambiguous = false;
   const pattern = /\[shadow:(official:\d+-[a-f0-9]{8})\](\r?\n\[Live Compact official backup:)?/g;
   for (const [, id, attached] of summaryBlocksText(blocks).matchAll(pattern)) {
@@ -81,15 +87,12 @@ function visibleIndex(session) {
         /^cut-[0-9]+-[a-f0-9]{8}[.]txt$/.test(source.backupName))
       target = "cut:" + source.compactionId;
     else {
-      const refs = Array.isArray(event.sourceEventSeqs) ? event.sourceEventSeqs : [seq - 1];
-      for (const refSeq of refs) {
-        const ref = Number.isSafeInteger(refSeq) && refSeq >= 0 ? session.eventAt(refSeq) : null;
-        if (ref?.type !== "compaction/summary") continue;
-        const backup = officialIndexTarget(ref.data?.summary);
-        if (backup && !seenOfficial.has(backup)) {
-          seenOfficial.add(backup);
-          rows.push(`x${String(seq).padStart(6, "0")} Official compaction backup → ${backup}`);
-        }
+      const ref = seq > 0 && source?.kind === "compact-checkpoint" ? session.eventAt(seq - 1) : undefined;
+      if (event.seq !== seq || ref?.seq !== seq - 1 || replacementKind(event, ref) !== "native") continue;
+      const backup = officialIndexTarget(ref.data);
+      if (backup && !seenOfficial.has(backup)) {
+        seenOfficial.add(backup);
+        rows.push(`x${String(seq).padStart(6, "0")} Official compaction backup → ${backup}`);
       }
       continue;
     }
@@ -99,14 +102,14 @@ function visibleIndex(session) {
   return rows.join("\n") || "No visible Live Compact checkpoints.";
 }
 
-function readPrivate(root, dir, path) {
+function readPrivate(root, dir, path, cap = Infinity) {
   for (const folder of [root, dir]) {
     if (!fs.lstatSync(folder).isDirectory()) denied();
     tightenShadow(folder, "dir");
   }
   const parent = directoryIdentity(dir);
   const entry = fs.lstatSync(path);
-  if (!entry.isFile() || entry.nlink !== 1 || entry.size > shadowMaxBytes()) denied();
+  if (!entry.isFile() || entry.nlink !== 1 || entry.size > Math.min(cap, shadowMaxBytes())) denied();
   tightenShadow(path, "file");
   const fd = fs.openSync(
     path,
@@ -198,9 +201,9 @@ function commitArchiveBatch(session, items, getProtection, verify) {
 // or any part of its log after the fork. This marker is not a tool argument.
 const inheritedEvent = Symbol("inherited event");
 
-export function loadArchive(session, target) {
+export function loadArchive(session, target, cap) {
   const { root, dir, sid, file, meta } = location(session, target);
-  const record = JSON.parse(readPrivate(root, dir, meta));
+  const record = JSON.parse(readPrivate(root, dir, meta, cap));
   if (record.sid !== sid || record.target !== target) denied();
   const event = session[inheritedEvent];
   if (event && target.startsWith("ingress:")) {
@@ -210,9 +213,34 @@ export function loadArchive(session, target) {
     if (!Number.isSafeInteger(record.resultFrom) || record.resultFrom < 0 || record.resultFrom > event.seq ||
         record.previewSha256 !== digest(preview)) denied();
   }
-  const text = readPrivate(root, dir, file);
+  const text = readPrivate(root, dir, file, cap);
   if (record.bytes !== Buffer.byteLength(text) || record.sha256 !== digest(text)) denied();
   return { record, text };
+}
+
+// Pass only the binding to the worker, never a Session or a candidate body.
+// A later result quoting an earlier preview cannot reuse its proof.
+export function ingressProof(session, event) {
+  const message = event.data.message;
+  const id = message.toolCallId;
+  let from = Math.max(0, event.seq - 64);
+  for (let i = event.seq - 1; i >= from; i--) {
+    const previous = session.eventAt(i);
+    if (previous?.seq !== i) denied();
+    if (previous.type === "tool/result" && previous.data.message.toolCallId === id) {
+      from = i + 1;
+      break;
+    }
+  }
+  const preview = message.content.filter(b => b.type === "text").map(b => b.text).join("\n");
+  return { target: "ingress:" + id, seq: event.seq, from, previewSha256: digest(preview) };
+}
+
+export function loadBoundIngress(sid, proof, budget) {
+  const { text, record } = loadArchive({ id: sid }, proof.target, budget);
+  if (!Number.isSafeInteger(record.resultFrom) || record.resultFrom < proof.from ||
+      record.resultFrom > proof.seq || record.previewSha256 !== proof.previewSha256) denied();
+  return { text, bytes: record.bytes };
 }
 
 function lookup(session, target, resultSeq) {
@@ -233,7 +261,8 @@ function lookup(session, target, resultSeq) {
     if (!/^\d+-[a-f0-9]{8}$/.test(id)) denied();
     const marker = `[shadow:official:${id}]`;
     const authorized = events.some(
-      (e) => e.type === "compaction/summary" && summaryBlocksText(e.data?.summary).includes(marker),
+      (e) => e.type === "compaction/summary" && e.data && (Object.hasOwn(e.data, "officialBackup")
+        ? e.data.officialBackup === target : summaryBlocksText(e.data.summary).includes(marker)),
     );
     if (!authorized) denied();
     const body = readPrivate(root, dir, join(dir, `official-${id}.txt`));
@@ -298,6 +327,20 @@ function lookup(session, target, resultSeq) {
   return { text: raw.text, source: "raw:" + event.seq };
 }
 
+// query is a line filter. Do not seek the normal page to the match: existing
+// readers concatenate lines using nextOffset/nextColumn. Add a separate,
+// bounded source slice on the first page of a clipped matching line.
+function matchWindow(line, number, query) {
+  const matchColumn = line.indexOf(query);
+  let column = Math.max(0, matchColumn - 128);
+  let end = Math.min(line.length, matchColumn + query.length + 192);
+  // All archive columns are zero-based UTF-16 offsets.
+  if (column && /[\uDC00-\uDFFF]/.test(line[column])) column--;
+  if (end < line.length && /[\uD800-\uDBFF]/.test(line[end - 1])) end++;
+  return { line: number, column, matchColumn, text: line.slice(column, end),
+    more: line.indexOf(query, matchColumn + 1) >= 0 };
+}
+
 export function readArchive(session, args, estimate, origin, onContent) {
   if (origin) {
     if (origin.target !== args.target) denied();
@@ -328,6 +371,7 @@ export function readArchive(session, args, estimate, origin, onContent) {
       break;
     }
     const start = i === offset - 1 ? column : 0;
+    if (start && /[\uDC00-\uDFFF]/.test(lines[i][start]) && /[\uD800-\uDBFF]/.test(lines[i][start - 1])) denied();
     const row = { line: i + 1, text: lines[i].slice(start, start + 16000) };
     result.lines.push(row);
     if (start + row.text.length < lines[i].length || !fits()) {
@@ -336,10 +380,25 @@ export function readArchive(session, args, estimate, origin, onContent) {
         result.lines.pop();
         break;
       }
-      while (!fits() && row.text.length) row.text = row.text.slice(0, Math.floor(row.text.length / 2));
-      if (!row.text.isWellFormed()) row.text = row.text.slice(0, -1);
+      const trimPage = () => {
+        while (row.text) {
+          if (!row.text.isWellFormed()) row.text = row.text.slice(0, -1);
+          result.nextColumn = start + row.text.length;
+          if (fits()) break;
+          row.text = row.text.slice(0, Math.floor(row.text.length / 2));
+        }
+      };
+      trimPage();
       if (!row.text) denied();
-      result.nextColumn = start + row.text.length;
+      if (query && !start && !row.text.includes(query)) {
+        // The hint may spend only the budget left by the sequential page.
+        const hit = result.hit = matchWindow(lines[i], row.line, query);
+        if (!fits()) {
+          hit.column = hit.matchColumn;
+          hit.text = query;
+          if (!fits() || !query.isWellFormed()) delete result.hit;
+        }
+      }
       break;
     }
   }

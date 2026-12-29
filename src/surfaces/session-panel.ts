@@ -454,7 +454,11 @@ function modeName(mode) {
   if (mode === "classic") return t("modeClassic");
   return mode;
 }
-const defaults = ${scriptData({ ...SELECT_DEFAULTS, ...DEFAULTS, ...ENGINE_DEFAULTS, ...HYBRID_DEFAULTS, turnEndMinGain: null })};
+const defaults = ${scriptData({
+  ...SELECT_DEFAULTS, ...DEFAULTS, ...ENGINE_DEFAULTS, ...HYBRID_DEFAULTS,
+  // The runtime computes these thresholds when no override is set.
+  minTokens: null, bigGate: null, turnEndMinGain: null,
+})};
 const options = ${scriptData(OPTIONS)};
 const booleanDefaults = ${scriptData(BOOLEAN_DEFAULTS)};
 const minimums = ${scriptData(NUMBER_MIN)};
@@ -476,7 +480,9 @@ function fieldSpec(name) {
 function choicesFor(name, kind) {
   if (kind === "retry") return [["0", "off"], ["1", "retryOnce"]];
   if (kind === "bool") return [["true", "on"], ["false", "off"]];
-  const labels = name === "penroPreset" ? POLICY_LABELS : { cloud: "engineCloud", local: "engineLocal" };
+  const labels = name === "penroPreset" ? POLICY_LABELS
+    : name === "billingMode" ? { auto: "auto", metered: "billingMetered", local: "billingLocal", flat: "billingFlat" }
+    : { cloud: "engineCloud", local: "engineLocal" };
   const choices = options[name].map(value => [value, labels[value] ?? value]);
   if (kind === "conservatism") choices.push(["custom", "custom"]);
   return choices;
@@ -775,7 +781,8 @@ function buildAdvancedForm() {
         control = document.createElement("input");
         control.type = "number";
         control.step = kind === "float" ? "any" : "1";
-        if (kind === "int") control.min = String(minimums[name]);
+        // Penro accepts zero to follow the host, or a cap at least NUMBER_MIN.
+        if (kind === "int") control.min = name === "penroUsableWindow" ? "0" : String(minimums[name]);
       }
       control.id = "pref-" + name;
       control.dataset.prefKey = name;
@@ -982,7 +989,7 @@ function renderAdvanced() {
       refs.control.options[0].textContent = t("inherit") + " · " + t(inherited ? "on" : "off");
     }
     const [, , , fallback, hint] = refs.spec;
-    const text = t(hint, { min: formatInteger(Number(refs.control.min)), value: formatPolicy(fallback) });
+    const text = t(hint, { min: formatInteger(minimums[name]), value: fallback === null ? t("auto") : formatPolicy(fallback) });
     refs.hintEl.textContent = bad ? t("invalid") + " · " + text : text;
   }
   if (!prefSaving) {
@@ -1165,12 +1172,16 @@ function showFreezeConfirmation(show) {
 }
 
 let childSnapshot;
-function sampleText(receipt) {
-  const sample = receipt?.state === "observed" && reading(receipt);
-  if (sample) return sample.rate + " · " + formatInteger(sample.read) + " / " + formatInteger(sample.input);
+function sampleText(receipt, firstUsage) {
+  const absent = receipt?.state === "absent";
+  const sample = absent ? reading(firstUsage) : receipt?.state === "observed" && reading(receipt);
+  if (sample) {
+    const usage = sample.rate + " · " + formatInteger(sample.read) + " / " + formatInteger(sample.input);
+    return absent ? t("prefixAbsent") + " · " + usage : usage;
+  }
   if (receipt?.state === "inherited") return t("childInherited");
   if (receipt?.state === "pending") return t("cachePending");
-  if (receipt?.state === "absent") return t("prefixAbsent");
+  if (absent) return t("prefixAbsent");
   return t("prefixUnreported");
 }
 
@@ -1178,7 +1189,7 @@ function renderCache(data) {
   $("step-cache").hidden = !data.firstStepPrefix && !data.afterCompact;
   $("first-cache-row").hidden = !data.firstStepPrefix;
   $("compact-cache-row").hidden = !data.afterCompact;
-  $("first-cache").textContent = sampleText(data.firstStepPrefix);
+  $("first-cache").textContent = sampleText(data.firstStepPrefix, data.prefixOptimization?.firstUsage);
   $("compact-cache").textContent = sampleText(data.afterCompact);
   const childCount = data.childCount;
   const group = $("agent-cache");

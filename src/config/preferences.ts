@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { withProfileLock } from "../bridge/lifecycle.js";
 import { GROUPS, parseSetting, readRoutes } from "../upstream/client.js";
-import { turnEndGainSetting } from "../upstream/settings.js";
+import { finite, turnEndGainSetting } from "../upstream/settings.js";
 import { ADVANCED_GROUPS, clearSetting, flattenAdvancedGroups, layerDefaults } from "./settings.js";
 
 type Value = string | boolean | number;
@@ -49,6 +49,7 @@ function readPreferences(file: string) {
   const flat = flattenAdvancedGroups(raw);
   // Accept legacy numeric strings, keeping inherited environment values out of the draft.
   flat.turnEndMinGain = turnEndGainSetting(flat, {});
+  for (const key of ["penroUsableWindow", "minTokens", "bigGate"]) flat[key] = finite(flat[key]);
   const values: Record<string, Value | NonNullable<ReturnType<typeof readRoutes>> | null> = {};
   const locale = uiLocale(raw.uiLocale);
   if (locale) values.uiLocale = locale;

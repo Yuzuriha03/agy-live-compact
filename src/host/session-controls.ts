@@ -79,10 +79,19 @@ function statusContext(
     native: state.nativeReplacement?.count, first: state.firstStep, after: state.afterCompact,
     parent: state.parentAgent, childCount: state.childAgents?.length ?? 0,
   }));
+  const { first, parent, childCount, after } = snapshotStats;
+  // The cut ledger contains no assistant messages. Supply the checkpoint
+  // readings before DSH computes prefix status and the task-only receipt.
+  const taskOnly = first?.state === "absent" && !parent?.seeded;
+  Object.assign(session.state.statsPrefix as object, {
+    afterCompact: after,
+    first: taskOnly ? { kinds: ["task"], result: first } : undefined,
+  });
   // AGY already persists these totals, including rotated ingress receipts.
   // Replace the seed on every poll, never add it to replayed L2/L3 entries.
   const state = Object.assign(session.state, {
     preset: controls.preset, enabled: active.enabled, frozen: active.frozen,
+    guardedRequest: runtime.appendOnly,
     peakTokens: runtime.state?.peakTokens ?? 0, nativeCompactions: snapshotStats.native ?? runtime.state?.nativeCompactions ?? 0,
     cacheReads: runtime.state?.cacheReads ?? 0,
     promptTokens: runtime.state?.promptTokens ?? 0,
@@ -95,21 +104,20 @@ function statusContext(
   };
   const controller = {
     state, policy: runtime.policy, contextWindow: runtime.contextWindow,
+    regime: runtime.regime, foldCallCount: state.foldCallCount,
     l3SinceAttach: dock ? undefined : readL3Diagnostics(store, sessionId),
   };
   function report(status: Record<string, unknown> | null) {
     if (!status) throw Error("Session selection has changed");
     if (status.restoring) return status;
     const balance = store.updateCheckpoint(sessionId, state => state.requestSavings);
-    const { first, parent, childCount, after } = snapshotStats;
     const showFirst = active.firstStepPrefix || first?.state === "observed";
     const estimate = balance ? balance.usd : session.legacySavings(runtime.model, ingress.savedTokens);
     return {
       ...status,
       ...(parent && { subagent: true }),
-      ...(showFirst && { firstStepPrefix: parent?.seeded ? { state: "inherited" } : first ?? status.firstStepPrefix }),
+      ...(showFirst && !taskOnly && { firstStepPrefix: parent?.seeded ? { state: "inherited" } : first ?? status.firstStepPrefix }),
       ...(showFirst && !parent && childCount > 0 && { childCount }),
-      ...(active.firstStepPrefix && after && { afterCompact: after }),
       ...(!dock && { l3SinceAttach: controller.l3SinceAttach }),
       estimatedSavingsUsd: session.ready ? estimate : null,
     };
@@ -183,7 +191,10 @@ export async function applySessionControl(
       status.children = await childReadings(store, sessionId, children);
       if (store.resolveCanonicalSessionId(sessionId) !== sessionId) throw Error("Session selection has changed");
     }
-    if (cold) return { ...status, cold: true, readOnly: true };
+    if (cold) {
+      if (status.prefixOptimization) Object.assign(status.prefixOptimization, { state: "history" });
+      return { ...status, cold: true, readOnly: true };
+    }
     return status;
   }
   await withProfileLock(settings.shadowDir, async () => {

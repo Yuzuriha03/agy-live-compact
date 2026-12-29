@@ -23,7 +23,7 @@ test("first-step cache receipts stay separate across direct, inherited and neste
   process.env.SPINE_SHADOW_DIR = dir;
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ firstStepPrefix: true, stageFold: false }));
   const sent = [];
-  const usage = [[100, 50], [900, 810], [300, 30], [200, 100], [800, 80], [600, 420]];
+  const usage = [[100, 50], [900, 810], [300, 30], [200, 100], [800, 80], [600, 420], [500, 250]];
   const target = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -75,6 +75,11 @@ test("first-step cache receipts stay separate across direct, inherited and neste
     assert.equal(after.afterCompact.cacheReadTokens, 80);
     assert.equal(after.afterCompact.measuredPromptTokens, 800);
     assert.equal(after.firstStepPrefix.cacheReadTokens, 50);
+    assert.equal(after.nativeCompactions, 1);
+    assert.equal(after.prefixOptimization.state, "resume");
+    await send("seeded");
+    assert.equal(sent.at(-1).contents[0].parts[0].text, "Inspect");
+    assert.deepEqual(sessionStatus(store, config, "seeded").firstStepPrefix, { state: "inherited" });
   } finally {
     bridge.closeAllConnections();
     await new Promise(resolve => bridge.close(resolve));
@@ -82,6 +87,40 @@ test("first-step cache receipts stay separate across direct, inherited and neste
     if (old === undefined) delete process.env.SPINE_SHADOW_DIR;
     else process.env.SPINE_SHADOW_DIR = old;
   }
+});
+
+test("task-only usage survives a synchronous snapshot and dock poll without promoting a settings change", async t => {
+  const { store, settings, id } = await fixture(t);
+  const { recordStepUsage, firstStepCommit } = await importHost("first-step");
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const rules = "<SYSTEM_MESSAGE>Shared rules</SYSTEM_MESSAGE>";
+  const change = "<USER_SETTINGS_CHANGE>New model</USER_SETTINGS_CHANGE>";
+  const commit = row => firstStepCommit([user("Inspect"), row], id, false, JSON.stringify);
+  assert.equal(commit(user(rules)).hostCount, 1);
+  assert.equal(commit(user(rules + "\n" + change)), null);
+  assert.equal(commit({ role: "user", parts: [{ text: rules }, { text: change }] }), null);
+
+  const incomplete = {};
+  recordStepUsage(incomplete, { cacheReadTokens: 70 }, false);
+  assert.equal(incomplete.firstStep.measuredPromptTokens, null);
+  const config = { ...settings, firstStepPrefix: true };
+  store.upsertSessionState({ ...store.getSessionState(id), stepCountEst: 1 });
+  store.updateCheckpoint(id, state => {
+    recordStepUsage(state, { inputTokens: 20, cacheReadTokens: 70, cacheWriteTokens: 10 }, false);
+  });
+  store.recordCut({
+    cutId: "first", conversationKey: id, savedTokens: 50, rewriteTokens: 0, createdAt: 1, triggerType: "turn-end",
+    startMsgFp: "start", endMsgFp: "end", cardText: "", pointerOnly: true, stepEndSeq: 0,
+  });
+  const sync = sessionStatus(store, config, id);
+  const dock = await applySessionControl(store, config, id, "status", undefined, { dock: true });
+  for (const status of [sync, dock]) {
+    assert.deepEqual(status.firstStepPrefix, { state: "absent" });
+    assert.deepEqual(status.prefixOptimization.firstUsage, { cacheReadTokens: 70, measuredPromptTokens: 100 });
+  }
+  const disabled = sessionStatus(store, { ...config, firstStepPrefix: false }, id);
+  assert.equal(disabled.prefixOptimization, undefined);
+  assert.equal(disabled.firstStepPrefix, undefined);
 });
 
 async function fixture(t) {
@@ -332,6 +371,7 @@ test("incomplete ledger pages publish no partial totals and only an explicit com
   const restored = await status(false);
   assert.equal(restored.sessionTotals, true);
   assert.equal(restored.folds, 1025);
+  assert.equal(restored.foldCallCount, 1);
   assert.equal((await status(true)).savedByLayer.folds, 2050);
   assert.equal(reads, 4);
 });
@@ -392,6 +432,9 @@ test("history previews stay read-only until a verified Hook or Bridge takeover",
   assert.equal((await panel("freeze")).frozen, true);
   attach("detached");
   assert.deepEqual(await panel(), { sessionId: id, cold: true });
+  const history = await applySessionControl(store, { ...settings, firstStepPrefix: true }, id,
+    "status", undefined, { dock: true, details: true });
+  assert.equal(history.prefixOptimization.state, "history");
   await assert.rejects(panel("unfreeze"), /not active/);
   assert.equal(effectiveSessionSettings(settings, id).frozen, true);
   const hook = event => execFileSync(process.execPath, ["--no-warnings", bundle, "hook", event], {
@@ -534,7 +577,9 @@ test("legacy savings price one cached reuse and charge overlapping rewrites only
   assert.equal(quote("MODEL_PLACEHOLDER_M535"), expected);
   assert.equal(quote("Gemini 3.8 Flash (Low)"), (100_000 * 0.03 - 3_000 * (0.3 - 0.03)) / 1e6);
   record("fold_a", 5_000, 2_000, 3, "stage-fold");
+  assert.equal(sessionStatus(store, settings, id).foldCallCount, 1);
   record("fold_b", 5_000, 12_000, 3, "stage-fold");
+  assert.equal(sessionStatus(store, settings, id).foldCallCount, 1);
   assert.ok(quote("gemini-4-neon") < 0);
   assert.equal(quote("unknown-model"), null);
 });

@@ -34,7 +34,8 @@ const readBundle = await buildHost({
       export { default as hostFs } from "node:fs";
       export { captureToolResults, captureBridgeResults } from ${JSON.stringify(path.join(rootDir, "src/host/raw-results.ts"))};
       export { applyBridgeIngress } from ${JSON.stringify(path.join(rootDir, "src/host/bridge-ingress.ts"))};
-      export { buildSurfaceGroups } from ${JSON.stringify(path.join(rootDir, "src/economics/penro-fold.ts"))};
+      export { buildSurfaceGroups, rawFingerprintContent } from ${JSON.stringify(path.join(rootDir, "src/economics/penro-fold.ts"))};
+      export { fingerprintContent } from ${JSON.stringify(path.join(rootDir, "src/cutter/gemini-planner.ts"))};
       export { readArchive, resolveRawReadTarget, runWithFoldVaultScope } from ${JSON.stringify(path.join(rootDir, "src/host/fold-vault.ts"))};
     `,
     resolveDir: rootDir,
@@ -51,10 +52,12 @@ const {
   captureBridgeResults,
   captureToolResults,
   estimateTokens,
+  fingerprintContent,
   hostFs,
   nativeRead,
   openSpineStore,
   parseArchiveTargetSpec,
+  rawFingerprintContent,
   readArchive,
   resolveRawReadTarget,
   runWithFoldVaultScope,
@@ -849,6 +852,81 @@ test("parallel MCP reads retain both upstream outcomes without consuming an unre
   }
 });
 
+for (const backend of ["sqlite", "json"]) {
+  test(`v14 ${backend} read retries feedback after a hook update and rejects a changed projection`, async t => {
+    const { store, conversationId, save } = await vaultFixture(t, backend);
+    const settings = app.loadSettings({ SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_MODE: "penro" });
+    const target = "fold:overlap";
+    save(target, "archived body");
+    const read = () => app.executeUpstreamContextTool("read", { conversationId, target }, store, settings);
+    const session = () => store.getSessionState(conversationId);
+    const getBlob = store.getScopedBlob.bind(store);
+    // Simulate a hook committing while upstream awaits evidence, once per read.
+    let update;
+    store.getScopedBlob = (...args) => {
+      const blob = getBlob(...args);
+      if (update) {
+        queueMicrotask(update);
+        update = undefined;
+      }
+      return blob;
+    };
+    update = () => {
+      const runtime = app.hydratePenroRuntime(settings, undefined, settings.contextWindow);
+      runtime.pending.set("ingress:new", 1);
+      store.upsertSessionState({ ...session(), archiveCount: 7, penroStateJson: app.serializePenroRuntime(runtime) });
+    };
+    const reply = await read();
+    assert.equal(reply.isError, undefined, reply.text);
+    const saved = session();
+    const runtime = JSON.parse(saved.penroStateJson);
+    assert.deepEqual(runtime.pending, [["ingress:new", 1]]);
+    assert.equal(runtime.state.archiveMissCount, 1);
+    assert.equal(saved.recallCount, 1);
+    assert.equal(saved.archiveCount, 7);
+
+    update = () => store.upsertSessionState({ ...session(), surfaceGroupsJson: "[]" });
+    assert.match((await read()).text, /Session busy/);
+    assert.equal(session().recallCount, 1);
+    assert.equal(session().penroStateJson, saved.penroStateJson);
+  });
+}
+
+test("v14 MCP preserves a legacy pending correction only on its original issuing surface", async t => {
+  const { store } = await vaultFixture(t);
+  const settings = {
+    ...app.loadSettings({ SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_MODE: "penro" }),
+    stageFold: true, preset: "experimental",
+  };
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const request = "<USER_REQUEST>inspect</USER_REQUEST>";
+  const change = "<USER_SETTINGS_CHANGE>model switch</USER_SETTINGS_CHANGE>";
+  for (const rows of [[user(request + "\n" + change)], [user(request), user(change)]]) {
+    const conversationId = "pending-" + rows.length;
+    const project = contents => store.upsertSessionState({
+      ...store.getSessionState(conversationId),
+      surfaceGroupsJson: JSON.stringify(buildSurfaceGroups(contents, fingerprintContent, () => 1)),
+    });
+    const submit = () => app.executeUpstreamContextTool("fold", { conversationId, changes: [] }, store, settings);
+    store.touchGatewayLease(conversationId, 60_000);
+    const original = buildSurfaceGroups(rows, rawFingerprintContent, () => 1);
+    const fps = original.filter(group => group.genuineUser !== false).flatMap(group => group.eventFps ?? group.msgFps);
+    const receiptSurfaceHash = "v2:" + createHash("sha256").update(fps.join(",")).digest("hex");
+    const foldId = "legacy-" + rows.length;
+    store.savePendingStageFold({
+      foldId, conversationId, stageTitle: "correction:x000001", summary: "", directoryXml: "",
+      userSectionsJson: "[]", plansJson: JSON.stringify([{ append: true, receiptSurfaceHash }]),
+      bound: false, createdAt: Date.now(),
+    });
+    project(rows);
+    assert.match((await submit()).text, /Session busy/);
+    assert.equal(store.getPendingStageFold(foldId).bound, false);
+    project([...rows, user("another task")]);
+    await submit();
+    assert.equal(store.getPendingStageFold(foldId).bound, true);
+  }
+});
+
 test("archive miss reporting and MCP recall feedback follow upstream pending semantics", async (t) => {
   const dir = await makeTemp(t, "agy-v13-miss-");
   const settings = app.loadSettings({ SPINE_SHADOW_DIR: dir, SPINE_MODE: "penro" });
@@ -992,6 +1070,33 @@ test("latest persists one miss per archive per turn and ages it after quiet work
   runtime.policy.decide([{ id: "u", kind: "user", tokens: 100, complete: true }], 30000);
   store.upsertSessionState({ ...session(), penroStateJson: app.serializePenroRuntime(runtime) });
   turn("after quiet work");
-  assert.equal(state().est.archiveMisses, 3 * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY);
+  // Upstream v1.4.0 SessionEstimators.onUserTurn() decays archiveMisses only in experimental preset.
+  assert.equal(state().est.archiveMisses, 3);
   assert.equal(state().state.archiveMissCount, 3);
+  const expConv = "conv_v131_pages_exp";
+  const expSettings = { ...settings, preset: "experimental" };
+  const expTurn = text => app.applyGeminiLocalCuts({
+    conversation_id: expConv,
+    contents: [{ role: "user", parts: [{ text }] }],
+  }, expSettings, store);
+  expTurn("start experimental");
+  for (const refId of ["fold:ea", "fold:eb"]) {
+    assert.ok(store.saveBlob({
+      refId, conversationId: expConv, kind: "fold", toolName: "live_compact_context",
+      rawText: "one\ntwo\nthree", isError: false, meta: { catalog: "index" },
+    }).ok);
+  }
+  await app.executeUpstreamContextTool("read", { conversationId: expConv, target: "fold:ea" }, store, expSettings);
+  await app.executeUpstreamContextTool("read", { conversationId: expConv, target: "fold:eb" }, store, expSettings);
+  expTurn("second experimental");
+  await app.executeUpstreamContextTool("read", { conversationId: expConv, target: "fold:ea" }, store, expSettings);
+  expTurn("quiet experimental");
+  const expSess = store.getSessionState(expConv);
+  const expBeforeDecay = JSON.parse(expSess.penroStateJson).est.archiveMisses;
+  assert.ok(expBeforeDecay > 0);
+  const expRt = app.hydratePenroRuntime(expSettings, undefined, expSettings.contextWindow, undefined, expSess.penroStateJson);
+  expRt.policy.decide([{ id: "u", kind: "user", tokens: 100, complete: true }], 30000);
+  store.upsertSessionState({ ...expSess, penroStateJson: app.serializePenroRuntime(expRt) });
+  expTurn("after quiet experimental");
+  assert.equal(JSON.parse(store.getSessionState(expConv).penroStateJson).est.archiveMisses, expBeforeDecay * POLICY_PRIORS.ARCHIVE_FEEDBACK_DECAY);
 });

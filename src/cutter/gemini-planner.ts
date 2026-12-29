@@ -8,7 +8,7 @@ import { recordReplacement } from "../host/dsh-history.js";
 import { firstStepCommit, isStablePrefix } from "../host/first-step.js";
 import { setFoldProvider } from "../host/tool-lifecycle.js";
 import { canonicalJsonValue, isSpineContextTool, mcpBindingFingerprint } from "../host/mcp-binding.js";
-import { measureHeader, requestProvider, surfaceTokens, usageAdjustment } from "../host/request-meter.js";
+import { isCodeAssistRequest, measureHeader, requestProvider, surfaceTokens, usageAdjustment } from "../host/request-meter.js";
 import {
   type FirstStepPrefixCommit,
   type PenroRuntimeController,
@@ -36,13 +36,17 @@ import {
   buildSurfaceGroups,
   isCheckpointMessage,
   isHostSystemEnvelopeOnly,
+  isRawHostSystemEnvelopeOnly,
+  normalizeContentForFingerprint,
+  rawFingerprintContent,
   SPINE_EXTRACT_MARK,
 } from "../economics/penro-fold.js";
 import { captureThunderPrefix, compactSummaryHistory, detectNativeCompaction, prepareThunder, restoreSummaryHistory } from "../host/thunder.js";
 import { applyBridgeIngress } from "../host/bridge-ingress.js";
+import { trackReplacements } from "../host/replacement-evidence.js";
 import { captureBridgeResults } from "../host/raw-results.js";
 import { applyLocalPrune, generateStageFoldNotice, locateFoldEvents, recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
-import { bindRequestGuard, requestGuard, resolveRequestEngine, updateRequestGuard } from "../host/route.js";
+import { bindRequestGuard, resolveRequestEngine, updateRequestGuard } from "../host/route.js";
 import { rawCallBinding } from "../economics/penro-ingress.js";
 import type { RequestSavings } from "../economics/request-savings.js";
 import {
@@ -82,11 +86,11 @@ export function computeCutSpanHash(span: GeminiContent[], canonical = false): st
 
 // Anonymous calls can be byte-identical across tasks. Bind the original
 // range to its predecessors, excluding transient host and plugin messages.
-function predecessorHash(contents: GeminiContent[], start: number, fps: string[]): string {
+function predecessorHash(contents: GeminiContent[], start: number, fps: string[], isHost = isHostSystemEnvelopeOnly): string {
   const prefix: string[] = [];
   for (let i = 0; i < start; i++) {
     const msg = contents[i]!;
-    if (!isHostSystemEnvelopeOnly(msg) && !isPluginInjectedNotice(msg)) prefix.push(fps[i]!);
+    if (!isHost(msg) && !isPluginInjectedNotice(msg)) prefix.push(fps[i]!);
   }
   return sha256Hex(prefix.join(","));
 }
@@ -113,10 +117,12 @@ function legacyFingerprint(msg: GeminiContent): string {
   return sha256Hex(JSON.stringify({ role: msg.role, parts: msg.parts })).slice(0, 24);
 }
 
-// JSONL and HTTP may serialize object keys in a different order. Keep the
-// order of all parts, array elements and the exact contents of every string.
+// JSONL and HTTP may serialize object keys in a different order, and AGY can
+// append or update volatile <USER_SETTINGS_CHANGE> suffixes on existing turns
+// when the user switches models mid-session. Normalize both while preserving
+// exact part order and all user-authored text.
 export function fingerprintContent(msg: GeminiContent): string {
-  return sha256Hex(JSON.stringify({ role: msg.role, parts: canonicalJsonValue(msg.parts) })).slice(0, 24);
+  return rawFingerprintContent(normalizeContentForFingerprint(msg));
 }
 
 // Gemini may coalesce parallel results or deliver them as separate rows.
@@ -129,12 +135,13 @@ function eventFingerprints(msg: GeminiContent, fp: string): string[] {
 export function observationFingerprint(msg: GeminiContent): string {
   // A receipt and the next prompt/call may share a Gemini envelope. The
   // transcript emits them separately, so identify the non-result event alone.
-  const parts = isMixedToolResponse(msg) ? msg.parts.flatMap(part => {
+  const normalized = normalizeContentForFingerprint(msg);
+  const parts = isMixedToolResponse(normalized) ? normalized.parts.flatMap(part => {
     if (!part.functionResponse) return [part];
     const { functionResponse, ...rest } = part;
     return Object.keys(rest).length ? [rest] : [];
-  }) : msg.parts;
-  return sha256Hex(JSON.stringify({ role: msg.role, parts: canonicalJsonValue(parts) })).slice(0, 24);
+  }) : normalized.parts;
+  return sha256Hex(JSON.stringify({ role: normalized.role, parts: canonicalJsonValue(parts) })).slice(0, 24);
 }
 
 // Older deliveries must not rewind the read estimator. Compare receipts as
@@ -286,10 +293,14 @@ function hasFunctionResponse(msg: GeminiContent): boolean {
 }
 
 export function isRealUserPrompt(msg: GeminiContent): boolean {
+  return isUserPrompt(msg, isHostSystemEnvelopeOnly);
+}
+
+function isUserPrompt(msg: GeminiContent, isHost: typeof isHostSystemEnvelopeOnly): boolean {
   if (msg.role !== "user") return false;
   if (hasFunctionResponse(msg)) return isMixedToolResponse(msg);
   if (isCheckpointMessage(msg).isCheckpoint) return false;
-  if (isHostSystemEnvelopeOnly(msg) || isPluginInjectedNotice(msg)) return false;
+  if (isHost(msg) || isPluginInjectedNotice(msg)) return false;
   return msg.parts.some(p => typeof p.text !== "string" || p.text.trim().length > 0);
 }
 
@@ -427,22 +438,31 @@ function buildUpstreamShadowBody(conversationKey: string, span: GeminiContent[])
   return shadowFileBody(conversationKey, sections.join("\n\n"));
 }
 
+// Standalone settings used to count as user events. The raw fallback must
+// restore the original positions as well as the original text digests.
+const currentFormat = { fingerprint: fingerprintContent, isHost: isHostSystemEnvelopeOnly };
+const rawFormat = { fingerprint: rawFingerprintContent, isHost: isRawHostSystemEnvelopeOnly };
+
 function isFoldReminder(msg: GeminiContent): boolean {
-  return isPluginInjectedNotice(msg) || (isHostSystemEnvelopeOnly(msg) && !isStablePrefix(msg));
+  return isTransientNotice(msg, currentFormat);
 }
 
-function foldPositions(contents: GeminiContent[]): number[] {
+function isTransientNotice(msg: GeminiContent, format: typeof currentFormat): boolean {
+  return isPluginInjectedNotice(msg) || (format.isHost(msg) && !isStablePrefix(msg));
+}
+
+function foldPositions(contents: GeminiContent[], format = currentFormat): number[] {
   const positions: number[] = [];
   for (const [index, message] of contents.entries()) {
-    if (!isFoldReminder(message)) positions.push(index);
+    if (!isTransientNotice(message, format)) positions.push(index);
   }
   return positions;
 }
 
-function foldEvents(contents: GeminiContent[], fps: string[]) {
+function foldEvents(contents: GeminiContent[], fps: string[], format = currentFormat) {
   const positions: number[] = [];
   const fingerprints: string[] = [];
-  for (const index of foldPositions(contents)) {
+  for (const index of foldPositions(contents, format)) {
     for (const fingerprint of eventFingerprints(contents[index]!, fps[index]!)) {
       positions.push(index);
       fingerprints.push(fingerprint);
@@ -476,6 +496,7 @@ function bindPendingStageFoldsInWorking(
   settings: LiveCompactSettings,
   nowMs: number,
   savings?: RequestSavings,
+  evidence?: ReturnType<typeof trackReplacements>,
 ): number {
   const { shadowDir } = settings;
   const unbound = store.listUnboundStageFolds(conversationKey);
@@ -542,31 +563,42 @@ function bindPendingStageFoldsInWorking(
       }
     }
 
+    // Older plans bind the full user text, including host settings. Check
+    // every piece of issuing evidence with the same fingerprint format.
+    let formats = [currentFormat, rawFormat];
     if (correction && receiptSurfaceHash) {
       // The outer invocation may already be mirrored while we wait for its
       // result. Any other assistant step, new task or edit cancels the plan
       // immediately, even if an older delivery later supplies that result.
-      let end = foldCallIdx;
-      if (!reply) {
-        end = working.length;
-        while (end && isFoldReminder(working[end - 1]!)) end--;
+      const issuingEnd = (format: typeof currentFormat) => {
+        if (reply) return foldCallIdx;
+        let end = working.length;
+        while (end && isTransientNotice(working[end - 1]!, format)) end--;
         const last = working[end - 1];
         const calls = last?.parts.filter(part => part.functionCall) ?? [];
         const call = calls[0]?.functionCall;
         if (last?.role === "model" && calls.length === 1 && call && isSpineContextTool(call.name) &&
             (receiptCallId || call.args?.changes !== undefined) && matchesInvocation(call)) end--;
-      }
+        return end;
+      };
       const normalized = receiptSurfaceHash.startsWith("v2:");
-      const issued = working.slice(0, end).filter(msg => !isHostSystemEnvelopeOnly(msg) && !isPluginInjectedNotice(msg));
-      const issuedFps = issued.flatMap(msg => {
-        const fp = fingerprintContent(msg);
-        return normalized ? eventFingerprints(msg, fp) : [fp];
-      });
-      const currentHash = (normalized ? "v2:" : "") + sha256Hex(issuedFps.join(","));
-      if (end < 0 || currentHash !== receiptSurfaceHash) {
+      const issuedHash = (format: typeof currentFormat) => {
+        const end = issuingEnd(format);
+        if (end < 0) return;
+        const { fingerprint, isHost } = format;
+        const issued = working.slice(0, end).filter(msg => !isHost(msg) && !isPluginInjectedNotice(msg));
+        const issuedFps = issued.flatMap(msg => {
+          const fp = fingerprint(msg);
+          return normalized ? eventFingerprints(msg, fp) : [fp];
+        });
+        return (normalized ? "v2:" : "") + sha256Hex(issuedFps.join(","));
+      };
+      const matched = formats.find(format => issuedHash(format) === receiptSurfaceHash);
+      if (!matched) {
         store.markStageFoldBound(pending.foldId);
         continue;
       }
+      formats = [matched];
     }
     if (!reply) continue;
 
@@ -621,8 +653,13 @@ function bindPendingStageFoldsInWorking(
 
     // A delayed receipt can arrive alongside a later user request. Only
     // the user turns preceding this call belong to its issuing history.
-    if (receiptUserHash && receiptUserHash !== sha256Hex(working.slice(0, foldCallIdx)
-      .filter(isRealUserPrompt).map(fingerprintContent).join(","))) {
+    const prior = working.slice(0, foldCallIdx);
+    const planFormat = formats.find(({ fingerprint, isHost }) => {
+      if (!receiptUserHash) return true;
+      const priorUsers = prior.filter(msg => isUserPrompt(msg, isHost));
+      return receiptUserHash === sha256Hex(priorUsers.map(fingerprint).join(","));
+    });
+    if (!planFormat) {
       store.markStageFoldBound(pending.foldId);
       logSpineDecisionJsonl(shadowDir, {
         conversationKey, phase: "stage-fold", result: "skipped", reason: "fold-user-mismatch",
@@ -639,12 +676,13 @@ function bindPendingStageFoldsInWorking(
       // A v321 pending fold has no verifiable interior. Keep its archive
       // readable, and require a fresh grant before changing this surface.
       const fps = working.map(fingerprintContent);
-      const positions = foldPositions(working);
+      const positions = foldPositions(working, planFormat);
       let groups: ReturnType<typeof buildSurfaceGroups> | undefined;
+      let rawFps: string[] | undefined;
       let legacyFps: string[] | undefined;
       const located = plans.map(pl => {
         if (pl.predecessorHash?.startsWith("events:")) {
-          groups ??= buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
+          groups ??= buildSurfaceGroups(working, planFormat.fingerprint, estimateContentTokens);
           const range = locateFoldEvents(groups, pl);
           return { pl, sIdx: range?.sIdx ?? -1, eIdx: range?.eIdx ?? -1 };
         }
@@ -652,8 +690,11 @@ function bindPendingStageFoldsInWorking(
         const expectedStart = Number(pl.startId?.slice(1)) - 1;
         const matchSpan = (i: number, ids: string[]) => span.length && i >= 0 && i + span.length <= positions.length &&
           span.every((expected, k) => ids[positions[i + k]!] === expected) &&
-          (!pl.predecessorHash || predecessorHash(working, positions[i]!, ids) === pl.predecessorHash);
-        const matches = (i: number) => matchSpan(i, fps) || matchSpan(i, legacyFps ??= working.map(legacyFingerprint));
+          (!pl.predecessorHash || predecessorHash(working, positions[i]!, ids, planFormat.isHost) === pl.predecessorHash);
+        const matches = (i: number) =>
+          matchSpan(i, fps) ||
+          matchSpan(i, rawFps ??= working.map(rawFingerprintContent)) ||
+          matchSpan(i, legacyFps ??= working.map(legacyFingerprint));
         const preferred = positions.indexOf(expectedStart);
         const candidates = matches(preferred) ? [preferred] : positions.flatMap((_, i) => matches(i) ? [i] : []);
         if (candidates.length !== 1) return { pl, sIdx: -1, eIdx: -1 };
@@ -715,7 +756,10 @@ function bindPendingStageFoldsInWorking(
         // already saved under fold:<target> by MCP, so record the cut ledger entry only
         // after all spans have been verified on the surface.
         if (correction) next.splice(end + 1, 0, ...replacement);
-        else next.splice(sIdx, end - sIdx + 1, ...replacement);
+        else {
+          evidence?.replace(span, replacement[0]!, cutRec);
+          next.splice(sIdx, end - sIdx + 1, ...replacement);
+        }
         cutRecsToRecord.push(cutRec);
       }
       // The store and old readers expect nonnegative individual rows. Settle
@@ -818,6 +862,8 @@ function selectNewestGeminiChunk(
     engine: LiveCompactSettings["engine"];
     cardUsage: boolean;
     midTurn: boolean;
+    protectRecentTurns: boolean;
+    retainedTables?: Set<number>;
     systemMessage?: ReturnType<typeof measureHeader>["systemMessage"];
     conversationKey: string;
     drain: boolean;
@@ -857,6 +903,8 @@ function selectNewestGeminiChunk(
       cardUsage: options.cardUsage,
       ...(options.engine === "local" && options.drain ? completedHistory(working, projection) : {}),
       midTurn: options.midTurn,
+      protectRecentTurns: options.protectRecentTurns,
+      retainedTables: options.retainedTables,
       engine: options.engine,
       totalTokens: options.totalTokens,
       drain: options.drain,
@@ -953,7 +1001,11 @@ export interface LocalCutOutcome {
 function replayFirstStepPrefix(working: GeminiContent[], commit: FirstStepPrefixCommit | null): boolean {
   if (!commit) return false;
   const { userFp, hostCount, hostFps } = commit;
-  if (hostCount <= 0 || working.length < 1 + hostCount || fingerprintContent(working[0]!) !== userFp) return false;
+  if (
+    hostCount <= 0 ||
+    working.length < 1 + hostCount ||
+    (fingerprintContent(working[0]!) !== userFp && rawFingerprintContent(working[0]!) !== userFp)
+  ) return false;
   if (!working.slice(1, 1 + hostCount).every((message, i) =>
     isStablePrefix(message) && (!hostFps || hostFps[i] === fingerprintContent(message)))) return false;
   const task = working.shift()!;
@@ -963,12 +1015,12 @@ function replayFirstStepPrefix(working: GeminiContent[], commit: FirstStepPrefix
 
 // Legacy entries contain only the original span digest. New entries also
 // distinguish identical tool rounds on different branches of the session.
-function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: SpineCutRecord) {
+function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: SpineCutRecord, format = currentFormat) {
   const binding = cut.cutSpanHash!.split(":");
   if (binding[0] === "v3") {
     if (binding.length !== 5) return;
     const [start, end, count] = binding.slice(1, 4).map(Number) as [number, number, number];
-    const { positions, fingerprints } = foldEvents(working, fps);
+    const { positions, fingerprints } = foldEvents(working, fps, format);
     if (![start, end, count].every(Number.isSafeInteger) || start < 0 || end < start ||
         end >= count || count > positions.length ||
         (cut.triggerType !== "stage-fold" && end + 1 !== count)) return;
@@ -987,7 +1039,7 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
     if (bound) {
       const start = end + 1 - Number(binding[1]);
       if (start < 0 || start > end || fps[start] !== cut.startMsgFp ||
-          predecessorHash(working, start, fps) !== binding[2]) return -1;
+          predecessorHash(working, start, fps, format.isHost) !== binding[2]) return -1;
       return computeCutSpanHash(working.slice(start, end + 1), true) === binding[3] ? start : -1;
     }
     for (let i = end; i >= 0; i--) {
@@ -1008,10 +1060,14 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
   return found;
 }
 
-function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord[], savings?: RequestSavings): number {
+function replayCommittedCuts(
+  working: GeminiContent[], priorCuts: SpineCutRecord[], savings?: RequestSavings,
+  evidence?: ReturnType<typeof trackReplacements>,
+): number {
   if (!priorCuts.length) return 0;
   let replayedCuts = 0;
   const fps = working.map(fingerprintContent);
+  let rawFps: string[] | undefined;
   let legacyFps: string[] | undefined;
   const present = new Set(working.map(isCheckpointMessage).map(cp => cp.compactionId).filter(Boolean));
 
@@ -1020,8 +1076,20 @@ function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord
     const id = cut.triggerType === "stage-fold"
       ? isCheckpointMessage({ role: "user", parts: [{ text: cut.cardText }] }).foldId : cut.cutId;
     if (id && present.has(id)) continue;
-    const ids = /^v[23]:/.test(cut.cutSpanHash) ? fps : (legacyFps ??= working.map(legacyFingerprint));
-    const location = locateCommittedSpan(working, ids, cut);
+    const modern = /^v[23]:/.test(cut.cutSpanHash);
+    let location = locateCommittedSpan(
+      working,
+      modern ? fps : (legacyFps ??= working.map(legacyFingerprint)),
+      cut,
+    );
+    // Preserve replay compatibility for cuts committed before volatile
+    // <USER_SETTINGS_CHANGE> suffixes were stripped from canonical fingerprints.
+    if (!location && modern) {
+      rawFps ??= working.map(rawFingerprintContent);
+      if (rawFps.some((fp, i) => fp !== fps[i])) {
+        location = locateCommittedSpan(working, rawFps, cut, rawFormat);
+      }
+    }
     if (!location) continue;
     const { startIdx, endIdx } = location;
     const targetSpan = working.slice(startIdx, endIdx + 1);
@@ -1037,11 +1105,14 @@ function replayCommittedCuts(working: GeminiContent[], priorCuts: SpineCutRecord
       if (!following || !original.foldId || isCheckpointMessage(following).foldId !== original.foldId) {
         working.splice(endIdx + 1, 0, ...replacement);
         fps.splice(endIdx + 1, 0, ...replacement.map(fingerprintContent));
+        rawFps?.splice(endIdx + 1, 0, ...replacement.map(rawFingerprintContent));
       }
     } else {
       if (cut.cutSpanHash.startsWith("v3:")) replacement.push(...targetSpan.filter(isFoldReminder));
+      evidence?.replace(targetSpan, replacement[0]!, cut);
       working.splice(startIdx, endIdx - startIdx + 1, ...replacement);
       fps.splice(startIdx, endIdx - startIdx + 1, ...replacement.map(fingerprintContent));
+      rawFps?.splice(startIdx, endIdx - startIdx + 1, ...replacement.map(rawFingerprintContent));
     }
     savings?.cut(cut);
     replayedCuts++;
@@ -1125,12 +1196,22 @@ export function applyGeminiLocalCuts(
 
   // Hydrate upstream `PolicyController` + `SessionEstimators` upfront so persistent `firstStepPrefixCommit`
   // and `observedModelFps` are available immediately.
+  const provider = requestProvider(payload, urlPath);
+  const codeAssist = isCodeAssistRequest(payload, urlPath);
+  // A direct projection has no HTTP route. Its AGY fold grant can be
+  // delivered with the same conversation in a Code Assist envelope.
+  const suppliedProvider = payload.provider ?? payload.request?.provider;
+  const foldProvider = suppliedProvider || urlPath ? provider : "antigravity";
+  const replayGuard = bindRequestGuard(origContents, settings, activeModel, payload, conversationKey);
+  const guard = replayGuard.reason;
   const penro = hydratePenroRuntime(
     settings,
     activeModel,
     contextWindow,
     env.maxOutputTokens,
-    sess.penroStateJson
+    sess.penroStateJson,
+    "wire",
+    { provider, codeAssist, foldProvider, appendOnly: Boolean(guard) },
   );
 
   const detection = detectNativeCompaction(payload);
@@ -1162,7 +1243,6 @@ export function applyGeminiLocalCuts(
         stageFoldNoticeAttached: false, beforeTokens, afterTokens: beforeTokens, skipReason: reason,
       };
     }
-    const guard = requestGuard(origContents, settings, activeModel, payload, conversationKey);
     const working = cloneContents(origContents);
     const tagged = !guard && projectOfficialBackups(store, conversationKey, working);
     const reordered = !guard && replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
@@ -1246,7 +1326,7 @@ export function applyGeminiLocalCuts(
     // AGY chooses the summary model. Only use a previous protected budget
     // when that exact route is still active and the host supplied no cap.
     const previousRoute = penro.meteredRequest?.guardedRequest;
-    const target = { provider: requestProvider(payload, urlPath), model: activeModel };
+    const target = { provider, model: activeModel };
     const protectedRoute = previousRoute && settings.auto !== false && settings.appendOnlyReasoningGuard !== "off" &&
       previousRoute.provider === target.provider && previousRoute.model === target.model &&
       previousRoute.contextWindow === contextWindow && Number.isSafeInteger(previousRoute.maxTokens) &&
@@ -1324,20 +1404,14 @@ export function applyGeminiLocalCuts(
     };
   }
 
-  const replayGuard = bindRequestGuard(origContents, settings, activeModel, payload, conversationKey);
-  const guard = replayGuard.reason;
   updateRequestGuard(penro, settings, conversationKey, guard);
   function onReplacement() {
     if (settings.statelessResponsesRoutes?.length) {
       updateRequestGuard(penro, settings, conversationKey, replayGuard.afterReplacement());
     }
   }
-  const suppliedProvider = payload.provider ?? payload.request?.provider;
-  const provider = requestProvider(payload, urlPath);
-  // A hook projection has no HTTP route. Keep its grant on the AGY route
-  // when the same conversation arrives inside a Code Assist envelope.
-  setFoldProvider(penro, suppliedProvider || urlPath ? provider : undefined);
-  const route = resolveRequestEngine(settings, env.isCodeAssistV1Internal, provider, penro.observedCache);
+  setFoldProvider(penro, foldProvider);
+  const route = resolveRequestEngine(settings, codeAssist, provider, penro.observedCache);
   const config = { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow };
   const guardedRequest = guard && env.activeModel && env.maxOutputTokens !== undefined
     ? { provider, model: env.activeModel, maxTokens: env.maxOutputTokens, contextWindow } : undefined;
@@ -1352,14 +1426,15 @@ export function applyGeminiLocalCuts(
       working.at(-1)!.parts[0]!.text === issuedNotice) working.pop();
   // PreInvocation can observe the first user line before the first model call.
   const isFirstObservedStep = !penro.wireFingerprint && !sess.lastTurnAnchorFp && penro.steps === 0;
+  const firstStep = penro.steps === 0 && !working.some(message => message.role === "model");
+  // Explicit subagents record inheritance in the parent catalog, outside fork lineage.
+  const seeded = firstStep && (Boolean(store.getForkLineage(conversationKey)) ||
+    store.updateCheckpoint(conversationKey, state => state.parentAgent?.seeded === true));
   if (!guard && settings.firstStepPrefix && isFirstObservedStep && working.length <= 5 && isRealUserPrompt(working[0]!)) {
-    penro.firstStepPrefixCommit = firstStepCommit(
-      working, conversationKey, Boolean(store.getForkLineage(conversationKey)), fingerprintContent, signal,
-    );
+    penro.firstStepPrefixCommit = firstStepCommit(working, conversationKey, seeded, fingerprintContent, signal);
   }
   const reordered = !guard && replayFirstStepPrefix(working, penro.firstStepPrefixCommit);
-  const firstStepInstructions = !penro.steps && !working.some(message => message.role === "model") &&
-    working.filter(isRealUserPrompt).length === 1 && !store.getForkLineage(conversationKey)
+  const firstStepInstructions = firstStep && !seeded && working.filter(isRealUserPrompt).length === 1
     ? reordered || (isStablePrefix(working[0]!) && working.findIndex(isRealUserPrompt) > 0)
     : undefined;
 
@@ -1431,7 +1506,8 @@ export function applyGeminiLocalCuts(
     // cursors of the longer delivery. A different next branch is admitted.
     const previewed = applyBridgeIngress(working, sess, settings, store, undefined, undefined, savings);
     if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
-    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
+    const evidence = trackReplacements(working, conversationKey);
+    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence);
     const afterTokens = baseTokens + surfaceTokens(working);
     penro.wireFingerprint = wireFingerprint;
     penro.meteredRequest = {
@@ -1440,7 +1516,9 @@ export function applyGeminiLocalCuts(
     if (priorGrant) penro.deferredGrant = priorGrant;
     penro.grant = null;
     sess.totalTokensEst = afterTokens;
-    sess.surfaceGroupsJson = JSON.stringify(buildSurfaceGroups(working, fingerprintContent, estimateContentTokens));
+    const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
+    evidence?.bind(working, groups);
+    sess.surfaceGroupsJson = JSON.stringify(groups);
     sess.penroStateJson = serializePenroRuntime(penro, activeModel);
     store.upsertSessionState(sess);
     return {
@@ -1485,12 +1563,13 @@ export function applyGeminiLocalCuts(
   const captured = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured);
 
-  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
+  const evidence = trackReplacements(working, conversationKey);
+  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence);
 
   let stageFoldsBound = 0;
   if (!guard && settings.stageFold) {
     const beforeFold = surfaceTokens(working);
-    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs, savings);
+    stageFoldsBound = bindPendingStageFoldsInWorking(working, conversationKey, store, settings, nowMs, savings, evidence);
     if (stageFoldsBound) {
       onReplacement();
       rebasePenroSurface(penro, surfaceTokens(working) - beforeFold);
@@ -1517,6 +1596,7 @@ export function applyGeminiLocalCuts(
     sess.totalTokensEst = afterCutTokens;
     // Build exact Penro surface groups (`r000001`, `x000005`, `u000009`) on the post-cut surface
     const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
+    evidence?.bind(working, groups);
     sess.surfaceGroupsJson = JSON.stringify(groups);
     const prepared = newCuts || replayedCuts || stageFoldsBound
       ? projectionKey(working, working.map(fingerprintContent)) : alternate;
@@ -1705,6 +1785,7 @@ export function applyGeminiLocalCuts(
 
     const beforePrune = currentTokens;
     savings?.cut(record);
+    evidence?.replace(working.slice(chunk.startIdx, chunk.endIdx + 1), chunk.replacementMsgs[0]!, record);
     working.splice(chunk.startIdx, chunk.endIdx - chunk.startIdx + 1, ...chunk.replacementMsgs);
     onReplacement();
     currentTokens = baseTokens + surfaceTokens(working);

@@ -1,12 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { installHybrid, type ContextTool } from "../upstream/penro-host.js";
 import type { PenroSessionController } from "../upstream/penro-fold.js";
-import type { offload } from "../upstream/penro-ingress.js";
+import { offload, pendingIngressMetrics, prepareOffload } from "../upstream/penro-ingress.js";
+import { priceNotice, revisionPlan } from "../upstream/penro-revisions.js";
 import type { LiveCompactSettings } from "../types.js";
 import { withShadowDirectory } from "./dsh-shadow.js";
 import { createUserMessage } from "./dsh-planner.js";
 import { weakToken } from "../upstream/penro-ingress-kind.js";
-import { archiveIngress, type IngressArchive } from "./ingress-vault.js";
+import { archiveIngress, type IngressArchive, type IngressMessage } from "./ingress-vault.js";
 
 type Ingress = Parameters<typeof offload>;
 type ToolExec = Ingress[1] & { definition?: object; token?: unknown };
@@ -65,7 +66,12 @@ interface PreparedRequest {
 const llm = { stream: (request: PreparedRequest) => request };
 const requests = new WeakSet<object>();
 const engine = {
-  ctx: { tokenMeter: { measure: () => active().ingress!.ctx.tokenMeter.measure() } },
+  ctx: {
+    tokenMeter: {
+      measure: () => active().ingress!.ctx.tokenMeter.measure(),
+      estimateMessage: (message: IngressMessage) => active().ingress!.ctx.tokenMeter.estimateMessage(message),
+    },
+  },
   hostService(name: string) {
     if (name === "tools") return tools;
     if (name === "llm") return llm;
@@ -111,6 +117,12 @@ const engine = {
   avoidsGuardedPressure(...args: Parameters<NonNullable<Ingress[0]["avoidsGuardedPressure"]>>) {
     return active().ingress!.avoidsGuardedPressure?.(...args) ?? false;
   },
+  tableFits(...args: Parameters<NonNullable<Ingress[0]["tableFits"]>>) {
+    return active().ingress!.tableFits?.(...args) ?? false;
+  },
+  tableChange(...args: Parameters<Ingress[0]["tableChange"]>) {
+    return active().ingress!.tableChange(...args);
+  },
 };
 
 function markAgentLoopRequest<T extends object>(request: T): T {
@@ -147,6 +159,27 @@ export function postExecuteIngress(...args: Ingress): Promise<ReturnType<typeof 
     const decision = await postExecute({ ...exec, agent }, result, () => ({ kind: "accept" }));
     if (decision.content) return { kind: "accept" as const, content: decision.content };
   });
+}
+
+// The synchronous Bridge has no tools/post-execute callback. Follow the
+// same DSH admission and repricing order, staging only the selected original.
+export function bridgeIngress(declared: boolean, ...args: Ingress): ReturnType<typeof offload> {
+  const [ingress, exec, result, controller, settings] = args;
+  if (controller.policy.settings.preset === "paper-v1") return offload(...args);
+  if (pendingIngressMetrics()) return;
+  const initial = declared ? revisionPlan(exec, result) : undefined;
+  const fallback = initial?.fallback ? { text: initial.fallback, compared: false } : undefined;
+  let plan = prepareOffload(ingress, exec, result, controller, settings, fallback);
+  if (!plan) return;
+  const revision = declared ? initial : revisionPlan(exec, result);
+  if (revision?.request) {
+    const change = ingress.tableChange(exec.agent, revision.request, plan.archive.body);
+    const hint = priceNotice(change, controller.estimate, revision.fallback);
+    if (hint && hint !== revision.fallback) {
+      plan = prepareOffload(ingress, exec, result, controller, settings, { text: hint, compared: true }, plan.read);
+    }
+  }
+  if (plan && archiveIngress(ingress, plan.archive)) return plan.publish();
 }
 
 export function prepareModelNotice(

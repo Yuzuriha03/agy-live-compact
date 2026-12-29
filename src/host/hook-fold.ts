@@ -454,7 +454,10 @@ export function prepareHookReplay(params: HookReplayParams): GeminiContent[] | u
   const { transcriptPath, input, resolved, settings, sess, model } = params;
   if (sess.gatewayActiveUntil > Date.now()) return;
   if (!transcriptPath && !sess.penroStateJson) return;
-  const runtime = hydratePenroRuntime(settings, model, settings.contextWindow, undefined, sess.penroStateJson, "receipt");
+  const provider = (typeof input._meta?.provider === "string" && input._meta.provider.trim()) || "antigravity";
+  const runtime = hydratePenroRuntime(
+    settings, model, settings.contextWindow, undefined, sess.penroStateJson, "receipt", { provider },
+  );
   try {
     const steps = transcriptPath ? replaySteps(transcriptPath, input, resolved) : [];
     const planners = new Map<number, TranscriptStep>();
@@ -486,7 +489,7 @@ export function prepareHookReplay(params: HookReplayParams): GeminiContent[] | u
       if (earlier) return [];
     }
     if (!acceptObservationHistory(runtime, contents, fingerprints)) return [];
-    if (!inactive) setFoldProvider(runtime, input._meta?.provider);
+    if (!inactive) setFoldProvider(runtime, provider);
     const user = changedUserIndex(runtime, contents, fingerprints, sess.lastTurnAnchorFp);
     const dispatches = inactive ? undefined : dispatchesFor({
       callId: receipt.id,

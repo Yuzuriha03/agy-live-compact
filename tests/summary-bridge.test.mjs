@@ -29,7 +29,7 @@ async function fixture(t) {
   const prior = { SPINE_SHADOW_DIR: process.env.SPINE_SHADOW_DIR, SPINE_THUNDER: process.env.SPINE_THUNDER };
   process.env.SPINE_SHADOW_DIR = root;
   process.env.SPINE_THUNDER = "1";
-  writeFileSync(join(root, "settings.json"), JSON.stringify({ autoStartBridge: false, stageFold: false, minTokens: 1 }));
+  writeFileSync(join(root, "settings.json"), JSON.stringify({ autoStartBridge: false, stageFold: false, minTokens: 1, billingMode: "metered" }));
   const settings = loadSettings();
   const store = await openSpineStore(root);
   t.after(() => {
@@ -580,7 +580,7 @@ test("a cached proxy batch is recorded once by stats --review and economics acro
   await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
   const base = "http://127.0.0.1:" + upstream.address().port;
   const cfg = {
-    codeAssistUpstream: base, engineMode: "auto", stageFold: false, autoStartBridge: false,
+    codeAssistUpstream: base, engineMode: "auto", billingMode: "metered", stageFold: false, autoStartBridge: false,
     minTokens: 3000, chunkMin: 600, keepRounds: 1, keepRoundTokens: 3000,
   };
   writeFileSync(join(root, "settings.json"), JSON.stringify(cfg));

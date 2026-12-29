@@ -8,7 +8,7 @@ import { URGENT_TOKENS } from "dsh:planner";
 import { resolveEngine } from "../upstream/plan.js";
 import {
   ENGINE_DEFAULTS, HYBRID_DEFAULTS, bool, engineConfig, finite as finiteNumber, hybridSettings,
-  readSettings, routeSettings, turnEndGainSetting,
+  cutSettings, routeSettings, turnEndGainSetting,
 } from "../upstream/settings.js";
 import { ensureShadowDir, shadowMaxBytes } from "../upstream/shadow.js";
 import {
@@ -42,14 +42,14 @@ function isObjectLike(val: unknown): val is Record<string, unknown> {
  * legacy flat keys. Flat keys always win; groups only fill absent keys.
  */
 export const ADVANCED_GROUPS = Object.freeze({
-  controls: ["showStatusPill", "engineMode", "appendOnlyReasoningGuard", "statelessResponsesRoutes", "firstStepPrefix"] as const,
-  archive: ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"] as const,
+  controls: ["showStatusPill", "engineMode", "billingMode", "appendOnlyReasoningGuard", "statelessResponsesRoutes", "firstStepPrefix"] as const,
+  archive: ["ingressOffload", "ingressMinTokens", "stageFold", "penroUsableWindow", "penroPreset", "activeWorkHysteresis", "foldConservatism"] as const,
   limits: ["localCut", "minTokens", "keepRounds", "pointerTokens", "chunkMin", "chunkMax", "turnEndMinGain", "keepRoundTokens", "bigGate", "cooldownMs"] as const,
   summary: ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"] as const,
 });
 
 const legacyKeys: Record<string, string> = {
-  engineMode: "engine", penroPreset: "preset",
+  engineMode: "engine", penroPreset: "preset", firstStepPrefix: "compactPrefix",
   chunkMin: "chunkMinTokens", chunkMax: "chunkMaxTokens", bigGate: "stopCutCeiling",
 };
 
@@ -353,6 +353,7 @@ export function layerDefaults(configMode: unknown, env: NodeJS.ProcessEnv = proc
   return {
     mode,
     appendOnlyReasoningGuard: routeSettings({}, env).appendOnlyReasoningGuard,
+    firstStepPrefix: hybridSettings({}, env).firstStepPrefix,
     showStatusPill: HYBRID_DEFAULTS.showStatusPill,
     localCut: parseBoolEnv(env.SPINE_LOCAL_CUT) ?? (mode !== "penro"),
     ingressOffload: parseBoolEnv(env.SPINE_INGRESS_OFFLOAD) ?? (mode !== "classic"),
@@ -393,7 +394,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
       ? cfg.frozen
       : (parseBoolEnv(env.SPINE_FROZEN) ?? false);
 
-  // Delegate directly to upstream `settings.js` `hybridSettings` & `readSettings`
+  // Delegate directly to upstream `settings.js` `hybridSettings` & `cutSettings`
   const { penroPreset: preset, ...hybrid } = hybridSettings({
     ...cfg,
     foldConservatism: parseFoldConservatism(cfg.foldConservatism) ?? parseFoldConservatism(env.SPINE_FOLD_CONSERVATISM),
@@ -413,7 +414,7 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     typeof cfg.forceCurrentModel === "boolean"
       ? cfg.forceCurrentModel
       : (parseBoolEnv(env.SPINE_FORCE_CURRENT_MODEL) ?? false);
-  const upstreamSpine = readSettings(cfg, env);
+  const upstreamSpine = cutSettings(cfg, env);
 
   const midTurnCut =
     typeof cfg.midTurnCut === "boolean"
@@ -517,12 +518,9 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     }];
   }) : [];
 
-  const stopCutCeiling =
-    cfg.bigGate !== undefined
-      ? Math.max(1, Math.floor(upstreamSpine.bigGate))
-      : (parseIntEnv(env.SPINE_BIG_GATE, 1) ??
-        parseIntEnv(env.SPINE_STOP_CEILING, 1) ??
-        upstreamSpine.bigGate);
+  const legacyGate = finiteNumber(env.SPINE_STOP_CEILING);
+  const useLegacyGate = !upstreamSpine.bigGateExplicit && legacyGate !== undefined &&
+    Number.isSafeInteger(legacyGate) && legacyGate > 0;
 
   return {
     mode: defaults.mode,
@@ -535,7 +533,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     ingressOffload: typeof cfg.ingressOffload === "boolean" ? hybrid.ingressOffload : defaults.ingressOffload,
     stageFold: typeof cfg.stageFold === "boolean" ? hybrid.stageFold : defaults.stageFold,
     midTurnCut,
-    minTokens: Math.max(0, Math.floor(upstreamSpine.minTokens)),
+    minTokens: upstreamSpine.minTokens,
+    minTokensExplicit: upstreamSpine.minTokensExplicit,
     midTurnMinTokens:
       (typeof cfg.midTurnMinTokens === "number" && cfg.midTurnMinTokens >= 4000
         ? Math.floor(cfg.midTurnMinTokens)
@@ -547,7 +546,8 @@ export function loadSettings(env: NodeJS.ProcessEnv = process.env, strict = fals
     chunkMinTokens,
     chunkMaxTokens,
     pointerTokens,
-    stopCutCeiling,
+    stopCutCeiling: useLegacyGate ? legacyGate : upstreamSpine.bigGate,
+    bigGateExplicit: upstreamSpine.bigGateExplicit || useLegacyGate,
     cooldownMs,
     engine,
     engineMode: resolvedEngineMode,

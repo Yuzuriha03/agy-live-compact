@@ -1,3 +1,9 @@
+declare module "*/upstream/penro-route.js" {
+  export function adapter(route?: object): unknown;
+  export const boundApis: ReadonlySet<string>;
+  export function reasoningModel(model: unknown): boolean;
+}
+
 declare module "*/upstream/penro-host.js" {
   export function installHybrid(engine: object, pairing: object): (() => void) | undefined;
   export const controlHint: string;
@@ -24,16 +30,28 @@ declare module "dsh:planner" {
   export function officialSummaryPlan(tokens: number, window: number): { preSlim: boolean; retryEligible: boolean };
   export function orderFirstStep<M>(
     engine: object, event: { agent: object; messages: M[]; signal?: AbortSignal },
-    decision: { kind: "enter"; messages: M[] }
+    decision: { kind: "enter"; messages: M[] }, agent?: object, session?: object,
   ): { kind: "enter"; messages: M[] };
   export function createUserMessage<Input extends object>(input: Input): Input & { role: "user" };
   export function buildThunderInput(messages: unknown[], joined: string, taskLine: string): string;
+  interface CutPolicy {
+    minTokens: number;
+    bigGate: number;
+    keepRoundTokens: number;
+    pressureStart: number;
+    usableWindow: number;
+    stageFoldActive: boolean;
+    preserve: boolean;
+  }
+  export function localCutPolicy(agent: object, engine: object, state: object, resolved: object): CutPolicy;
   export function tokenThresholdReason(
-    measurement: { totalTokens: number }, settings: { minTokens: number; bigGate: number },
-  ): "above-big-gate" | "below-min-tokens" | undefined;
+    measurement: { totalTokens: number; nodes: Array<{ seq: number; tokens: number }> },
+    settings: CutPolicy, state: object, session: object, midTurn: boolean,
+  ): "preserve-kv" | "stage-fold-cooldown" | "above-big-gate" | "below-min-tokens" | undefined;
   export function explainMidTurn(
     session: object, tool: object, step: number, budget: object,
-    settings: { keepRoundTokens: number }, totalTokens: number,
+    settings: { keepRoundTokens: number; preserve?: boolean; pressureStart?: number }, totalTokens: number,
+    state?: { penro?: { defersLocalCut?: boolean } },
   ): string;
   export function bindGuardedPressure(limit: (agent: unknown, config: unknown, request: unknown) => number):
     (agent: unknown, request: unknown, original: number, preview: number) => boolean;
@@ -73,6 +91,7 @@ declare module "dsh:planner" {
     tryMidTurnCut(event: object, revision: number): void | Promise<void>;
     finishTurn(agent: object, events: unknown[], options: object): boolean | null | Promise<boolean | null>;
   };
+  export function cacheRouteKey(provider: string, model: string, baseURL?: string): string;
   export function reserveStep(session: { id: string }, phase: "mid-turn" | "turn-end", seq: number, owner: object):
     { committed: boolean; finish(): void } | null;
   type Todo = { index: number; open: boolean };
@@ -96,6 +115,13 @@ declare module "dsh:planner" {
   export function routePressureLimit(agent: unknown, engine: PressureEngine, request?: unknown): number;
   export function roomToDefer(agent: unknown, engine: PressureEngine, settings: unknown, total: number, growth: number): boolean;
   export function turnEndGainFloor(agent: unknown, engine: PressureEngine, settings: unknown, total: number, growth: number): number;
+  export function resolveDshPressureLimit(
+    agent: unknown, engine: PressureEngine, route: { provider?: string; model?: string; reserveTokens?: number; maxTokens?: number } | undefined,
+    window: number, reserve?: number, options?: { penro?: boolean },
+  ): number;
+  export function effectiveCutSettings<S extends { minTokens: number; bigGate: number; keepRoundTokens: number }>(
+    settings: S, usableWindow: number, brakingMargin: number, stageFoldActive: boolean,
+  ): S & { pressureStart: number; preserve?: boolean };
   export function projectedDrain(total: number, chunk: { prefix: number }, saved: number, following: DrainNote[]): DrainBatch;
   export function lowGainBatch(batch: DrainBatch, guard: { minGain: number; maxRewriteRatio: number }): boolean;
   export function officialSummaryOverflow(error: unknown): boolean;

@@ -3,13 +3,16 @@ import { firstStepFromHistory, observeNativeStep, observePrompt } from "../upstr
 import { prefixInspector } from "../upstream/penro-subagents.js";
 import { hasExplicitSubagentSignal } from "./fork-lineage.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
-import { isHostSystemEnvelopeOnly } from "../economics/penro-fold.js";
+import { isHostSystemEnvelopeOnly, normalizeContentForFingerprint } from "../economics/penro-fold.js";
 import type { FirstStepPrefixCommit } from "../economics/penro-estimators.js";
 import type { CheckpointState, GeminiContent, HookCommonInput, StepReading } from "../types.js";
 
 export function isStablePrefix(message: GeminiContent): boolean {
+  // A settings suffix can be ignored for identity but still belongs after
+  // the task. Never move a mixed instruction/settings row as a unit.
   return isHostSystemEnvelopeOnly(message) &&
-    message.parts[0]?.text?.trimStart().startsWith("<SYSTEM_MESSAGE>") === true;
+    message.parts[0]?.text?.trimStart().startsWith("<SYSTEM_MESSAGE>") === true &&
+    normalizeContentForFingerprint(message) === message;
 }
 
 function baseline(hostFps: string[], content: { type: string; text?: string }[]) {
@@ -39,13 +42,18 @@ export function firstStepCommit(
   const task = createUserMessage({ id: userFp, source: { kind: "user" } });
   const instructions = baseline(hostFps, stable.flatMap(row => row.parts.map(part => ({ type: "text", text: part.text }))));
   const messages = [task, instructions];
-  const engine = { standDown: () => false };
   const session = {
     id, header: { isSeeded: seeded }, inheritedEventCount: 0, surface: { nodes: [] },
     requestHeader: () => undefined,
   };
+  const state = { statsPrefix: { session: new WeakRef(session) } };
+  const engine = {
+    standDown: () => false,
+    liveConfig: { firstStepPrefix: true },
+    sessionState: new Map([[id, state]]),
+  };
   const agent = { session, ctx: { compaction: engine } };
-  const decision = orderFirstStep(engine, { agent, messages: [task], signal }, { kind: "enter", messages });
+  const decision = orderFirstStep(engine, { agent, messages: [task], signal }, { kind: "enter", messages }, agent, session);
   return decision.messages[0] === instructions ? { userFp, hostCount: stable.length, hostFps } : null;
 }
 
@@ -73,6 +81,15 @@ export function recordStepUsage(
     state.afterCompact = statsPrefix.afterCompact;
   } else if (first !== undefined && !state.firstStep && !state.nativeReplacement) {
     const events = firstEvents(first, usage);
+    // firstStepFromHistory hides task-only usage from the child roll-up.
+    // Capture DSH's validated first-step receipt for the owning session.
+    if (!first) {
+      const receipt = { classify: firstStepKind, kinds: [], next: 0, result: undefined as object | undefined };
+      const stats = { statsPrefix: { end: 0, first: receipt } };
+      for (const event of events) observePrompt(stats, event);
+      state.firstStep = { state: "absent", ...receipt.result };
+      return;
+    }
     state.firstStep = firstStepFromHistory({
       header: { isSeeded: false }, inheritedEventCount: 0, seq: events.length,
     }, events, firstStepKind);

@@ -32,6 +32,7 @@ declare module "*/upstream/penro-fold.js" {
     ingressSavedTokens?: number;
     ingressOffloadCount?: number;
     stageFoldCount?: number;
+    foldCallCount?: number;
     cutSavedTokens?: number;
     localCutCount?: number;
     nativeCompactions?: number;
@@ -54,9 +55,18 @@ declare module "*/upstream/penro-fold.js" {
     pending: Map<string, number>;
     recalledThisTurn: Set<string>;
     routeKey: string;
+    regime?: import("../upstream/penro-rates.js").BillingRegime;
+    observedRequests?: number;
+    observedCacheRead?: number;
+    consecutiveUncachedRequests?: number;
+    uncachedObserved?: boolean;
     session?: WeakRef<object>;
     provider?: string;
     postFoldUntil: number;
+    postL3Until?: number;
+    readonly defersLocalCut: boolean;
+    hasFoldableSpan(session: object, measurement: object): boolean;
+    readonly foldCallCount?: number;
     exchangeTokens: number;
     detachedSteps: number;
     ignoreStreak: number;
@@ -108,6 +118,7 @@ declare module "*/upstream/penro-fold.js" {
       end: number;
       bypass?: boolean;
       minimumRelief?: number;
+      maxChanges?: number;
       searchId?: string;
       retryStep?: number;
       retry: boolean;

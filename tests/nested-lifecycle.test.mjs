@@ -34,16 +34,17 @@ const pair = (id) => [
 ];
 
 let seq = 0;
-async function makeHarness(t) {
+async function makeHarness(t, overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-nested-store-"));
   fs.writeFileSync(path.join(dir, "settings.json"), JSON.stringify({
-    mode: "penro", contextWindow: 36000, minTokens: 2000, stageFold: true,
+    mode: "penro", contextWindow: 36000, penroUsableWindow: 30600, minTokens: 2000, stageFold: true, ...overrides,
   }));
   const store = await openSpineStore(dir);
   const settings = loadSettings({
     SPINE_SHADOW_DIR: dir,
     SPINE_MODE: "penro",
     SPINE_CONTEXT_WINDOW: "36000",
+    SPINE_PENRO_USABLE_WINDOW: "30600",
     SPINE_MIN_TOKENS: "2000",
   });
   t.after(() => {
@@ -371,8 +372,23 @@ test("grant.parallel from Bridge observation rejects explicit-exec fold before w
   assert.equal(store.listUnboundStageFolds(fx.id).length, 0);
 });
 
+test("a real fold provider switch revokes the direct projection grant even if the billing provider matches", async t => {
+  const { store, settings, fixture } = await makeHarness(t);
+  const fx = await fixture("provider-switch");
+  const raw = store.getSessionState(fx.id).penroStateJson;
+  const issued = JSON.parse(raw);
+  assert.equal(issued.route.provider, "gemini");
+  assert.equal(issued.state.provider, "antigravity");
+  assert.ok(issued.grant);
+  const next = hydratePenroRuntime(settings, issued.model, issued.contextWindow, undefined, raw, "wire", {
+    provider: "gemini", codeAssist: false, foldProvider: "gemini",
+  });
+  assert.equal(next.grant, null);
+  assert.equal(next.deferredGrant, undefined);
+});
+
 test("Bridge SSE multi-call generation sets grant.parallel and rejects fold with zero writes", async (t) => {
-  const { dir, store, settings, fixture } = await makeHarness(t);
+  const { dir, store, settings, fixture } = await makeHarness(t, { billingMode: "metered" });
   const fx = await fixture("bridge-sse-par");
   const priorDir = process.env.SPINE_SHADOW_DIR;
   process.env.SPINE_SHADOW_DIR = dir;
@@ -405,6 +421,7 @@ test("Bridge SSE multi-call generation sets grant.parallel and rejects fold with
     if (priorDir === undefined) delete process.env.SPINE_SHADOW_DIR;
     else process.env.SPINE_SHADOW_DIR = priorDir;
   }
+  assert.equal(JSON.parse(store.getSessionState(fx.id).penroStateJson).grant?.parallel, true);
   const folded = await executeUpstreamContextTool("fold", { conversationId: fx.id, changes: fx.changes },
     store, settings, { transport: "host-tool", callId: "foldSse" });
   assert.equal(folded.isError, true);

@@ -1,10 +1,20 @@
-# agy-live-compact v1.3.4 验收记录
+# agy-live-compact v1.4.0 验收记录
 
 [English](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
 ## 如何阅读记录
 
 各表按当时的构建和运行条件记录结果。请求缩短比较成功发出的正文所占字节数，预计节省按本地账本统计，供应商缓存命中和实际费用另需用量数据。下文的构建摘要用于定位原始样本。
+
+## v1.4.0 上游同步验收
+
+在 Windows 和 Node.js 24.22.1 上执行 46 个测试文件，581 项通过，2 项 Linux 专用登录测试跳过。类型检查、构建和 AGY 插件严格校验均通过。构建产物的 SHA-256 为 `0687f5215b64761857f9c614c4d32b5ef5e69fd05be91692e4a047106e1059fb`。
+
+40 个固定版本的 JavaScript 模块和 3 项资源均与 [DSH Live Compact v1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) 逐字节一致。使用 DSH 0.4.0-rc.1 参考依赖，37 项计量对照和 5 份上游测试中的 198 项检查全部通过。上游测试覆盖计费与窗口限制、策略、经济学、阶段折叠和回读。
+
+Bridge 与 MCP 测试使用本地 HTTP 服务和合成历史，核对了切换模型设置后混合版本记录的重放、用户编辑正文后的拒绝重放，以及 SQLite 与 JSON 存储中的并发回读反馈。表格用例逐字核对 JSON 和 NDJSON 的回读结果，包括高精度数值和换行符。面板通过模拟页面环境检查了 30 种语言下的设置。
+
+[历史重放](../tests/replay.test.mjs) · [计费与设置](../tests/v14-sync.test.mjs) · [表格预览](../tests/ingress.test.mjs) · [归档证据](../tests/v14-evidence.test.mjs) · [面板](../tests/v14-panel.test.mjs)
 
 ## v1.3.4 上游同步验收
 
@@ -271,7 +281,7 @@ node ./dist/agy-live-compact.mjs --version
 - [x] 首轮前缀优化默认关闭。相同首轮重放保持顺序，时间类临时信息留在任务之后，内容已变化的快照不沿用旧顺序。集成 11、18、[首轮前缀优化用例](../tests/penro-audit.test.mjs)
 - [x] 同一请求重发只计一次。不同位置的相同助手文本分别计步，275 条模型消息重发不重复学习。[长历史用例](../tests/penro-audit.test.mjs)
 - [x] 供应商只给出总量及输出量时，输入量按总量减去候选与思考输出计算。首次切换至实测值时重置基线。集成 17、[计量用例](../tests/penro-audit.test.mjs)
-- [x] 80,000 窗口预留 4,096 后，MCP 再次读取的可用窗口为 75,904。[跨进程状态用例](../tests/penro-audit.test.mjs)
+- [x] 80,000 词元窗口下，`headroomTokens` 设为 4,096、`thresholdRatio` 设为 0.99 时，MCP 回读的可用窗口为 75,904。采用默认预留量时为 14,464。[跨进程状态用例](../tests/penro-audit.test.mjs)
 - [x] 恢复会话时的旧原生压缩摘要建立基线，识别到新的原生压缩摘要后跳过一次小切，并清理旧计量与授权。普通正文中引用相同标签不会触发。集成 9、[原生压缩用例](../tests/penro-audit.test.mjs)
 
 ## 入站归档
@@ -452,7 +462,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.3.4 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.4.0 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

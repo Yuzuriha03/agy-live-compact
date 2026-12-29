@@ -4,8 +4,10 @@ import {
 } from "../economics/penro-ingress.js";
 import { hydratePenroRuntime, serializePenroRuntime, type PenroRuntimeController } from "../economics/penro-estimators.js";
 import { effectiveSessionSettings } from "./session-controls.js";
+import { revisionHistory } from "./ingress-revisions.js";
 import type { RequestSavings } from "../economics/request-savings.js";
 import { surfaceTokens } from "./request-meter.js";
+import { markBoundPreview } from "./replacement-evidence.js";
 import { bridgeResultSequences, collectBridgeResults, inheritedBridgeResult, recordedBridgeOrdinals } from "./raw-results.js";
 import { sha256Hex } from "../cutter/encoding.js";
 import { paused } from "../upstream/penro-controls.js";
@@ -147,10 +149,12 @@ export function applyBridgeIngress(
         const canReuse = canReplayStoredPreview(stored, store, binding);
         // A Hook may already have put the verified preview on the wire.
         // A similar-looking footer or a reused call ID is insufficient.
-        if (savings && (canReuse || rawText.includes("[shadow:" + refId + "]"))) {
+        if (canReuse || rawText.includes("[shadow:" + refId + "]")) {
           const verified = canReuse || canReplayStoredPreview(stored, store, { ...binding, rawText: stored.rawText });
           if (verified && (canReuse || verified === rawText)) {
-            savings.preview(refId, JSON.parse(stored.metaJson).savedTokens, stored.createdAt);
+            const receipt = JSON.parse(stored.metaJson);
+            markBoundPreview(part, stored.sha256, receipt.resultFrom, stored.byteLen);
+            savings?.preview(refId, receipt.savedTokens, stored.createdAt);
           }
         }
         if (canReuse) {
@@ -184,6 +188,7 @@ export function applyBridgeIngress(
         settings: activeSettings,
         runtime: pending,
         guardedPressure,
+        revisionHistory: revisionHistory(store, sess, contents, i, callId, call.name, rawText),
       };
       const decision = evaluateIngressOffload(input);
       if (!decision.shouldArchive || !decision.previewCard) continue;
@@ -224,6 +229,7 @@ export function applyBridgeIngress(
       // by applyGeminiLocalCuts after committing the whole surface.
       Object.assign(runtime, pending);
       savings?.preview(refId, decision.savedTokens);
+      markBoundPreview(part, sha256Hex(rawText), i, Buffer.byteLength(rawText));
       result.response = withPreview(result.response, decision.previewCard, envelope);
       changed = true;
     }

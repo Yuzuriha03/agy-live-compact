@@ -54,13 +54,14 @@ async function buildHookRunner(dir) {
           b.onLoad({ filter: /.*/, namespace: "fork-hook-test" }, () => ({
             contents: [
               'import fs from "node:fs";',
+              'export { hasExplicitSubagentSignal } from "./src/host/fork-lineage.ts";',
               "export function observeForkLineage(input, store, settings, event) {",
               '  if (typeof store?.getSessionState !== "function") throw new Error("missing store");',
               '  const logPath = process.env.FORK_HOOK_TEST_LOG;',
               "  if (logPath) fs.appendFileSync(logPath, JSON.stringify({ event, input, mode: settings.mode, standDown: settings.standDown }) + '\\n');",
               "}",
             ].join("\n"),
-            resolveDir: dir,
+            resolveDir: repoRoot,
           }));
         },
       },

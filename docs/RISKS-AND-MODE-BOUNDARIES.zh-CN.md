@@ -1,10 +1,10 @@
-# agy-live-compact v1.3.4 配置与恢复
+# agy-live-compact v1.4.0 配置与恢复
 
 [English](./RISKS-AND-MODE-BOUNDARIES.md) · [安装说明](../README.zh-CN.md) · [验收记录](BEHAVIOR-ACCEPTANCE.zh-CN.md)
 
 ## 各项操作如何生效
 
-本版采用 [DSH Live Compact v1.3.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/bf03be8dcc0e1493d916d712e9c07230dc692dcd) 内核，通过[来源清单](../src/upstream/source.json) 固定 33 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
+本版采用 [DSH Live Compact v1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) 内核，通过[来源清单](../src/upstream/source.json) 固定 40 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
 
 | 操作 | 钩子与 MCP 的作用 | 请求经过 Bridge 时的作用 |
 | --- | --- | --- |
@@ -106,11 +106,11 @@ Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应�
 
 | 策略 | 成本和活跃工作保护 | 折叠与检索 |
 | --- | --- | --- |
-| 自动调节（`latest`，默认，别名 `vnext`） | 轻量模型如 Flash 的 `lambda` 默认为 2，标准模型默认为 1。活跃工作触发倍率 `activeWorkHysteresis` 默认为 2，可设为正数。 | 符合条件的摘要合并可合计净收益。`find` 达到 20 条匹配时返回前 20 条、`truncated: true` 和缩小范围的提示。 |
+| 自动调节（`latest`，默认，别名 `vnext`） | 已知标准模型的 `lambda` 从 1 起，轻量模型和未列价云模型从 2 起。活跃工作触发倍率 `activeWorkHysteresis` 默认为 2，可设为正数。 | 符合条件的摘要合并可合计净收益。`find` 达到 20 条匹配时返回前 20 条、`truncated: true` 和缩小范围的提示。 |
 | 论文基准（`paper-v1`） | `lambda` 固定为 1，活跃工作触发倍率固定为 2。 | 逐段核对净收益。超过 20 条匹配时返回错误。 |
 | 实验功能（`experimental`） | 沿用自动调节的默认倍率。 | 支持事实纠正和原位改写。按压缩间隔跟踪归档，逐步降低旧回读的影响，在安静轮次恢复复用间隔。检索达到 20 条时截断。 |
 
-使用自动调节（`latest`）时，按非空正文的实际来源记录回读。入站归档按原始来源匹配跟踪记录，其他归档的同一来源每轮最多记一次，翻页和别名都归到同一来源。浏览目录、读取失败和搜索无结果均不增加惩罚。经过策略评估且无新增回读的工作轮结束后，旧回读的权重在下一轮开始时降低 10%。
+使用自动调节（`latest`）时，按非空正文的实际来源记录回读。入站归档按原始来源匹配跟踪记录，其他归档的同一来源每轮最多记一次，翻页和别名都归到同一来源。浏览目录、读取失败和搜索无结果均不增加惩罚。自动调节会累计归档回读反馈。仅实验功能（`experimental`）会降低历史反馈的权重。
 
 归档轮换后保留会话累计次数和节省量。最近 1,024 条已淘汰的引用用于去重。更早的引用再次归档时可能重新计数。旧版本已删除且没有计数记录的归档无法追溯。
 
@@ -120,14 +120,18 @@ Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应�
 
 | 分组 | 字段 |
 | --- | --- |
-| 会话控制 | `engineMode`、`showStatusPill`、`appendOnlyReasoningGuard`、`firstStepPrefix`、`statelessResponsesRoutes` |
-| 入站归档与阶段折叠 | `ingressOffload`、`ingressMinTokens`、`stageFold`、`penroPreset`、`activeWorkHysteresis`、`foldConservatism` |
+| 会话控制 | `engineMode`、`billingMode`、`showStatusPill`、`appendOnlyReasoningGuard`、`firstStepPrefix`、`statelessResponsesRoutes` |
+| 入站归档与阶段折叠 | `ingressOffload`、`ingressMinTokens`、`stageFold`、`penroUsableWindow`、`penroPreset`、`activeWorkHysteresis`、`foldConservatism` |
 | 小切限制与冷却 | `localCut`、`minTokens`、`keepRounds`、`pointerTokens`、`chunkMin`、`chunkMax`、`turnEndMinGain`、`keepRoundTokens`、`bigGate`、`cooldownMs` |
 | 大压缩与重试 | `thresholdRatio`、`headroomTokens`、`retainTokens`、`maxOverflowRetries` |
 
 「启用本地确定性小切」控制 `localCut`。选择「继承默认」会沿用模式和环境变量决定的状态。语言选择器支持 30 种语言和地区设置，预览后保存即可记住选择。
 
-关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/bf03be8dcc0e1493d916d712e9c07230dc692dcd/test/subagent-threshold.test.mjs)
+计费模式 `billingMode` 默认为自动识别（`auto`）。按词元计费的服务可选 `metered`，包括通过本地中转访问的云服务。本地推理可选 `local`，包月服务可选 `flat`。这两种模式在窗口充足时优先保留 KV 缓存，新工具结果仍可入站归档。接近上限时可以紧急折叠。折叠不可用时，仍可在轮末执行符合条件的小切。
+
+`penroUsableWindow` 以词元为单位限制可用窗口。正整数至少为 4,096，只能收紧宿主上限。填 `0` 表示跟随宿主上限，清空则继承环境变量或默认值。
+
+关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee/test/subagent-threshold.test.mjs)
 
 其他压缩引擎接管会话时，面板隐藏会话状态指示。页面可见时每 8 秒检查一次归属，Live Compact 恢复接管后重新显示。显式关闭 `showStatusPill` 会停止这项检查。
 
@@ -144,6 +148,8 @@ Bridge 的规划线程按顺序执行归档写入。处理超长工具结果时�
 工具可使用 `agy-live-compact/tool-operation` 导出的 `toolOperation`，在宿主返回的元数据中声明本次操作。版本 1 的读保护要求同时满足 `operation: "read"`、`mutates: false` 和 `resultKind: "content"`。程序化调用的每个已完成子调用都要满足读取条件。旧工具仍可使用展示提示和上游读取工具清单。
 
 适配器先核对工具归属和完整结果，再由 `penro-ingress.js` 评估归档下限、预览、诊断摘录和收益。主动读取文件的默认下限为 12,000 个估算词元，错误结果的动态下限至少为 8,000 个词元。`ingressMinTokens` 可以提高下限。备份失败时保留原文。
+
+符合条件的 JSON 和 NDJSON 表格可预览数据行，也可与上次结果对比。仅当本会话中的调用编号唯一、前后结果可核验时才显示变化，其余情况展示本次结果。回读核验通过的小切或折叠记录时，还可附上匹配的工具原文片段。
 
 只有单独占一行的 `[... tool result middle pruned ...]` 才会被识别为 AGY 裁剪标记。推理前缀受保护时，如果直接追加会达到压缩线，合规预览仍低于压缩线，自动调节（`latest`）可提前归档末尾新产生的成功搜索或命令结果。归档下限和收益检查仍然生效。
 
@@ -166,7 +172,7 @@ Bridge 的规划线程按顺序执行归档写入。处理超长工具结果时�
 
 当整批收益无法精确计算时，上游规划器会估算剩余可压缩历史的节省上限，继续检查缓存重写比例。
 
-上游规划器使用 `selectNewestChunk` 和 `midTurnSkipReason` 选择区间。轮中默认起点为 48,000 个词元，轮末为 20,000 个词元。候选区间还需通过收益、保留窗口和完整工具组检查。`plan.js` 在本地生成卡片，超大结果可只留指针。切点之前的前缀得以保留，后缀重写仍可能影响后续缓存命中。
+阶段折叠优先为已完成的工作生成摘要。上游规划器根据可用窗口和阶段折叠状态调整小切起点，默认停切线 `bigGate` 跟随可用窗口。显式设置的正整数 `minTokens` 和 `bigGate` 优先。窗口压力较低时，规划器保护近期轮次，让小切和折叠错开执行。通过收益与工具配对检查后，规划器在本地生成卡片或指针。切点之前的前缀得以保留，后缀重写仍可能影响后续缓存命中。
 
 DSH 计量器统计消息、推理、系统文本和工具定义。供应商上报的输入用量可以作为相同前缀的基线。路由切换、历史修改或原生压缩会使这份基线失效。`engineMode` 支持 `auto`、`cloud` 和 `local`。
 
@@ -182,7 +188,7 @@ DSH 计量器统计消息、推理、系统文本和工具定义。供应商上�
 
 折叠完成后，常规提示暂停 8 步。同一轮中连续忽略提示时，间隔依次为 8、16、32 步。上下文压力紧急时，若扣除调用和回执的开销后仍能净释放至少 256 个词元，控制器可在折叠后的间隔内允许直接调用。成功的单独检索可在原授权范围内保留一次后续操作机会，省去重复的紧急提示。
 
-上游 `PenroSessionController` 判断折叠条件、授权区间、生成目录并管理重试。当前 `<live_compact_notice>` 列出可处理的区块。单独调用 `mcp_agy-live-compact_spine_context`，使用 `fold` 或 `replace`，按提示顺序提交 1 至 8 项变更。用 `start_id` 和可选的 `end_id` 指定同一区块内的连续范围。纳入区间内所有同类条目，遵守用户消息和受保护区间的边界。
+上游 `PenroSessionController` 判断折叠条件、授权区间、生成目录并管理重试。当前 `<live_compact_notice>` 列出可处理的区块。单独调用 `mcp_agy-live-compact_spine_context`，使用 `fold` 或 `replace`，遵循当前提示的数量上限，按列出顺序提交变更。常规折叠每批最多 4 项，紧急或价格阶梯触发时最多 8 项。用 `start_id` 和可选的 `end_id` 指定同一区块内的连续范围。纳入区间内所有同类条目，遵守用户消息和受保护区间的边界。
 
 对于 `A..B`，可以传入 `start_id: "A", end_id: "B"`。`end_id` 为空或省略时，也可以将整段范围粘贴到 `start_id`。普通并行调用须改为单独调用。若提示带外 MCP 调用，在该路由改用 `read` 和 `find`，停止重试折叠。
 
@@ -203,7 +209,7 @@ AGY 控制模型选择、压缩时机和通用重试。默认摘要路径先备�
 
 在受保护的回放路由上，DSH 可将默认预留空间缩减到消息预算的 15%，下限为 16,384 个词元。新工具结果的入站归档与摘要预算采用同一条调整后的压力线。显式配置的预留空间和模型策略优先，宿主指定的输出上限优先于默认摘要上限。AGY 实际替换历史后才计入原生压缩次数，匹配的会话事件与 Bridge 回执只计一次。
 
-DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/bf03be8dcc0e1493d916d712e9c07230dc692dcd/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
+DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
 
 - 附上全文（`attach`）适用于公共前缀至少覆盖上次文本的 90% 且符合模型限制的情况。
 - 少发（`send-less`）适用于缺少上次前缀或匹配不足 90% 的情况，发送任务、已提取事实和其余待摘要正文。`SPINE_THUNDER_MODEL` 默认为 `flash`。设为 `27b` 时，前缀超过 80,000 个词元也会选择少发。

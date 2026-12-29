@@ -1,18 +1,18 @@
 import { estimateMessage } from "../upstream/token-meter/estimate.js";
 import { parseToolArguments } from "../upstream/plan.js";
-import { createUserMessage, makeSpineCheckpoint, visibleTodoUpdates, protectedTodoIndex } from "dsh:planner";
+import { createUserMessage, makeSpineCheckpoint, protectedTodoIndex, resolveDshPressureLimit, visibleTodoUpdates } from "dsh:planner";
 import { foldPaused, observer, recordBundledFoldRejection, retainFoldRejections, retainSurface } from "../economics/penro-estimators.js";
 import { sha256Hex } from "../cutter/encoding.js";
 import { canonicalToolName } from "../cutter/gemini-surface-session.js";
 import type { PenroRuntimeController, SerializedFoldGrant } from "../economics/penro-estimators.js";
 import { AGY_CONTEXT_TOOL_NAME } from "../economics/penro-ingress.js";
-import { SPINE_CHECKPOINT_PREAMBLE, SPINE_EXTRACT_MARK } from "../economics/penro-fold.js";
+import { MAX_FOLD_CHANGES, SPINE_CHECKPOINT_PREAMBLE, SPINE_EXTRACT_MARK } from "../economics/penro-fold.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import type {
   CommittedFoldSpanPlan, LiveCompactSettings, SerializedSurfaceGroup, SerializedSurfaceGroupMessage,
 } from "../types.js";
 import { activeUserSeq, content as foldContent, hasBridgeRoute, PenroSessionController } from "../upstream/penro-fold.js";
-import { runWithFoldVaultScope } from "./fold-vault.js";
+import { lookupEvidence, runWithFoldVaultScope } from "./fold-vault.js";
 import { executeContext, prepareModelNotice } from "./dsh-tools.js";
 import { isSpineContextTool } from "./mcp-binding.js";
 import {
@@ -297,7 +297,12 @@ function openSession(
     });
   }
   // A Gemini replay carries old calls across provider/model switches but
-  // omits DSH's request/context events. Keep that boundary off the surface.
+  // omits DSH's request/context events. Keep both boundaries off the surface.
+  const startContext = {
+    seq: 0,
+    type: "request/context",
+    data: { model: runtime.model, provider: runtime.state?.provider ?? "antigravity" },
+  };
   const lastTool = runtime.state?.lastToolRoute;
   const context = lastTool && lastTool.route !== foldRoute(runtime) &&
       lastTool.fingerprint === groups.findLast(group => group.tool)?.startMsgFp
@@ -317,7 +322,9 @@ function openSession(
     id,
     seq: nextSeq,
     surface,
-    eventAt: (seq: number) => seq === context?.seq ? context : events.get(seq) ?? snapshotDispatches[seq - dispatchStart],
+    eventAt: (seq: number) => seq === context?.seq
+      ? context
+      : events.get(seq) ?? (seq === startContext.seq ? startContext : snapshotDispatches[seq - dispatchStart]),
     snapshotEvents: () => [...events.values(), ...snapshotDispatches],
     deriveMessages: () => nodes.map(seq => events.get(seq)!.message),
     deriveEventMessage: (event: ViewerEvent) => {
@@ -384,9 +391,27 @@ function openSession(
   };
   const engine = {
     liveConfig: settings,
+    config: {
+      ...settings,
+      retainTokens: settings.retainRatio === undefined ? settings.retainTokens : undefined,
+      maxTokens: settings.maxTokens ?? settings.headroomTokens,
+    },
     disposed: false,
     appendOnlyGuard: () => runtime.appendOnly || settings.appendOnlyReasoningGuard === "on",
     standDown: () => settings.standDown,
+    lookupEvidence,
+    engineFor: () => ({
+      engine: runtime.regime === "local" ? "local" : "cloud",
+      source: settings.engineMode === "local" ? "config" : "default",
+    }),
+    resolveDshPressureLimit(
+      a: unknown,
+      route: { provider?: string; model?: string; reserveTokens?: number; maxTokens?: number } | undefined,
+      window: number,
+      reserve?: number,
+    ) {
+      return resolveDshPressureLimit(a, this, route, window, reserve, { penro: true });
+    },
     ctx: { tokenMeter: meter, sessions: { flush: async () => {} }, logger: { warn: () => {} } },
     recordDecision(_state: unknown, _event: Record<string, unknown>) {},
   };
@@ -406,12 +431,19 @@ function openSession(
     session: new WeakRef(session), provider: runtime.state?.provider ?? "antigravity",
     model: runtime.model, contextWindow: runtime.contextWindow,
     routeKey: foldRoute(runtime), tier: runtime.tier, rates: runtime.rates, cacheWriteMultiplier: runtime.cacheWriteMultiplier,
+    regime: runtime.regime, observedRequests: runtime.observedRequests ?? 0,
+    observedCacheRead: runtime.observedCacheRead ?? 0,
+    consecutiveUncachedRequests: runtime.consecutiveUncachedRequests ?? 0,
+    uncachedObserved: runtime.uncachedObserved ?? false,
     latestSurfaceGen: 0, requestGeneration: 0,
     sealedOuterIds: new Set(readSealedOuterIds(runtime)),
   });
   const agent = {
     session,
-    options: { provider: runtime.state?.provider ?? "antigravity", maxTokens: runtime.contextWindow - runtime.usableWindow },
+    options: {
+      provider: runtime.state?.provider ?? "antigravity",
+      maxTokens: runtime.maxTokens ?? 0,
+    },
   };
   const saved = runtime.grant;
   if (saved && saved.userGroupId === lastUser?.id && saved.window === runtime.contextWindow &&
@@ -433,6 +465,8 @@ function openSession(
       controller.grant = {
         decision: saved.decision, retry: saved.retry, provider: agent.options.provider,
         model: runtime.model, step: saved.step ?? runtime.steps, end, window: saved.window, notice: saved.notice,
+        // Before v1.4 every notice allowed the full tool limit.
+        maxChanges: saved.maxChanges ?? MAX_FOLD_CHANGES,
         bypass: saved.bypass, minimumRelief: saved.minimumRelief,
         searchId: saved.retryAction === "find" && retry !== undefined && !saved.retryNested
           ? groups.at(-1)?.messages[0]?.calls?.[0]?.id : saved.searchId,
@@ -441,7 +475,7 @@ function openSession(
       };
     }
   }
-  return { agent, controller, plans, callId, lastUser, engine };
+  return { agent, controller, plans, callId, lastUser };
 }
 
 export function applyLocalPrune(
@@ -486,7 +520,7 @@ export function generateStageFoldNotice(
   }
   const key = sha256Hex(JSON.stringify([
     runtime.state?.provider, runtime.model, runtime.contextWindow, runtime.usableWindow, settings.foldConservatism,
-    runtime.preset, settings.activeWorkHysteresis,
+    runtime.preset, settings.activeWorkHysteresis, runtime.regime,
     groups.map(g => [g.id, g.complete, g.genuineUser === false ? "host" : g.eventFps ?? g.msgFps]),
   ]));
   if (runtime.noticeFingerprint === key) {
@@ -497,7 +531,7 @@ export function generateStageFoldNotice(
   }
   const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, requestSessionId);
   const options = {
-    provider: agent.options.provider, model: runtime.model, contextWindow: runtime.contextWindow, priceRates: runtime.rates,
+    provider: agent.options.provider, model: runtime.model, contextWindow: runtime.contextWindow,
     cacheWriteMultiplier: runtime.cacheWriteMultiplier,
   };
   // Only the HTTP entry has a prepared model request. A Hook receipt can
@@ -515,7 +549,7 @@ export function generateStageFoldNotice(
   const grant = controller.grant;
   runtime.noticeFingerprint = key;
   runtime.grant = grant ? {
-    window: grant.window, retry: grant.retry, decision: grant.decision, notice,
+    window: grant.window, retry: grant.retry, decision: grant.decision, notice, maxChanges: grant.maxChanges,
     step: grant.step, end: grant.end, bypass: grant.bypass, minimumRelief: grant.minimumRelief,
     userGroupId: lastUser?.id, userFp: lastUser?.startMsgFp, allowed: [...grant.allowed],
     spans: groups.filter(g => grant.spans.has(g.id)).map(g => [g.id, (g.eventFps ?? g.msgFps).join(",")]),
@@ -526,30 +560,14 @@ export function generateStageFoldNotice(
 export async function readContext(
   runtime: PenroRuntimeController, settings: LiveCompactSettings,
   conversationId: string, store: ISpineStore, args: Record<string, unknown>,
-  saveFeedback: () => void, exec?: ToolExecutionContext,
+  exec?: ToolExecutionContext,
 ) {
   // Archive lookup projects its own verified events lazily. Loading the
   // full live surface here would needlessly read it twice for every page.
-  const { agent, controller, callId, engine } = openSession(runtime, [], settings, 0, conversationId, exec);
-  // DSH records a successful read immediately after applying feedback.
-  // Persist it at that boundary, before a sibling MCP call can hydrate
-  // the same session while the transport is awaiting its serialized reply.
-  let writeError: unknown;
-  engine.recordDecision = (_state, event) => {
-    if (event.kind !== "recall") return;
-    try {
-      saveFeedback();
-    } catch (error) {
-      // The upstream logger absorbs callback errors. Report a storage
-      // failure to the caller after the registered tool returns.
-      writeError = error;
-    }
-  };
-  const result = await runWithFoldVaultScope({ store, conversationId }, () =>
+  const { agent, controller, callId } = openSession(runtime, [], settings, 0, conversationId, exec);
+  return runWithFoldVaultScope({ store, conversationId }, () =>
     executeContext(agent, controller, settings, { ...args, action: "read" }, buildDshToolExec(agent, exec, callId))
   ).value;
-  if (writeError) throw writeError;
-  return result;
 }
 
 interface FindResult {

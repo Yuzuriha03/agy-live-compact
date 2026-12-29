@@ -274,6 +274,7 @@ export function createGeminiDshSession(
   working: GeminiContent[],
   conversationKey: string,
   systemMessage?: { role: "system"; content: Array<Record<string, unknown>> },
+  isHostMessage = isHostSystemEnvelopeOnly,
 ) {
   const events: GeminiDshEvent[] = [];
   const seqToEvent = new Map<number, GeminiDshEvent>();
@@ -294,7 +295,7 @@ export function createGeminiDshSession(
   for (let i = 0; i < working.length; i++) {
     const msg = working[i]!;
     const cp = isCheckpointMessage(msg);
-    if (isHostSystemEnvelopeOnly(msg) || isPluginNotice(msg)) {
+    if (isHostMessage(msg) || isPluginNotice(msg)) {
       push(i, "user/message", {
         turn: Math.max(1, currentTurn),
         content: [{ type: "text", text: visibleGeminiText(msg) }],

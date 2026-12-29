@@ -230,7 +230,7 @@ test("mixed thought, text and parallel tool nodes cost [75, 334, 1008, 1008] and
 
 for (const engineMode of ["local", "cloud"]) {
   test(engineMode + " mid-turn pricing retains the system prefix while charging tool schemas once", async t => {
-    const fx = await createFixture(t, { ...midTurnSettings, engineMode });
+    const fx = await createFixture(t, { ...midTurnSettings, engineMode, billingMode: "metered" });
     const contents = maintenanceConversation();
     const systemInstruction = { parts: [{ text: "Z".repeat(84_000) }] };
     const tools = [{ functionDeclarations: [{ name: "run_command", description: "Run a command" }] }];
@@ -249,7 +249,7 @@ for (const engineMode of ["local", "cloud"]) {
 }
 
 test("the upstream pre-step timeout cancels both synchronous and Bridge maintenance", async t => {
-  const fx = await createFixture(t, { ...midTurnSettings, engineMode: "local" });
+  const fx = await createFixture(t, { ...midTurnSettings, engineMode: "local", billingMode: "metered" });
   const timeout = AbortSignal.timeout;
   const timer = t.mock.method(AbortSignal, "timeout", ms =>
     ms === 3000 ? AbortSignal.abort(new Error("expired pre-step")) : timeout(ms));

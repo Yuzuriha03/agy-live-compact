@@ -1,5 +1,6 @@
 export type CompactMode = "fusion" | "penro" | "classic";
 export type PenroPreset = "latest" | "paper-v1" | "experimental";
+export type BillingMode = "auto" | "metered" | "local" | "flat";
 export type FoldConservatism = "auto" | "standard" | "light" | number;
 export type ArchiveKind = "ingress" | "cut" | "fold";
 export type EngineKind = "cloud" | "local";
@@ -9,6 +10,8 @@ export interface LiveCompactSettings {
   mode: CompactMode;
   preset: PenroPreset;
   activeWorkHysteresis: number;
+  penroUsableWindow?: number;
+  billingMode?: BillingMode;
   enabled: boolean;
   frozen: boolean;
   showStatusPill: boolean;
@@ -21,6 +24,7 @@ export interface LiveCompactSettings {
   ingressMinTokens: number;
   foldConservatism: FoldConservatism;
   minTokens: number;
+  minTokensExplicit?: boolean;
   midTurnMinTokens: number;
   keepRounds: number;
   keepRoundTokens: number;
@@ -28,6 +32,7 @@ export interface LiveCompactSettings {
   chunkMaxTokens: number;
   pointerTokens: number;
   stopCutCeiling: number;
+  bigGateExplicit?: boolean;
   cooldownMs: number;
   engine: EngineKind;
   engineMode?: "auto" | EngineKind;
@@ -315,6 +320,7 @@ export interface PendingStageFoldRecord {
 }
 
 export interface SerializedSurfaceGroupMessage {
+  evidence?: import("./host/replacement-evidence.js").ReplacementEvidence;
   resultOrdinal?: number;
   isDeleted?: boolean;
   isError?: boolean;
@@ -333,6 +339,11 @@ export interface SerializedSurfaceGroupMessage {
 export interface SerializedSurfaceGroup {
   /** Ordered event fingerprints when one Gemini message carries multiple results. */
   eventFps?: string[];
+  rawMsgFps?: string[];
+  rawEventFps?: string[];
+  rawReceiptGroups?: Array<Pick<SerializedSurfaceGroup, "id" | "kind" | "startMsgFp" | "msgFps" | "eventFps"> & {
+    soleCallId?: string;
+  }>;
   genuineUser?: boolean;
   id: string;
   kind: "user" | "work" | "summary";

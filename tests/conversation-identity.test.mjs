@@ -8,9 +8,13 @@ import { openSpineStore } from "../dist/agy-live-compact.mjs";
 import { importHost } from "./import-host.mjs";
 
 const { resolveAndBindConversationKey } = await importHost("conversation");
+const { isHostSystemEnvelopeOnly, normalizeContentForFingerprint, stripVolatileUserSettingsChange } =
+  await importHost("../economics/penro-fold");
+const { prepareThunder } = await importHost("thunder");
 
 const sha256 = text => createHash("sha256").update(text, "utf8").digest("hex");
 const user = text => ({ role: "user", parts: [{ text }] });
+const settingsBlock = value => "<USER_SETTINGS_CHANGE>" + value + "</USER_SETTINGS_CHANGE>";
 const toolResult = (id, output, role = "model") => ({
   role,
   parts: [{ functionResponse: { id, name: "read_file", response: { output } } }],
@@ -59,6 +63,97 @@ const HOOK_UUID_B = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 const REQ_UUID_1 = "99999999-8888-4777-8666-555555555550";
 const REQ_UUID_2 = "99999999-8888-4777-8666-555555555551";
 const NON_HOOK_SESSION_UUID = "77777777-6666-4555-8444-333333333333";
+
+test("settings suffixes preserve multipart quotes, real edits, signatures and tool results", () => {
+  const quoted = settingsBlock("example");
+  const suffix = settingsBlock("host");
+  const metadata = "<ADDITIONAL_METADATA>clock</ADDITIONAL_METADATA>";
+  const original = {
+    role: "user",
+    parts: [{ text: "<USER_REQUEST>Explain" }, { text: quoted }, { text: "</USER_REQUEST>", thoughtSignature: "sig" }],
+  };
+  const appended = {
+    role: "user",
+    parts: [...original.parts, { text: "\r\n" + suffix.slice(0, 15) }, { text: suffix.slice(15) + "\n" + suffix }],
+  };
+  const before = structuredClone(appended);
+  assert.deepEqual(normalizeContentForFingerprint(appended), original);
+  assert.deepEqual(appended, before);
+  assert.equal(normalizeContentForFingerprint(original), original);
+  assert.equal(stripVolatileUserSettingsChange("Explain " + quoted), "Explain " + quoted);
+  const edited = quoted + "\nkeep this edit\n" + suffix;
+  assert.equal(stripVolatileUserSettingsChange(edited), quoted + "\nkeep this edit");
+  assert.equal(isHostSystemEnvelopeOnly(user(edited)), false);
+  assert.equal(isHostSystemEnvelopeOnly(user(suffix + "\n" + metadata)), true);
+  const receipt = toolResult("keep", suffix, "user");
+  assert.equal(normalizeContentForFingerprint(receipt), receipt);
+  const thought = { role: "user", parts: [{ text: suffix, thought: true }] };
+  assert.equal(normalizeContentForFingerprint(thought), thought);
+  assert.equal(isHostSystemEnvelopeOnly(thought), false);
+});
+
+test("standalone settings cannot bind a shared empty alias or mask the first request", async t => {
+  const { store } = await fixture(t);
+  const s = store();
+  const host = user(settingsBlock("model"));
+  assert.equal(resolveAndBindConversationKey({}, [host], s), "session-empty");
+  for (const id of [HOOK_UUID_A, HOOK_UUID_B]) {
+    const task = user("<USER_REQUEST>task " + id + "</USER_REQUEST>");
+    assert.equal(resolveAndBindConversationKey({ conversation_id: id }, [host, task], s), id);
+    assert.equal(resolveAndBindConversationKey({}, [host, task], s), id);
+    assert.equal(resolveAndBindConversationKey({}, [task], s), id);
+  }
+  for (const row of [host, user("")]) {
+    const key = expectedLegacyHashKey(undefined, row);
+    assert.equal(s.resolveCanonicalSessionId(key), key);
+  }
+});
+
+test("raw and normalized aliases survive reopen without moving an older hash's private archive", async t => {
+  const f = await fixture(t);
+  let s = f.store();
+  const task = "<USER_REQUEST>check aliases</USER_REQUEST>";
+  const first = user(task + "\n" + settingsBlock("first"));
+  const older = user(task + "\n" + settingsBlock("older"));
+  const oldKey = expectedLegacyHashKey(undefined, older);
+  seedIngress(s, oldKey, "legacy-only");
+  assert.equal(resolveAndBindConversationKey({ conversation_id: HOOK_UUID_A }, [first], s), HOOK_UUID_A);
+  s = await f.reopen();
+  for (const row of [first, user(task)]) {
+    assert.equal(s.resolveCanonicalSessionId(expectedLegacyHashKey(undefined, row)), HOOK_UUID_A);
+  }
+  assert.equal(resolveAndBindConversationKey({}, [older], s), oldKey);
+  assert.equal(resolveAndBindConversationKey({ conversation_id: HOOK_UUID_B }, [older], s), HOOK_UUID_B);
+  assert.equal(s.resolveCanonicalSessionId(oldKey), oldKey);
+  assert.equal(resolveAndBindConversationKey({}, [user(task)], s), HOOK_UUID_A);
+  assert.ok(s.getScopedBlob("ingress:legacy-only", oldKey, false));
+  assert.ok(!s.getScopedBlob("ingress:legacy-only", HOOK_UUID_B, false));
+});
+
+test("Thunder keeps quoted examples and the exact compaction tail across host settings changes", () => {
+  const quote = settingsBlock("quoted");
+  const change = settingsBlock("changed");
+  const task = "Explain " + quote;
+  const tail = [
+    user("<USER_REQUEST>Compact</USER_REQUEST>\n" + change + "\n<ADDITIONAL_METADATA>cli</ADDITIONAL_METADATA>"),
+    user("<SYSTEM_MESSAGE>summary rules</SYSTEM_MESSAGE>"),
+    user("Write a continuation summary.\nWrap your response in <summary></summary> tags."),
+  ];
+  const multipart = {
+    role: "user",
+    parts: [{ text: "<USER_REQUEST>Explain " }, { text: quote }, { text: "</USER_REQUEST>\n" + change.slice(0, 12) },
+      { text: change.slice(12) }],
+  };
+  for (const prompt of [user(task + "\n" + change), user("<USER_REQUEST>" + task + "</USER_REQUEST>\n" + change), multipart]) {
+    const payload = { contents: [prompt, user(change), ...tail] };
+    const before = structuredClone(payload);
+    const result = prepareThunder(payload, { enabled: true });
+    assert.equal(result.kind, "send-less");
+    assert.equal(result.taskLine, task);
+    assert.deepEqual(result.payload.contents.slice(1), tail);
+    assert.deepEqual(payload, before);
+  }
+});
 
 test("explicit conversation_id and session_id take precedence with strict validation", async t => {
   const { store: getStore } = await fixture(t);

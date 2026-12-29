@@ -74,6 +74,7 @@ cat > "$SPINE_SHADOW_DIR/settings.json" <<'JSON'
   "codeAssistUpstream": "http://127.0.0.1:37856",
   "geminiApiUpstream": "http://127.0.0.1:37856",
   "upstreamProxy": "direct",
+  "billingMode": "metered",
   "minTokens": 3000,
   "chunkMin": 600,
   "keepRounds": 1,

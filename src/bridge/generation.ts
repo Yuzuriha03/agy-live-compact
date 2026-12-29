@@ -268,7 +268,7 @@ function recordObservation(
       }, usageEvent));
     }
     if (usage) {
-      if (!meterOnly) observeProviderUsage(penro, usage.promptTokens, usage.outputTokens);
+      if (!meterOnly && usageEvent.data) observeProviderUsage(penro, usageEvent.data.usage);
       if (usage.promptTokens > 0) sess.totalTokensEst = usage.promptTokens;
     }
     sess.penroStateJson = serializePenroRuntime(penro, activeModel);

@@ -1067,7 +1067,7 @@ test("actual forwarded bodies, completed replies and shorter uploads have separa
   });
   const f = await fixture(t, { upstream: "http://127.0.0.1:" + await listen(upstream) });
   t.after(() => upstream.close());
-  const host = await f.start();
+  const host = await f.start({ SPINE_BILLING_MODE: "metered", SPINE_MIN_TOKENS: "2000" });
   await until(f.health, "listener missing");
   const user = text => ({ role: "user", parts: [{ text }] });
   const history = ["a", "b", "c", "d"].flatMap(id => [

@@ -15,5 +15,5 @@ export function shadowDirectory() {
 
 export {
   appendCutUsage, directoryIdentity, drainRewrite, ensureShadowDirIdentity,
-  readCutUsage, sessionDir, shadowFileIdentity, tightenCreatedShadow,
+  readCutUsage, sessionDir, shadowDirLocked, shadowFileIdentity, tightenCreatedShadow,
 } from "../upstream/shadow.js";

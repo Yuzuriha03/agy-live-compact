@@ -1,10 +1,20 @@
-# Verification results · agy-live-compact v1.3.4
+# Verification results · agy-live-compact v1.4.0
 
 [简体中文](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
 ## Reading these results
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## v1.4.0 upstream integration on Windows
+
+On Windows with Node.js 24.22.1, 581 tests passed across 46 files. Two Linux login tests were skipped. Type checking, the build and strict AGY plugin validation passed. The bundle's SHA-256 was `0687f5215b64761857f9c614c4d32b5ef5e69fd05be91692e4a047106e1059fb`.
+
+All 40 pinned JavaScript modules and three resources matched [DSH Live Compact v1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) byte for byte. With the DSH 0.4.0-rc.1 reference dependencies, all 37 metering comparisons and all 198 tests in five upstream suites passed. Those suites covered billing and window limits, policy, economics, folding and recall.
+
+The Bridge and MCP fixtures used local HTTP servers and synthetic histories. They checked replay of mixed v2 and v3 records after model settings changed, rejection after user edits, and concurrent recall feedback in SQLite and JSON. Table tests covered exact recovery of JSON and NDJSON, including large numbers and line endings. The panel tests exercised the settings in all 30 locales with a simulated DOM.
+
+[Replay](../tests/replay.test.mjs) · [Billing and settings](../tests/v14-sync.test.mjs) · [Table previews](../tests/ingress.test.mjs) · [Evidence](../tests/v14-evidence.test.mjs) · [Panel](../tests/v14-panel.test.mjs)
 
 ## v1.3.4 upstream integration on Windows
 
@@ -271,7 +281,7 @@ The reference functions are `readSettings`, `hybridSettings`, `engineConfig`, `o
 - [x] First-step prefix optimization defaults to off. An identical replay preserved instruction order, left temporary time data after the task and rejected the saved order when the snapshot changed. Integration 11 and 18. [First-step prefix tests](../tests/penro-audit.test.mjs)
 - [x] Replaying a request counted once. Identical assistant text at different positions counted as separate steps. Replaying 275 model messages did not duplicate learning. [Long histories](../tests/penro-audit.test.mjs)
 - [x] When the provider reported only total and output usage, input was total minus candidate and reasoning output. Switching to measured usage reset the baseline. Integration 17. [Metering](../tests/penro-audit.test.mjs)
-- [x] After reserving 4,096 in an 80,000-token window, MCP read back 75,904 available tokens. [Cross-process state](../tests/penro-audit.test.mjs)
+- [x] With an 80,000-token window, `headroomTokens` of 4,096 and `thresholdRatio` of 0.99, MCP read back 75,904 usable tokens. Default headroom gives 14,464. [Cross-process state](../tests/penro-audit.test.mjs)
 - [x] A restored summary established a baseline. A new native summary skipped one cut and cleared stale measurements and grants. Quoted markers in ordinary text did not trigger it. Integration 9. [Native compaction](../tests/penro-audit.test.mjs)
 
 ## Ingress archival
@@ -452,7 +462,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.3.4 checkout with dependencies and test/helpers/hybrid.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.4.0 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

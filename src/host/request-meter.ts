@@ -4,14 +4,19 @@ import type { PenroRuntimeController } from "../economics/penro-estimators.js";
 import type { DualProtocolGeminiPayload, GeminiContent } from "../types.js";
 import { estimateMessage, estimateToolsTokens } from "../upstream/token-meter/estimate.js";
 
+// The Bridge chooses its endpoint by URL. Only direct callers without a
+// route need to infer the endpoint from the request envelope.
+export function isCodeAssistRequest(payload: DualProtocolGeminiPayload, urlPath = ""): boolean {
+  const route = urlPath.split("?", 1)[0]!;
+  return route ? route.startsWith("/v1internal") || route.includes("v1internal:")
+    : Array.isArray(payload.request?.contents);
+}
+
 export function requestProvider(payload: DualProtocolGeminiPayload, urlPath = ""): string {
   for (const value of [payload.provider, payload.request?.provider]) {
     if (typeof value === "string" && value.trim()) return value.trim();
   }
-  const route = urlPath.split("?", 1)[0]!;
-  const codeAssist = route ? route.startsWith("/v1internal") || route.includes("v1internal:")
-    : Array.isArray(payload.request?.contents);
-  return codeAssist ? "antigravity" : "gemini";
+  return isCodeAssistRequest(payload, urlPath) ? "antigravity" : "gemini";
 }
 
 // The route, system prompt and schemas define the price of the request.

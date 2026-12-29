@@ -103,7 +103,8 @@ test("tool names and PascalCase arguments normalize for upstream long-read polic
 test("local urgent maintenance drains only completed recoverable history before the current task", async t => {
   const store = await withStore(t);
   const settings = loadSettings({
-    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_KEEP_ROUNDS: "1",
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered",
+    SPINE_MIN_TOKENS: "20000", SPINE_KEEP_ROUNDS: "1",
     SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
   });
   const user = text => ({ role: "user", parts: [{ text }] });
@@ -111,8 +112,16 @@ test("local urgent maintenance drains only completed recoverable history before 
   const earlier = [user("previous task"), ...[1, 2, 3, 4].flatMap(n => toolRound(n, {
     name: "run_command", output: ("worker " + n + " log line\n").repeat(3400),
   }))];
-  const current = [user("current task"), ...toolRound(5, { name: "run_command", output: "finished" }),
+  const latest = [user("current task"), ...toolRound(5, { name: "run_command", output: "finished" }),
     answer("All done."), user("next task")];
+  // The urgent line starts the drain, but both recent turns remain
+  // protected until the separate window pressure line is reached.
+  const recent = [...earlier, answer("Reviewed."), ...latest];
+  const protectedTurns = applyGeminiLocalCuts({ session_id: "recent", contents: recent }, settings, store);
+  assert.equal(protectedTurns.newCuts, 0);
+  assert.equal(protectedTurns.skipReason, "tail-only");
+  assert.deepEqual(protectedTurns.payload.contents, recent);
+  const current = [user("review summary"), answer("Summary confirmed."), ...latest];
   const run = (session_id, history) => applyGeminiLocalCuts({ session_id, contents: [...history, ...current] }, settings, store);
   const completed = run("closed", [...earlier, answer("Reviewed.")]);
   assert.ok(completed.newCuts > 0, completed.skipReason);
@@ -135,7 +144,7 @@ test("local urgent maintenance drains only completed recoverable history before 
 test("a trailing reminder cannot turn an incomplete parallel tool step into a turn-end cut", async t => {
   const store = await withStore(t);
   const settings = loadSettings({
-    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "cloud", SPINE_KEEP_ROUNDS: "1",
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "cloud", SPINE_MIN_TOKENS: "20000", SPINE_KEEP_ROUNDS: "1",
     SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
   });
   const [call, response] = toolRound(4);
@@ -156,7 +165,7 @@ test("a trailing reminder cannot turn an incomplete parallel tool step into a tu
 test("identical anonymous tool rounds retain separate cuts and replay at their original positions", async t => {
   const store = await withStore(t);
   const settings = loadSettings({
-    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_KEEP_ROUNDS: "1",
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_KEEP_ROUNDS: "1",
     SPINE_MIN_TOKENS: "1000", SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
   });
   for (const count of [2800, 3700]) {
@@ -223,7 +232,7 @@ test("identical anonymous tool rounds retain separate cuts and replay at their o
 test("reminders and a reordered argument object never spend another mid-turn attempt", async t => {
   const store = await withStore(t);
   const settings = loadSettings({
-    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "cloud", SPINE_KEEP_ROUNDS: "3",
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "cloud", SPINE_MIN_TOKENS: "20000", SPINE_KEEP_ROUNDS: "3",
     SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
   });
   const id = "reminders";
@@ -246,7 +255,7 @@ test("reminders and a reordered argument object never spend another mid-turn att
 test("committed cuts replay the same ordered parallel results in either wire layout", async t => {
   const store = await withStore(t);
   const settings = loadSettings({
-    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_KEEP_ROUNDS: "1",
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_KEEP_ROUNDS: "1",
     SPINE_MIN_TOKENS: "1000", SPINE_INGRESS_OFFLOAD: "0", SPINE_STAGE_FOLD: "0",
   });
   const round = i => toolRound(i, { output: ("worker " + i + " log line\n").repeat(2200) });
@@ -275,7 +284,9 @@ test("committed cuts replay the same ordered parallel results in either wire lay
 
 test("committed localCut emits one user checkpoint and never separates parallel calls from results", async (t) => {
   const store = await withStore(t);
-  const settings = loadSettings({ SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_MIN_TOKENS: "1000" });
+  const settings = loadSettings({
+    SPINE_SHADOW_DIR: path.dirname(store.dbPath), SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_MIN_TOKENS: "1000",
+  });
   const contents = [
     { role: "user", parts: [{ text: "Inspect modules." }] },
     ...toolRound(1),

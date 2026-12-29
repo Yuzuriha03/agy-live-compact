@@ -77,6 +77,85 @@ test("v13 defaults: preset latest, hysteresis 2, frozen false, no stand-down", (
   assert.equal(s.turnEndMinGain, undefined);
 });
 
+test("v1.4 cut thresholds honor only positive safe integer overrides, including the legacy ceiling", t => {
+  const dir = tempDir(t);
+  const env = baseEnv(dir);
+  for (const value of [null, "", " ", false, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "42junk"]) {
+    writeSettings(dir, { limits: { minTokens: value, bigGate: value } });
+    const defaults = loadSettings({ ...env, SPINE_MIN_TOKENS: "", SPINE_STOP_CEILING: "10x" });
+    assert.equal(defaults.minTokensExplicit, false);
+    assert.equal(defaults.bigGateExplicit, false);
+    const inherited = loadSettings({ ...env, SPINE_MIN_TOKENS: "15000", SPINE_STOP_CEILING: "40000" });
+    assert.equal(inherited.minTokensExplicit, true);
+    assert.equal(inherited.minTokens, 15000);
+    assert.equal(inherited.bigGateExplicit, true);
+    assert.equal(inherited.stopCutCeiling, 40000);
+  }
+  writeSettings(dir, { minTokens: "20000", bigGate: 650000 });
+  const explicit = loadSettings({ ...env, SPINE_BIG_GATE: "50000", SPINE_STOP_CEILING: "40000" });
+  assert.equal(explicit.minTokensExplicit, true);
+  assert.equal(explicit.bigGateExplicit, true);
+  assert.equal(explicit.stopCutCeiling, 650000);
+});
+
+test("v1.4 receipts keep the issuing reserve distinct from both pressure and the Penro cap", async t => {
+  const { hydratePenroRuntime: hydrate, serializePenroRuntime: serialize } = await importBundled("economics/penro-estimators.ts");
+  const settings = { ...loadSettings(baseEnv(tempDir(t))), contextWindow: 200000, headroomTokens: 10000,
+    thresholdRatio: 0.9, penroUsableWindow: 60000 };
+  const issued = hydrate(settings, "gemini-2.5-pro", 200000, 50000);
+  assert.equal(issued.usableWindow, 60000);
+  const uncapped = { ...settings, penroUsableWindow: 0 };
+  const receipt = hydrate(uncapped, undefined, undefined, undefined, serialize(issued));
+  assert.equal(receipt.maxTokens, 50000);
+  assert.equal(receipt.usableWindow, 140000);
+  const next = hydrate(uncapped, issued.model, undefined, undefined, serialize(issued));
+  assert.equal(next.maxTokens, 0);
+  assert.equal(next.usableWindow, 180000);
+  const reopened = hydrate({ ...uncapped, auto: false }, undefined, undefined, undefined, serialize(next));
+  assert.equal(reopened.maxTokens, 0);
+  assert.equal(reopened.usableWindow, 200000);
+  const legacy = JSON.parse(serialize(issued));
+  delete legacy.regime;
+  delete legacy.maxTokens;
+  legacy.usableWindow = 150000;
+  assert.equal(hydrate(uncapped, undefined, undefined, undefined, JSON.stringify(legacy)).maxTokens, 50000);
+});
+
+test("v1.4 Bridge cache receipts reach the unlisted model policy and reset the uncached streak", async t => {
+  const { openGenerationPlanner } = await importBundled("bridge/generation.ts");
+  const { openSpineStore } = await importBundled("storage/shadow-db.ts");
+  const dir = tempDir(t);
+  const cfg = loadSettings({ ...baseEnv(dir), SPINE_ENGINE: "cloud", SPINE_ACTIVE_WORK_HYSTERESIS: "3.5" });
+  const planner = await openGenerationPlanner(cfg, "v14-cache");
+  const store = await openSpineStore(dir);
+  try {
+    const reqUrl = "/v1internal:generateContent";
+    for (let id = 1; id <= 4; id++) {
+      const body = Buffer.from(JSON.stringify({
+        conversation_id: "unlisted", model: "custom-model",
+        request: { contents: [{ role: "user", parts: [{ text: "hello " + id }] }] },
+      }));
+      const plan = await planner.prepare({ id, settings: cfg, reqUrl, body });
+      assert.equal(plan.observe, true);
+      const cachedContentTokenCount = id === 4 ? 7000 : 0;
+      planner.finish(id, { body: Buffer.from(JSON.stringify({
+        usageMetadata: { promptTokenCount: 8000, candidatesTokenCount: 108, cachedContentTokenCount },
+      })) });
+      const raw = store.getSessionState(plan.headers["x-spine-conversation"]).penroStateJson;
+      const saved = JSON.parse(raw);
+      assert.equal(saved.regime, "unlisted_cloud");
+      assert.equal(saved.observedRequests, id);
+      assert.equal(saved.observedCacheRead, cachedContentTokenCount);
+      assert.equal(saved.consecutiveUncachedRequests, id === 4 ? 0 : id);
+      assert.equal(saved.uncachedObserved, id === 3);
+      assert.equal(saved.latest, 8000);
+    }
+  } finally {
+    store.close();
+    await planner.close();
+  }
+});
+
 test("v1.3.1 turn-end guard distinguishes absent, explicit zero and positive thresholds", t => {
   const dir = tempDir(t);
   const env = baseEnv(dir);
@@ -305,8 +384,8 @@ test("v13 engineMode priority: explicit config beats SPINE_ENGINE beats SPINE_EN
 
 test("v13 advanced groups: nested archive/limits/summary fill absent flat keys, flat keys win", (t) => {
   const dir = tempDir(t);
-  assert.deepEqual([...ADVANCED_GROUPS.archive], ["ingressOffload", "ingressMinTokens", "stageFold", "penroPreset", "activeWorkHysteresis", "foldConservatism"]);
-  assert.deepEqual([...ADVANCED_GROUPS.controls], ["showStatusPill", "engineMode", "appendOnlyReasoningGuard", "statelessResponsesRoutes", "firstStepPrefix"]);
+  assert.deepEqual([...ADVANCED_GROUPS.archive], ["ingressOffload", "ingressMinTokens", "stageFold", "penroUsableWindow", "penroPreset", "activeWorkHysteresis", "foldConservatism"]);
+  assert.deepEqual([...ADVANCED_GROUPS.controls], ["showStatusPill", "engineMode", "billingMode", "appendOnlyReasoningGuard", "statelessResponsesRoutes", "firstStepPrefix"]);
   assert.deepEqual([...ADVANCED_GROUPS.limits], ["localCut", "minTokens", "keepRounds", "pointerTokens", "chunkMin", "chunkMax", "turnEndMinGain", "keepRoundTokens", "bigGate", "cooldownMs"]);
   assert.deepEqual([...ADVANCED_GROUPS.summary], ["thresholdRatio", "headroomTokens", "retainTokens", "compactionRetries", "maxOverflowRetries", "forceCurrentModel"]);
   writeSettings(dir, {

@@ -55,7 +55,13 @@ export class VaultStorage {
   readonly id: string;
   readonly dir: string;
   readonly files = new Map<string, Entry>();
-  readonly events = new Map<number, { seq: number; type: string; data: object; sourceEventSeqs?: number[] }>();
+  readonly events = new Map<number, {
+    seq: number;
+    type: string;
+    data: object;
+    sourceEventSeqs?: number[];
+    surfaceOp?: { op: string; startSeq?: number; endSeq?: number };
+  }>();
   readonly surface = { nodes: [] as number[] };
   readonly labels = new Map<number, { id: string; target: string }>();
   source?: string;
@@ -66,8 +72,15 @@ export class VaultStorage {
     this.dir = join(root, this.id);
   }
 
-  addEvent(seq: number, type: string, data: object, visible = false, sourceEventSeqs?: number[]) {
-    this.events.set(seq, { seq, type, data, sourceEventSeqs });
+  addEvent(
+    seq: number,
+    type: string,
+    data: object,
+    visible = false,
+    sourceEventSeqs?: number[],
+    surfaceOp?: { op: string; startSeq?: number; endSeq?: number },
+  ) {
+    this.events.set(seq, { seq, type, data, sourceEventSeqs, surfaceOp });
     if (visible) this.surface.nodes.push(seq);
   }
 

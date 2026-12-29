@@ -1,10 +1,13 @@
 import {
-  bindMaintenance, CUT_SKIPPED, explainMidTurn, localCardPricer, projectedDrain, reserveStep, tokenThresholdReason, TODO_SPLIT,
+  bindMaintenance, CUT_SKIPPED, explainMidTurn, localCardPricer, localCutPolicy, makeSpineCheckpoint, projectedDrain,
+  reserveStep, resolveDshPressureLimit, tokenThresholdReason, TODO_SPLIT, toolPairingBalancedAfter,
+  toolPairingBalancedBefore, visibleTodoUpdates,
   MID_TURN_STEP_GAP, URGENT_TOKENS, type CheckpointMessage, type TurnEndGuard,
 } from "dsh:planner";
 import { createGeminiDshSession, estimateDshSurfaceMessage } from "../cutter/gemini-surface-session.js";
-import type { PenroRuntimeController } from "../economics/penro-estimators.js";
+import { observer, type PenroRuntimeController } from "../economics/penro-estimators.js";
 import { observeBatch } from "../upstream/penro-economics.js";
+import { DEFAULTS } from "../upstream/settings.js";
 import { checkpointPointers, type BuiltCardResult } from "../upstream/plan.js";
 import { paused } from "../upstream/penro-controls.js";
 import { OFFICIAL_COMPACTION_KIND } from "../upstream/cooldown.js";
@@ -47,6 +50,8 @@ interface Selection {
   midTurn: boolean;
   engine: LiveCompactSettings["engine"];
   drain: boolean;
+  protectRecentTurns: boolean;
+  retainedTables?: Set<number>;
   totalTokens: number;
   turnEnd?: TurnEndGuard;
   diagnostics: { subReason?: string };
@@ -86,7 +91,19 @@ export function pressureEngine(settings: LiveCompactSettings, appendOnlyGuard: (
     retainTokens: settings.retainRatio === undefined ? settings.retainTokens : undefined,
     maxTokens: settings.maxTokens ?? settings.headroomTokens,
   };
-  return { config, liveConfig: settings, appendOnlyGuard };
+  return {
+    config,
+    liveConfig: settings,
+    appendOnlyGuard,
+    resolveDshPressureLimit(
+      agent: unknown,
+      route: { provider?: string; model?: string; reserveTokens?: number; maxTokens?: number } | undefined,
+      window: number,
+      reserve?: number,
+    ) {
+      return resolveDshPressureLimit(agent, this, route, window, reserve, { penro: true });
+    },
+  };
 }
 
 // Adapt a stateless Gemini request to DSH's live step boundary. The original
@@ -96,17 +113,15 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
   if (input.signal?.aborted) return { count: 0, reason: "maintenance-aborted" };
   const conversationKey = sess.conversationId;
   const trigger = midTurn ? "mid-turn" : "turn-end";
-  const minTokens = midTurn ? Math.max(settings.minTokens, settings.midTurnMinTokens ?? URGENT_TOKENS) : settings.minTokens;
-  const threshold = midTurn ? Math.max(minTokens, URGENT_TOKENS) : minTokens;
-  function thresholdReason() {
-    const totalTokens = input.measure();
-    const code = tokenThresholdReason({ totalTokens }, { minTokens: threshold, bigGate: settings.stopCutCeiling });
-    return code === "below-min-tokens" ? `below-threshold(${totalTokens}<${threshold})` : code;
-  }
-  // reserveStep is process-local. A different Bridge can already have
-  // committed the same host step and persisted its cursor.
-  if (sess.lastCutStep === sess.stepCountEst) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
-  const view = createGeminiDshSession(working, conversationKey);
+  // DSH treats any supplied positive minTokens as an explicit override.
+  // Keep AGY's compatibility defaults out of the live policy inputs.
+  const { minTokens, ...liveConfig } = settings;
+  // Programmatic callers can also override a field after loadSettings().
+  const explicitMin = settings.minTokensExplicit || minTokens !== DEFAULTS.minTokens;
+  const explicitBig = settings.bigGateExplicit || settings.stopCutCeiling !== DEFAULTS.bigGate;
+  const midTurnMin = midTurn && settings.midTurnMinTokens !== URGENT_TOKENS ? settings.midTurnMinTokens : undefined;
+  const override = Math.max(explicitMin ? minTokens : 0, midTurnMin ?? 0);
+  let view = createGeminiDshSession(working, conversationKey);
   const last = view.events.at(-1)!;
   const turn = last.turn ?? 1;
   const step = sess.stepCountEst + 1;
@@ -135,8 +150,46 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
     charges: penro.midTurnCharges.map(row => ({ ...row, step: row.step + 1 })),
     after: penro.midTurnAfterTokens, spent: 0, step: 0,
   };
+  const tokenMeter = {
+    measure: () => ({ totalTokens: input.measure(), nodes: view.measurement.nodes }),
+    estimateMessage: estimateDshSurfaceMessage,
+  };
+  const controller = observer(penro, { ctx: { tokenMeter } }, {
+    before: toolPairingBalancedBefore, after: toolPairingBalancedAfter,
+    visibleTodoUpdates, checkpoint: makeSpineCheckpoint,
+  });
+  controller.contextWindow = penro.contextWindow;
+  const penroAdapter = {
+    policy: penro.policy,
+    provider: penro.route?.provider ?? penro.state?.provider ?? "antigravity",
+    model: penro.model,
+    contextWindow: penro.contextWindow,
+    regime: penro.regime,
+    defersLocalCut: Boolean(penro.grant || controller.defersLocalCut),
+    foldPaused: () => controller.foldPaused(),
+    hasFoldableSpan(_session: object, measurement: object) {
+      // The virtual cooldown checkpoint has no foldable content. Expose
+      // the wire checkpoints' source markers to DSH's group classifier.
+      const surface = view.session;
+      return controller.hasFoldableSpan({
+        ...surface,
+        deriveEventMessage(event: Parameters<typeof surface.deriveEventMessage>[0]) {
+          const message = surface.deriveEventMessage(event);
+          return event?.data.source ? { ...message, source: event.data.source } : message;
+        },
+      }, measurement);
+    },
+    configureOptions: {
+      model: penro.model,
+      contextWindow: penro.contextWindow,
+      ...(penro.regime === "local" ? { transport: "local" } : {}),
+      ...(penro.maxTokens !== undefined ? { maxTokens: penro.maxTokens } : {}),
+    },
+  };
   const state = {
     key: conversationKey, turnBase: input.turnBase, midTurnBudget: budget,
+    preset: penro.policy.settings.preset,
+    penro: penroAdapter,
     maintenanceAbort: { signal: input.signal ?? new AbortController().signal },
   };
   const observation: { reason?: string } = {};
@@ -144,8 +197,13 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
   let reason: string | undefined;
   let count = 0;
   let rewrite = 0;
+  const routeInfo = {
+    provider: penroAdapter.provider,
+    model: penro.model,
+    baseURL: penro.route && (penro.route.codeAssist ? settings.codeAssistUpstream : settings.geminiApiUpstream),
+  };
   const services = {
-    session, nowMs, observedCache: penro.observedCache,
+    session, nowMs, observedCacheRoutes: penro.observedCacheRoutes,
     selectNewestChunk(_session: unknown, _measurement: unknown, _key: string, options: Selection) {
       state.maintenanceAbort.signal.throwIfAborted();
       const chunk = input.select(options);
@@ -167,12 +225,15 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
     ...methods,
     ...pressureEngine(settings, input.guard),
     liveConfig: {
-      ...settings, minTokens,
-      chunkMin: settings.chunkMinTokens, chunkMax: settings.chunkMaxTokens, bigGate: settings.stopCutCeiling,
+      ...liveConfig,
+      ...(override > 0 ? { minTokens: override } : {}),
+      chunkMin: settings.chunkMinTokens, chunkMax: settings.chunkMaxTokens,
+      ...(explicitBig ? { bigGate: settings.stopCutCeiling } : {}),
     },
-    ctx: { tokenMeter: { measure: () => ({ totalTokens: input.measure() }), estimateMessage: estimateDshSurfaceMessage } },
+    ctx: { tokenMeter },
     stateFor: () => state,
     engineFor: () => input.route,
+    providerRoute: () => routeInfo,
     standDown: () => settings.standDown,
     pendingCatchups: new Map(),
     catalogCache: [],
@@ -239,17 +300,33 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
       count++;
       rewrite = estimatedRewrite;
       price.afterCommit();
+      if (!midTurn && state.preset !== "paper-v1") {
+        // The next pass prices retained tool batches by current surface
+        // sequence. Replacements can shift every later result's sequence.
+        view = createGeminiDshSession(working, conversationKey);
+        session.surface.nodes = view.session.surface.nodes;
+      }
       return true;
     },
   };
 
   const agent = { session, status: "running", ctx: { compaction: engine } };
+  function thresholdReason(policy = localCutPolicy(agent, engine, state, input.route)) {
+    const measurement = tokenMeter.measure();
+    const minTokens = midTurn ? Math.max(policy.minTokens, URGENT_TOKENS) : policy.minTokens;
+    const code = tokenThresholdReason(measurement, { ...policy, minTokens }, state, session, midTurn);
+    return code === "below-min-tokens" ? `below-threshold(${measurement.totalTokens}<${minTokens})` : code;
+  }
+  // reserveStep is process-local. A different Bridge can already have
+  // committed the same host step and persisted its cursor.
+  if (sess.lastCutStep === sess.stepCountEst) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   const reservation = reserveStep({ id: input.key }, trigger, sess.stepCountEst, state);
   if (!reservation) return { count: 0, reason: thresholdReason() ?? "step-already-committed" };
   function finish() {
     if (midTurn) {
       if (!budget.step && !reason) {
-        reason = thresholdReason() ?? explainMidTurn(session, last, step, budget, settings, input.measure());
+        const policy = localCutPolicy(agent, engine, state, input.route);
+        reason = thresholdReason(policy) ?? explainMidTurn(session, last, step, budget, policy, input.measure(), state);
       }
       penro.midTurnCharges = budget.charges.map(row => ({ ...row, step: row.step - 1 }));
       penro.midTurnAfterTokens = budget.after;
