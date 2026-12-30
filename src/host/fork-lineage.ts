@@ -1,9 +1,11 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { sha256Hex } from "../cutter/encoding.js";
 import { isForkRawOriginal, type ForkGrant, type ForkLineage, type ISpineStore } from "../storage/shadow-db.js";
 import { validArchiveId } from "../upstream/penro-ids.js";
 import { officialTargetFor } from "./official-backup.js";
+import type { SpineCutRecord } from "../types.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -67,7 +69,8 @@ const MAX_PARENT_REF_BYTES = 512;
 const CASCADE_TRAJECTORY_TYPE = 4;
 const CORTEX_SOURCE_APP = 1;
 const CORTEX_SOURCE_ACP = 17;
-const SUPPORTED_TRAJECTORY_SOURCES = new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
+const CORTEX_SOURCE_REMOTE = 18;
+const SUPPORTED_TRAJECTORY_SOURCES = new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP, CORTEX_SOURCE_REMOTE]);
 const USER_INPUT_STEP_TYPE = 14;
 const CHECKPOINT_STEP_TYPE = 23;
 const TOOL_RESULT_STEP_TYPE = 132;
@@ -292,7 +295,7 @@ function readTrajectoryMeta(db: ReadonlySqliteDb): TrajectoryMeta | undefined {
     .all();
   if (rows.length !== 1) return undefined;
   const row = rows[0]!;
-  // Cascade conversations from native App (source=1) or ACP (source=17).
+  // Native App, ACP and remote AGY all use the same cascade provenance.
   // Subagent trajectories use type 22 even when they carry parent_references.
   const source = asInt(row.source);
   if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === undefined || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
@@ -755,6 +758,30 @@ function needsOfficialCheck(store: ISpineStore, childId: string, lineage: ForkLi
     !store.updateCheckpoint(childId, state => state.forkOfficialChecked);
 }
 
+// A cut is created on the Bridge clock, and the inherited steps are dated by
+// AGY on the same machine. Require an actual shared step after the commit.
+// The clock alone never authorizes a read: the request must also match the
+// complete prefix through the cut (and through the receipt for a fold).
+function replayBoundary(info: VerifiedBoundary) {
+  const last = info.prefixSteps.at(-1);
+  let until = 0;
+  if (last) {
+    const stamp = singleField(parseProtoFields(last.metadata), 1, 2);
+    if (stamp) {
+      const fields = parseProtoFields(stamp.bytes);
+      const seconds = singleField(fields, 1, 0)?.varint ?? 0;
+      const nanos = singleField(fields, 2, 0)?.varint ?? 0;
+      if (nanos < 1e9 && seconds > 0 && Number.isSafeInteger(seconds * 1000)) {
+        until = seconds * 1000 + Math.floor(nanos / 1e6);
+      }
+    }
+  }
+  const events = info.prefixSteps.filter(step =>
+    step.stepType === USER_INPUT_STEP_TYPE || step.stepType === 15 ||
+    step.stepType === TOOL_RESULT_STEP_TYPE || step.stepType === CHECKPOINT_STEP_TYPE).length;
+  return { parentId: info.parentId, boundary: info.boundary, events, until };
+}
+
 function saveVerifiedLineage(
   store: ISpineStore, profileRoot: string, childId: string, info: VerifiedBoundary, previous?: ForkLineage,
 ) {
@@ -771,12 +798,14 @@ function saveVerifiedLineage(
     }
   }
   const grants = previous
-    ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })]
+    ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })
+      .filter(grant => !previous.grants.some(prior => prior.refId === grant.refId))]
     : buildGrants(store, childId, info);
   if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
-  if (!grants.some(grant => grant.officialTarget)) {
-    store.updateCheckpoint(childId, state => { state.forkOfficialChecked = true; });
-  }
+  store.updateCheckpoint(childId, state => {
+    if (!grants.some(grant => grant.officialTarget)) state.forkOfficialChecked = true;
+    state.forkReplay ??= replayBoundary(info);
+  });
   return true;
 }
 
@@ -798,7 +827,8 @@ export function observeForkLineage(
     const layout = resolveConversationLayout(store, input);
     if (!layout) return;
     const previous = store.getForkLineage(layout.childId);
-    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
+    if (previous && !needsOfficialCheck(store, layout.childId, previous) &&
+        store.updateCheckpoint(layout.childId, state => Boolean(state.forkReplay))) return;
 
     const boundaryInfo = verifyForkBoundary(store, layout);
     if (!boundaryInfo) return;
@@ -810,4 +840,73 @@ export function observeForkLineage(
   } catch {
     // Fail closed on every parse, lock, schema, or storage uncertainty.
   }
+}
+
+const inspectedProfiles = new WeakMap<ISpineStore, Set<string>>();
+
+// A remote fork can issue its first HTTP request before its first Hook.
+// Resolve only the exact AGY session under the current profile. Never trust
+// a parent ID supplied by an HTTP client as evidence of ancestry.
+export function observeBridgeFork(store: ISpineStore, childId: string) {
+  if (!UUID_RE.test(childId)) return;
+  let inspected = inspectedProfiles.get(store);
+  if (inspected?.has(childId)) return;
+  if (!inspected) inspectedProfiles.set(store, inspected = new Set());
+  inspected.add(childId);
+  if (store.getForkLineage(childId) && store.updateCheckpoint(childId, state => !!state.forkReplay)) return;
+  const home = process.env.GEMINI_HOME || path.join(os.homedir(), ".gemini");
+  for (const profile of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
+    const logs = path.join(home, profile, "brain", childId, ".system_generated", "logs");
+    const transcriptPath = ["transcript_full.jsonl", "transcript.jsonl"]
+      .map(file => path.join(logs, file)).find(file => fs.existsSync(file));
+    if (!transcriptPath) continue;
+    observeForkLineage({ conversationId: childId, transcriptPath }, store, {}, "pre-invocation");
+    return;
+  }
+}
+
+// AGY stores the original transcript, not Bridge cards. A verified branch
+// therefore needs the parent's ledger as well as its on-disk preview grants.
+export function forkReplay(store: ISpineStore, child: string) {
+  const lineage = store.getForkLineage(child);
+  if (!lineage) return;
+  const limit = store.updateCheckpoint(child, state => state.forkReplay);
+  if (!limit || limit.parentId !== lineage.parentId || limit.boundary !== lineage.boundary ||
+      !Number.isSafeInteger(limit.events) || limit.events < 1 || limit.events > lineage.boundary ||
+      !Number.isSafeInteger(limit.until) || limit.until <= 0) return;
+
+  const { boundary, until } = limit;
+  const prior = new Map(lineage.grants.map(g => [g.refId, g]));
+  const additions: ForkGrant[] = [];
+  const cuts = store.listCuts(lineage.parentId).filter(cut =>
+    cut.conversationKey === lineage.parentId && cut.createdAt > 0 && cut.createdAt <= limit.until &&
+    /^v[23]:/.test(cut.cutSpanHash ?? ""));
+  if (!cuts.length) return;
+
+  // Called only after the full span and its predecessor/receipt hash matched
+  // inside the inherited prefix. An unbound card never grants archive access.
+  function authorize(cut: SpineCutRecord, refId: string) {
+    if (store.getScopedBlob(refId, child, false)) return false;
+    const granted = prior.get(refId);
+    if (granted) {
+      return granted.ownerId === cut.conversationKey && !!store.getInheritedBlob(child, refId);
+    }
+    const blob = store.getScopedBlob(refId, cut.conversationKey, false);
+    if (!blob || blob.conversationId !== cut.conversationKey || blob.refId !== refId ||
+        blob.createdAt > until || blob.kind !== (cut.triggerType === "stage-fold" ? "fold" : "cut")) return false;
+    const meta = parseMeta(blob.metaJson);
+    if (!meta || meta.officialBackup || meta.target !== refId || meta.sha256 !== blob.sha256 ||
+        (blob.kind === "cut" && meta.cutSpanHash !== cut.cutSpanHash)) return false;
+    additions.push({
+      refId, ownerId: cut.conversationKey, step: boundary - 1,
+      sha256: blob.sha256, metaSha256: sha256Hex(blob.metaJson),
+    });
+    return true;
+  }
+  return {
+    parentId: lineage.parentId, cuts, events: limit.events, authorize,
+    commit: () => !additions.length || store.saveForkLineage(child, {
+      ...lineage, grants: [...lineage.grants, ...additions],
+    }, "replay"),
+  };
 }

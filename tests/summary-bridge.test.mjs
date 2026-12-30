@@ -499,6 +499,109 @@ test("checkpoint restoration disambiguates Hook steps and identical ingress/raw 
   assert.equal(archived("changed " + preview), "changed " + preview);
 });
 
+function interruptedHistory() {
+  const work = [1, 2, 3, 4, 5].flatMap(n => {
+    const tool = { name: "run_command", id: "work" + n };
+    return [
+      { role: "model", parts: [{ functionCall: { ...tool, args: { command: "cat report" + n } } }] },
+      { role: "user", parts: [{ functionResponse: { ...tool, response: { output: ("test data " + n + "\n").repeat(6200) } } }] },
+    ];
+  });
+  return [user("preserve constraints"), ...work, { role: "model", interrupted: true, parts: [{ text: "partial" }] }, user("finish")];
+}
+
+test("interrupted over-window histories retain their task, newest tool and verified recall across resends", async t => {
+  const { store, settings } = await fixture(t);
+  const cfg = { ...settings, contextWindow: 64000, keepRounds: 1, ingressOffload: false };
+  const original = interruptedHistory();
+  for (const flags of [{ frozen: true }, { localCut: false }, { appendOnlyReasoningGuard: "on" }]) {
+    const unchanged = applyGeminiLocalCuts(payload(original), { ...cfg, ...flags }, store);
+    assert.deepEqual(unchanged.payload.request.contents, original);
+  }
+  assert.equal(store.listCuts(conversation).length, 0);
+  const first = applyGeminiLocalCuts(payload(original), cfg, store);
+  assert.ok(first.beforeTokens > cfg.contextWindow);
+  assert.ok(first.afterTokens < cfg.contextWindow);
+  assert.equal(first.newCuts, 1);
+  assert.deepEqual(first.payload.request.contents[0], original[0]);
+  assert.deepEqual(first.payload.request.contents.slice(-4), original.slice(-4));
+  const cut = store.listCuts(conversation)[0];
+  const page = await executeUpstreamContextTool("read", {
+    conversationId: conversation, target: "cut:" + cut.cutId,
+  }, store, cfg);
+  assert.equal(page.isError, undefined, page.text);
+  assert.match(page.text, /test data 1/);
+  const again = applyGeminiLocalCuts(payload(original), cfg, store);
+  assert.equal(again.replayedCuts, 1);
+  assert.equal(again.newCuts, 0);
+  assert.deepEqual(again.payload, first.payload);
+});
+
+test("an ordinary generation can recover once on explicit overflow, never on cancellation, quota or transport loss", async t => {
+  const { store } = await fixture(t);
+  const uploads = [];
+  let outcome = "reset";
+  let started;
+  const pending = new Promise(resolve => { started = resolve; });
+  const upstream = http.createServer(async (req, res) => {
+    let data = "";
+    for await (const chunk of req) data += chunk;
+    uploads.push(JSON.parse(data));
+    if (outcome === "reset") return req.socket.destroy();
+    if (outcome === "wait") return started();
+    const status = outcome === "quota" ? 429 : outcome === "ok" ? 200 : 400;
+    const message = "The input token count (98000) exceeds the maximum number of tokens allowed (64000).";
+    res.writeHead(status, { "content-type": "application/json" });
+    res.end(JSON.stringify(status === 200 ? { usageMetadata: { promptTokenCount: 59000 } } : {
+      error: { status: outcome === "cancel" ? "CANCELLED" : "INVALID_ARGUMENT", message },
+    }));
+  });
+  await new Promise(resolve => upstream.listen(0, "127.0.0.1", resolve));
+  const bridge = await startSpineBridge({
+    host: "127.0.0.1", port: 0, codeAssistUpstream: "http://127.0.0.1:" + upstream.address().port,
+  });
+  try {
+    const original = payload(interruptedHistory());
+    const post = signal => fetch("http://127.0.0.1:" + bridge.address().port + "/v1internal:streamGenerateContent", {
+      method: "POST", body: JSON.stringify(original), signal,
+    });
+    for (const [failure, status] of [["reset", 502], ["quota", 429], ["cancel", 400]]) {
+      outcome = failure;
+      const n = uploads.length;
+      const res = await post();
+      assert.equal(res.status, status);
+      await res.text();
+      assert.equal(uploads.length, n + 1);
+    }
+    outcome = "wait";
+    const stop = new AbortController();
+    const interrupted = post(stop.signal);
+    await pending;
+    stop.abort();
+    await assert.rejects(interrupted, { name: "AbortError" });
+    assert.equal(store.listCuts(conversation).length, 0);
+    outcome = "overflow";
+    const count = uploads.length;
+    const rejected = await post();
+    await rejected.text();
+    assert.equal(uploads.length, count + 2);
+    assert.equal(rejected.headers.get("x-spine-skip-reason"), "context-overflow-retry");
+    assert.ok(JSON.stringify(uploads.at(-1)).length < JSON.stringify(uploads.at(-2)).length);
+    assert.deepEqual(uploads.at(-1).request.contents.slice(-4), original.request.contents.slice(-4));
+    outcome = "ok";
+    const next = await post();
+    await next.text();
+    assert.equal(next.status, 200);
+    assert.equal(next.headers.get("x-spine-cuts-replayed"), "1");
+    assert.deepEqual(uploads.at(-1), uploads.at(-2));
+    assert.equal(uploads.length, count + 3);
+  } finally {
+    await bridge.closeAll();
+    upstream.closeAllConnections();
+    await new Promise(resolve => upstream.close(resolve));
+  }
+});
+
 test("a large unshortened checkpoint retries one confirmed overflow, never other errors", async t => {
   const { store, settings } = await fixture(t);
   process.env.SPINE_THUNDER = "0";

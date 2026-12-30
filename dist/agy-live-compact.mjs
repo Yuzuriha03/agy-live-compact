@@ -2,7 +2,7 @@
 
 // src/index.ts
 import fs19 from "node:fs";
-import os8 from "node:os";
+import os9 from "node:os";
 import path19 from "node:path";
 import { fileURLToPath as fileURLToPath4 } from "node:url";
 import { isMainThread as isMainThread2, parentPort as parentPort3, workerData as workerData4 } from "node:worker_threads";
@@ -4689,8 +4689,13 @@ function sameForkLineage(a, b) {
   const keys = (l) => l.grants.map((g) => `${g.refId}\0${g.ownerId}\0${g.sha256}\0${g.metaSha256}\0${g.step}\0${g.officialTarget ?? ""}`).sort();
   return JSON.stringify([a.parentId, a.boundary, keys(a)]) === JSON.stringify([b.parentId, b.boundary, keys(b)]);
 }
-function canBackfillOfficial(existing, next) {
-  return next.grants.length > existing.grants.length && sameForkLineage(existing, { ...next, grants: next.grants.filter((grant) => !grant.officialTarget) });
+function canBackfill(existing, next, mode) {
+  if (next.grants.length <= existing.grants.length) return false;
+  if (mode === true) {
+    return sameForkLineage(existing, { ...next, grants: next.grants.filter((grant) => !grant.officialTarget) });
+  }
+  const count2 = existing.grants.length;
+  return sameForkLineage(existing, { ...next, grants: next.grants.slice(0, count2) }) && next.grants.slice(count2).every((grant) => !grant.officialTarget && (grant.refId.startsWith("fold:") || grant.refId.startsWith("cut:c_")));
 }
 function validateForkLineageAuthorization(childId, lineage, lookup3, isSelfCanonical) {
   if (!isSelfCanonical(childId) || lineage.parentId === childId || !isSelfCanonical(lineage.parentId)) return false;
@@ -5269,7 +5274,7 @@ var SqliteSpineStore = class {
       return void 0;
     }
   }
-  saveForkLineage(childId, lineage, backfillOfficial = false) {
+  saveForkLineage(childId, lineage, backfill = false) {
     try {
       return this.inTransaction(() => {
         const canonicalizer = createForkCanonicalResolver(this);
@@ -5285,16 +5290,16 @@ var SqliteSpineStore = class {
           });
           if (!existing) return false;
           if (sameForkLineage(existing, normalized)) return true;
-          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
-        } else if (backfillOfficial) {
+          if (!backfill || !canBackfill(existing, normalized, backfill)) return false;
+        } else if (backfill) {
           return false;
         }
         const lookup3 = this.forkLineageLookup();
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup3, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+          if ((backfill !== true || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
-        if (backfillOfficial) {
+        if (backfill) {
           this.db.prepare("UPDATE session_fork_lineage SET grants_json = ? WHERE child_id = ?").run(JSON.stringify(normalized.grants), canonicalChild);
           return true;
         }
@@ -6421,7 +6426,7 @@ var FileSpineStore = class {
       return void 0;
     }
   }
-  saveForkLineage(childId, lineage, backfillOfficial = false) {
+  saveForkLineage(childId, lineage, backfill = false) {
     try {
       return this.withFileLock(() => {
         if (fs5.existsSync(this.dbPath)) {
@@ -6441,14 +6446,14 @@ var FileSpineStore = class {
           const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
           if (!existing) return false;
           if (sameForkLineage(existing, normalized)) return true;
-          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
-        } else if (backfillOfficial) {
+          if (!backfill || !canBackfill(existing, normalized, backfill)) return false;
+        } else if (backfill) {
           return false;
         }
         const lookup3 = this.forkLineageLookupFromState(state.forkLineages);
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup3, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+          if ((backfill !== true || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
         state.forkLineages[canonicalChild] = normalized;
         this.writeState(state);
@@ -20283,6 +20288,673 @@ function resolveAndBindConversationKey(payload, contents, store) {
   return canonical;
 }
 
+// src/host/fork-lineage.ts
+import fs9 from "node:fs";
+import os2 from "node:os";
+import path7 from "node:path";
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var SHA256_RE = /^[0-9a-f]{64}$/;
+var MAX_INHERITED_STEPS = 1e5;
+var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
+var MAX_PARENT_REF_BYTES = 512;
+var CASCADE_TRAJECTORY_TYPE = 4;
+var CORTEX_SOURCE_APP = 1;
+var CORTEX_SOURCE_ACP = 17;
+var CORTEX_SOURCE_REMOTE = 18;
+var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP, CORTEX_SOURCE_REMOTE]);
+var USER_INPUT_STEP_TYPE = 14;
+var CHECKPOINT_STEP_TYPE = 23;
+var TOOL_RESULT_STEP_TYPE = 132;
+function isRecord3(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function asBuffer(value) {
+  if (value instanceof Uint8Array) return Buffer.from(value);
+  if (value === null || value === void 0) return Buffer.alloc(0);
+  throw Error("Unexpected SQLite blob value");
+}
+function asInt(value) {
+  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
+  if (typeof value === "bigint" && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return Number(value);
+  }
+  return void 0;
+}
+function asString(value) {
+  return typeof value === "string" ? value : void 0;
+}
+function canonicalSessionId(store, raw) {
+  if (typeof raw !== "string" || raw !== raw.trim() || !UUID_RE.test(raw)) return void 0;
+  try {
+    const canonical = store.resolveCanonicalSessionId(raw.toLowerCase());
+    if (typeof canonical !== "string" || !canonical.trim() || canonical.includes("\0")) return void 0;
+    if (store.resolveCanonicalSessionId(canonical) !== canonical) return void 0;
+    return canonical;
+  } catch {
+    return void 0;
+  }
+}
+function normalizeEventName(value) {
+  if (typeof value !== "string") return void 0;
+  const compact = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const names = {
+    sessionstart: "session-start",
+    preinvocation: "pre-invocation",
+    pretooluse: "pre-tool-use",
+    posttooluse: "post-tool-use",
+    stop: "stop"
+  };
+  return names[compact];
+}
+function hasExplicitSubagentSignal(input) {
+  const scopes = [input];
+  if (isRecord3(input._meta)) scopes.push(input._meta);
+  for (const scope of scopes) {
+    if (scope.origin === "subagent" || scope.isSubagent === true || scope.is_subagent === true || scope.subagent === true || typeof scope.subagentId === "string" && scope.subagentId.trim() !== "" || typeof scope.subagent_id === "string" && scope.subagent_id.trim() !== "") {
+      return true;
+    }
+  }
+  return false;
+}
+function sameFilePath(a, b) {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+function isInside(parentDir, candidate) {
+  const rel = path7.relative(parentDir, candidate);
+  return rel !== "" && !rel.startsWith("..") && !path7.isAbsolute(rel);
+}
+function resolveConversationLayout(store, input) {
+  const transcriptPath = input.transcriptPath;
+  if (typeof transcriptPath !== "string" || !transcriptPath.trim() || transcriptPath.includes("\0")) {
+    return void 0;
+  }
+  try {
+    const requested = path7.resolve(transcriptPath);
+    const base = path7.basename(requested).toLowerCase();
+    if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
+    const logsDir = path7.dirname(requested);
+    const systemDir = path7.dirname(logsDir);
+    const sessionDir3 = path7.dirname(systemDir);
+    const brainDir = path7.dirname(sessionDir3);
+    const profileRoot = path7.dirname(brainDir);
+    if (path7.basename(logsDir).toLowerCase() !== "logs" || path7.basename(systemDir) !== ".system_generated" || path7.basename(brainDir).toLowerCase() !== "brain") {
+      return void 0;
+    }
+    const childDirId = path7.basename(sessionDir3);
+    const childCanonical = canonicalSessionId(store, childDirId);
+    if (!childCanonical) return void 0;
+    const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
+    if (!claimedChild || claimedChild !== childCanonical) return void 0;
+    for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
+    }
+    const realProfileRoot = fs9.realpathSync(profileRoot);
+    const realBrainDir = fs9.realpathSync(brainDir);
+    const realTranscript = fs9.realpathSync(requested);
+    const expectedTranscript = path7.join(realBrainDir, path7.basename(sessionDir3), ".system_generated", "logs", path7.basename(requested));
+    if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
+    if (!isInside(realProfileRoot, realTranscript)) return void 0;
+    const conversationsDir = path7.join(realProfileRoot, "conversations");
+    const realConversationsDir = fs9.realpathSync(conversationsDir);
+    const childDbPath = path7.join(realConversationsDir, childDirId.toLowerCase() + ".db");
+    if (!sameFilePath(fs9.realpathSync(childDbPath), childDbPath)) return void 0;
+    const stat = fs9.lstatSync(childDbPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
+    return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
+  } catch {
+    return void 0;
+  }
+}
+function openReadonlyConversationDb(filePath) {
+  const sqlite = process.getBuiltinModule("node:sqlite");
+  const Ctor = sqlite.DatabaseSync ?? sqlite.Database;
+  if (!Ctor) throw Error("node:sqlite unavailable");
+  const db = new Ctor(filePath, { readOnly: true });
+  try {
+    db.exec("PRAGMA query_only = ON");
+    db.exec("PRAGMA busy_timeout = 1000");
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+function readVarint(buf, cursor) {
+  let value = 0n;
+  let shift = 0n;
+  for (let count2 = 0; count2 < 10; count2++) {
+    if (cursor.pos >= buf.length) throw Error("Truncated varint");
+    const byte = buf[cursor.pos++];
+    if (count2 === 9 && (byte & 127) > 1) throw Error("Varint overflow");
+    value |= BigInt(byte & 127) << shift;
+    if ((byte & 128) === 0) {
+      if (count2 > 0 && byte === 0) throw Error("Non-canonical varint");
+      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw Error("Varint too large");
+      return Number(value);
+    }
+    shift += 7n;
+  }
+  throw Error("Malformed varint");
+}
+function parseProtoFields(input, maxFields = 256) {
+  const buf = asBuffer(input);
+  const cursor = { pos: 0 };
+  const fields2 = [];
+  while (cursor.pos < buf.length) {
+    if (fields2.length >= maxFields) throw Error("Too many protobuf fields");
+    const tag = readVarint(buf, cursor);
+    const num = Math.floor(tag / 8);
+    const wire = tag & 7;
+    if (num < 1) throw Error("Invalid protobuf field number");
+    if (wire === 0) {
+      fields2.push({ num, wire, varint: readVarint(buf, cursor), bytes: Buffer.alloc(0) });
+    } else if (wire === 2) {
+      const len = readVarint(buf, cursor);
+      if (len < 0 || cursor.pos + len > buf.length) throw Error("Truncated length-delimited field");
+      const bytes = buf.subarray(cursor.pos, cursor.pos + len);
+      cursor.pos += len;
+      fields2.push({ num, wire, varint: 0, bytes });
+    } else if (wire === 1) {
+      if (cursor.pos + 8 > buf.length) throw Error("Truncated 64-bit field");
+      cursor.pos += 8;
+      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 8, cursor.pos) });
+    } else if (wire === 5) {
+      if (cursor.pos + 4 > buf.length) throw Error("Truncated 32-bit field");
+      cursor.pos += 4;
+      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 4, cursor.pos) });
+    } else {
+      throw Error("Unsupported protobuf wire type");
+    }
+  }
+  return fields2;
+}
+function singleField(fields2, num, wire) {
+  const matches2 = fields2.filter((field) => field.num === num);
+  if (matches2.length !== 1 || matches2[0].wire !== wire) return void 0;
+  return matches2[0];
+}
+function parseUuidText(bytes) {
+  const text2 = bytes.toString("utf8");
+  return UUID_RE.test(text2) && Buffer.byteLength(text2, "utf8") === bytes.length ? text2.toLowerCase() : void 0;
+}
+function readTrajectoryMeta(db) {
+  const rows2 = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
+  if (rows2.length !== 1) return void 0;
+  const row = rows2[0];
+  const source = asInt(row.source);
+  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === void 0 || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
+    return void 0;
+  }
+  const rawTrajectoryId = asString(row.trajectory_id);
+  const rawCascadeId = asString(row.cascade_id);
+  const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
+  const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
+  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : void 0;
+}
+function readParentReference(db) {
+  const rows2 = db.prepare("SELECT idx, data FROM parent_references").all();
+  if (rows2.length !== 1 || asInt(rows2[0].idx) !== 0) return void 0;
+  const data = asBuffer(rows2[0].data);
+  if (data.length < 60 || data.length > MAX_PARENT_REF_BYTES) return void 0;
+  const fields2 = parseProtoFields(data, 16);
+  if (fields2.length !== 6 || [...fields2.map((field) => field.num)].sort((a, b) => a - b).join(",") !== "1,2,3,4,5,6") {
+    return void 0;
+  }
+  const f1 = singleField(fields2, 1, 2);
+  const f2 = singleField(fields2, 2, 0);
+  const f3 = singleField(fields2, 3, 0);
+  const f4 = singleField(fields2, 4, 0);
+  const f5 = singleField(fields2, 5, 0);
+  const f6 = singleField(fields2, 6, 2);
+  if (!f1 || !f2 || !f3 || !f4 || !f5 || !f6) return void 0;
+  if (f3.varint !== 4 || f4.varint !== 15 || f5.varint !== 2) return void 0;
+  const parentTrajectoryId = parseUuidText(f1.bytes);
+  const parentConversationId = parseUuidText(f6.bytes);
+  const lastInheritedIdx = f2.varint;
+  if (!parentTrajectoryId || !parentConversationId) return void 0;
+  if (!Number.isSafeInteger(lastInheritedIdx) || lastInheritedIdx < 0 || lastInheritedIdx >= MAX_INHERITED_STEPS) {
+    return void 0;
+  }
+  return { parentConversationId, parentTrajectoryId, lastInheritedIdx };
+}
+function readStep(db, idx) {
+  const row = db.prepare("SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE idx = ?").get(idx);
+  if (!row) return void 0;
+  const rowIdx = asInt(row.idx);
+  const stepType = asInt(row.step_type);
+  const status = asInt(row.status);
+  if (rowIdx === void 0 || stepType === void 0 || status === void 0) return void 0;
+  return {
+    idx: rowIdx,
+    stepType,
+    status,
+    metadata: asBuffer(row.metadata),
+    payload: asBuffer(row.step_payload)
+  };
+}
+function readProvenance(metadata) {
+  const f20s = parseProtoFields(metadata).filter((field) => field.num === 20);
+  if (f20s.length !== 1 || f20s[0].wire !== 2) return void 0;
+  const sub = parseProtoFields(f20s[0].bytes);
+  const f1 = singleField(sub, 1, 2);
+  const f2 = singleField(sub, 2, 0);
+  const f4 = singleField(sub, 4, 2);
+  if (!f1 || !f4 || f2 === void 0 && sub.some((field) => field.num === 2)) return void 0;
+  const trajectoryId = parseUuidText(f1.bytes);
+  const cascadeId = parseUuidText(f4.bytes);
+  const position = f2 ? f2.varint : 0;
+  if (!trajectoryId || !cascadeId) return void 0;
+  return { trajectoryId, cascadeId, position };
+}
+function sameStepBytes(a, b) {
+  return a.idx === b.idx && a.stepType === b.stepType && a.status === b.status && a.metadata.equals(b.metadata) && a.payload.equals(b.payload);
+}
+function verifyForkBoundary(store, layout) {
+  const childDb = openReadonlyConversationDb(layout.childDbPath);
+  let parentDb;
+  try {
+    const childMeta = readTrajectoryMeta(childDb);
+    if (!childMeta || childMeta.cascadeId !== layout.childId.toLowerCase()) return void 0;
+    const ref = readParentReference(childDb);
+    if (!ref) return void 0;
+    const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
+    if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
+    const conversationsDir = fs9.realpathSync(path7.join(layout.profileRoot, "conversations"));
+    const parentDbPath = path7.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
+    if (!sameFilePath(fs9.realpathSync(parentDbPath), parentDbPath)) return void 0;
+    const parentStat = fs9.lstatSync(parentDbPath);
+    if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
+    parentDb = openReadonlyConversationDb(parentDbPath);
+    const parentMeta = readTrajectoryMeta(parentDb);
+    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.source !== childMeta.source || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
+      return void 0;
+    }
+    const boundary = ref.lastInheritedIdx + 1;
+    const childSteps = [];
+    let totalBytes = 0;
+    for (let idx = 0; idx <= boundary; idx++) {
+      const childStep = readStep(childDb, idx);
+      if (!childStep || childStep.idx !== idx) return void 0;
+      const provenance = readProvenance(childStep.metadata);
+      if (!provenance || provenance.position !== idx) return void 0;
+      if (idx < boundary) {
+        const parentStep = readStep(parentDb, idx);
+        if (!parentStep || !sameStepBytes(childStep, parentStep)) return void 0;
+        if (provenance.cascadeId === childMeta.cascadeId || provenance.trajectoryId === childMeta.trajectoryId) {
+          return void 0;
+        }
+        totalBytes += childStep.metadata.length + childStep.payload.length;
+        if (totalBytes > MAX_PREFIX_BYTES) return void 0;
+        const fromParent = provenance.cascadeId === parentMeta.cascadeId;
+        if (fromParent !== (provenance.trajectoryId === parentMeta.trajectoryId)) return void 0;
+        childSteps.push({
+          ...childStep,
+          ownerId: fromParent ? parentCanonicalId : provenance.cascadeId
+        });
+      } else {
+        if (provenance.trajectoryId !== childMeta.trajectoryId || provenance.cascadeId !== childMeta.cascadeId) {
+          return void 0;
+        }
+      }
+    }
+    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
+  } finally {
+    try {
+      parentDb?.close();
+    } catch {
+    }
+    try {
+      childDb.close();
+    } catch {
+    }
+  }
+}
+function isArchiveRefId(refId) {
+  if (refId.length > 300 || refId === "fold:index" || refId.includes("\0")) return false;
+  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
+  if (!match?.[1] || !match[2]) return false;
+  return validArchiveId(match[1], match[2]) && !match[2].split("|").includes(".");
+}
+function parseMeta(raw) {
+  try {
+    const value = JSON.parse(raw);
+    return isRecord3(value) ? value : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function readVerifiedBlob(store, step, refId) {
+  const { ownerId } = step;
+  const raw = refId.startsWith("raw:");
+  if (!isArchiveRefId(raw ? "ingress:" + refId.slice(4) : refId)) return void 0;
+  try {
+    const blob = store.getScopedBlob(refId, ownerId, false);
+    if (!blob || blob.refId !== refId) return void 0;
+    const canonicalOwner = store.resolveCanonicalSessionId(ownerId);
+    if (store.resolveCanonicalSessionId(canonicalOwner) !== canonicalOwner || blob.conversationId !== canonicalOwner) {
+      return void 0;
+    }
+    if (!SHA256_RE.test(blob.sha256) || contentHash(blob.rawText) !== blob.sha256) return void 0;
+    if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return void 0;
+    const meta = parseMeta(blob.metaJson);
+    if (!meta) return void 0;
+    if (meta.target !== void 0 && meta.target !== refId) return void 0;
+    if (meta.sha256 !== void 0 && meta.sha256 !== blob.sha256) return void 0;
+    if (raw && (!isForkRawOriginal(blob, step.idx) || originalToolText(step) !== blob.rawText)) return void 0;
+    return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: contentHash(blob.metaJson), kind: blob.kind, meta };
+  } catch {
+    return void 0;
+  }
+}
+function originalToolText(step) {
+  const payload = parseProtoFields(step.payload);
+  const result = singleField(payload, 140, 2);
+  if (!result || singleField(payload, 1, 0)?.varint !== TOOL_RESULT_STEP_TYPE) return;
+  const blocks = parseProtoFields(result.bytes).filter((field) => field.num === 2);
+  if (!blocks.length) return;
+  const texts = [];
+  for (const block of blocks) {
+    if (block.wire !== 2) return;
+    const text2 = singleField(parseProtoFields(block.bytes), 1, 2);
+    if (!text2) return;
+    const decoded = text2.bytes.toString("utf8");
+    if (!Buffer.from(decoded).equals(text2.bytes)) return;
+    texts.push(decoded);
+  }
+  return texts.join("\n");
+}
+function checkpointSummaryHash(step) {
+  if (step.status !== 3) return;
+  const payload = parseProtoFields(step.payload);
+  const checkpoint4 = singleField(payload, 30, 2);
+  if (!checkpoint4 || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE || singleField(payload, 4, 0)?.varint !== step.status) return;
+  const summary = singleField(parseProtoFields(checkpoint4.bytes), 5, 2)?.bytes;
+  if (!summary) return;
+  const text2 = summary.toString("utf8");
+  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text2.trim())?.[1]?.trim();
+  if (!body || !Buffer.from(text2).equals(summary)) return;
+  return contentHash(body);
+}
+function checkpointReceipt(store, step) {
+  let hash;
+  try {
+    hash = checkpointSummaryHash(step);
+  } catch {
+    return;
+  }
+  if (!hash) return;
+  const matches2 = store.updateCheckpoint(step.ownerId, (state) => state.officialBackups?.filter((row) => row?.responseSha256 === hash));
+  if (matches2?.length !== 1) return;
+  const entry = matches2[0];
+  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
+  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
+  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 || entry.target !== officialTargetFor(blob, hash)) return;
+  return { refId: entry.refId, target: entry.target };
+}
+function stepToolCallId(step) {
+  if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
+  try {
+    const metaFields = parseProtoFields(step.metadata);
+    const f4 = singleField(metaFields, 4, 2);
+    if (!f4) return void 0;
+    const f4Fields = parseProtoFields(f4.bytes);
+    const callIdField = singleField(f4Fields, 1, 2);
+    if (!callIdField) return void 0;
+    const callId = callIdField.bytes.toString("utf8");
+    return callId && callIdField.bytes.length === Buffer.byteLength(callId, "utf8") ? callId : void 0;
+  } catch {
+    return void 0;
+  }
+}
+function stepResultTexts(step) {
+  try {
+    const payloadFields = parseProtoFields(step.payload);
+    const texts = [];
+    for (const typed of payloadFields.filter((field) => field.wire === 2)) {
+      const typedSub = parseProtoFields(typed.bytes);
+      for (const f2 of typedSub.filter((field) => field.num === 2 && field.wire === 2)) {
+        const blockFields = parseProtoFields(f2.bytes);
+        for (const f1 of blockFields.filter((field) => field.num === 1 && field.wire === 2)) {
+          texts.push(f1.bytes.toString("utf8"));
+        }
+      }
+    }
+    return texts;
+  } catch {
+    return [];
+  }
+}
+function matchesIngressText(checked, step, texts) {
+  if (checked.kind !== "ingress") return false;
+  const { meta } = checked;
+  if (meta.source !== void 0 && typeof meta.source !== "string") return false;
+  if (meta.source === "bridge") {
+    if (!Number.isSafeInteger(meta.resultFrom) || meta.resultFrom < 0) return false;
+  } else {
+    if (meta.stepIdx !== step.idx || meta.resultFrom !== step.idx) return false;
+  }
+  const preview = meta.preview;
+  const previewSha256 = meta.previewSha256;
+  if (typeof preview !== "string" || !preview || typeof previewSha256 !== "string" || !SHA256_RE.test(previewSha256)) {
+    return false;
+  }
+  if (contentHash(preview) !== previewSha256) return false;
+  return texts.includes(preview);
+}
+function matchesCutOrFoldText(refId, checked, texts, cutCards) {
+  if (refId.startsWith("ingress:") || !texts.length) return false;
+  const kind = refId.slice(0, refId.indexOf(":"));
+  if (checked.kind !== kind) return false;
+  for (const card of cutCards.get(refId) ?? []) {
+    if (card && texts.includes(card)) return true;
+  }
+  const catalog = checked.meta.catalog;
+  if (typeof catalog === "string" && catalog && texts.includes(catalog)) return true;
+  const preview = checked.meta.preview;
+  const previewSha256 = checked.meta.previewSha256;
+  if (typeof preview === "string" && preview && typeof previewSha256 === "string" && SHA256_RE.test(previewSha256) && contentHash(preview) === previewSha256 && texts.includes(preview)) {
+    return true;
+  }
+  return false;
+}
+function collectCutCards(store, ownerId) {
+  const map = /* @__PURE__ */ new Map();
+  try {
+    for (const cut of store.listCuts(ownerId)) {
+      if (typeof cut.cardText === "string" && cut.cardText) {
+        const refId = "cut:" + cut.cutId;
+        const list = map.get(refId) ?? [];
+        list.push(cut.cardText);
+        map.set(refId, list);
+      }
+    }
+  } catch {
+  }
+  return map;
+}
+function pointerRefsInTexts(texts) {
+  const refs = /* @__PURE__ */ new Set();
+  for (const text2 of texts) {
+    for (const match of text2.matchAll(/\[shadow:(cut|fold):([^\]\s"\\]+)\]/g)) {
+      const refId = `${match[1]}:${match[2]}`;
+      if (isArchiveRefId(refId)) refs.add(refId);
+    }
+    for (const match of text2.matchAll(/(?:^|[\s"'(→])((?:cut|fold):[A-Za-z0-9_@.-]+)/g)) {
+      if (isArchiveRefId(match[1])) refs.add(match[1]);
+    }
+  }
+  return [...refs];
+}
+function buildGrants(store, childId, boundaryInfo) {
+  const { parentId, boundary, prefixSteps } = boundaryInfo;
+  const byRef = /* @__PURE__ */ new Map();
+  const seen = /* @__PURE__ */ new Set();
+  const cardsByOwner = /* @__PURE__ */ new Map();
+  const grants = store.getForkLineage(parentId)?.grants ?? [];
+  const parentGrants = new Map(grants.map((grant) => [grant.refId, grant]));
+  for (const step of prefixSteps) {
+    if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
+    const callId = stepToolCallId(step);
+    const checkpoint4 = step.stepType === CHECKPOINT_STEP_TYPE;
+    const receipt = checkpoint4 ? checkpointReceipt(store, step) : void 0;
+    const texts = checkpoint4 ? [] : stepResultTexts(step);
+    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
+    if (callId) refs.push("ingress:" + callId, "raw:" + callId);
+    for (const refId of refs) {
+      if (seen.has(refId)) {
+        byRef.delete(refId);
+        continue;
+      }
+      seen.add(refId);
+      const inherited = parentGrants.get(refId);
+      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx || inherited.officialTarget !== receipt?.target)) continue;
+      if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
+      const checked = readVerifiedBlob(store, step, refId);
+      if (!checked || checked.ownerId !== step.ownerId) continue;
+      if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
+      if (receipt) {
+        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
+      } else if (refId.startsWith("ingress:")) {
+        if (!matchesIngressText(checked, step, texts)) continue;
+      } else if (!refId.startsWith("raw:")) {
+        let cards = cardsByOwner.get(step.ownerId);
+        if (!cards) {
+          cards = collectCutCards(store, step.ownerId);
+          cardsByOwner.set(step.ownerId, cards);
+        }
+        if (!matchesCutOrFoldText(refId, checked, texts, cards)) continue;
+      }
+      byRef.set(refId, {
+        ownerId: checked.ownerId,
+        refId,
+        ...receipt && { officialTarget: receipt.target },
+        sha256: checked.sha256,
+        metaSha256: checked.metaSha256,
+        step: step.idx
+      });
+    }
+  }
+  return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
+}
+function needsOfficialCheck(store, childId, lineage) {
+  return !lineage.grants.some((grant) => grant.officialTarget) && !store.updateCheckpoint(childId, (state) => state.forkOfficialChecked);
+}
+function replayBoundary(info) {
+  const last = info.prefixSteps.at(-1);
+  let until = 0;
+  if (last) {
+    const stamp = singleField(parseProtoFields(last.metadata), 1, 2);
+    if (stamp) {
+      const fields2 = parseProtoFields(stamp.bytes);
+      const seconds = singleField(fields2, 1, 0)?.varint ?? 0;
+      const nanos = singleField(fields2, 2, 0)?.varint ?? 0;
+      if (nanos < 1e9 && seconds > 0 && Number.isSafeInteger(seconds * 1e3)) {
+        until = seconds * 1e3 + Math.floor(nanos / 1e6);
+      }
+    }
+  }
+  const events = info.prefixSteps.filter((step) => step.stepType === USER_INPUT_STEP_TYPE || step.stepType === 15 || step.stepType === TOOL_RESULT_STEP_TYPE || step.stepType === CHECKPOINT_STEP_TYPE).length;
+  return { parentId: info.parentId, boundary: info.boundary, events, until };
+}
+function saveVerifiedLineage(store, profileRoot, childId, info, previous) {
+  const { parentId, boundary } = info;
+  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
+  const checkpoints = info.prefixSteps.filter((step) => step.stepType === CHECKPOINT_STEP_TYPE);
+  if (checkpoints.some((step) => step.ownerId !== parentId)) {
+    const parent = store.getForkLineage(parentId);
+    if (parent && needsOfficialCheck(store, parentId, parent)) {
+      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
+      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
+    }
+  }
+  const grants = previous ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints }).filter((grant) => !previous.grants.some((prior) => prior.refId === grant.refId))] : buildGrants(store, childId, info);
+  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
+  store.updateCheckpoint(childId, (state) => {
+    if (!grants.some((grant) => grant.officialTarget)) state.forkOfficialChecked = true;
+    state.forkReplay ??= replayBoundary(info);
+  });
+  return true;
+}
+function observeForkLineage(input, store, settings, event) {
+  try {
+    if (settings?.standDown || !isRecord3(input)) return;
+    const normalizedEvent = normalizeEventName(event);
+    if (!normalizedEvent || hasExplicitSubagentSignal(input)) return;
+    if (input.hookEventName !== void 0 && input.hookEventName !== null && input.hookEventName !== "") {
+      const inputEvent = normalizeEventName(input.hookEventName);
+      if (!inputEvent || inputEvent !== normalizedEvent) return;
+    }
+    const layout = resolveConversationLayout(store, input);
+    if (!layout) return;
+    const previous = store.getForkLineage(layout.childId);
+    if (previous && !needsOfficialCheck(store, layout.childId, previous) && store.updateCheckpoint(layout.childId, (state) => Boolean(state.forkReplay))) return;
+    const boundaryInfo = verifyForkBoundary(store, layout);
+    if (!boundaryInfo) return;
+    for (const key of ["parentConversationId", "parent_conversation_id"]) {
+      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
+    }
+    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
+  } catch {
+  }
+}
+var inspectedProfiles = /* @__PURE__ */ new WeakMap();
+function observeBridgeFork(store, childId) {
+  if (!UUID_RE.test(childId)) return;
+  let inspected = inspectedProfiles.get(store);
+  if (inspected?.has(childId)) return;
+  if (!inspected) inspectedProfiles.set(store, inspected = /* @__PURE__ */ new Set());
+  inspected.add(childId);
+  if (store.getForkLineage(childId) && store.updateCheckpoint(childId, (state) => !!state.forkReplay)) return;
+  const home = process.env.GEMINI_HOME || path7.join(os2.homedir(), ".gemini");
+  for (const profile of ["antigravity", "antigravity-cli", "antigravity-ide"]) {
+    const logs = path7.join(home, profile, "brain", childId, ".system_generated", "logs");
+    const transcriptPath = ["transcript_full.jsonl", "transcript.jsonl"].map((file) => path7.join(logs, file)).find((file) => fs9.existsSync(file));
+    if (!transcriptPath) continue;
+    observeForkLineage({ conversationId: childId, transcriptPath }, store, {}, "pre-invocation");
+    return;
+  }
+}
+function forkReplay(store, child) {
+  const lineage = store.getForkLineage(child);
+  if (!lineage) return;
+  const limit = store.updateCheckpoint(child, (state) => state.forkReplay);
+  if (!limit || limit.parentId !== lineage.parentId || limit.boundary !== lineage.boundary || !Number.isSafeInteger(limit.events) || limit.events < 1 || limit.events > lineage.boundary || !Number.isSafeInteger(limit.until) || limit.until <= 0) return;
+  const { boundary, until } = limit;
+  const prior = new Map(lineage.grants.map((g) => [g.refId, g]));
+  const additions = [];
+  const cuts = store.listCuts(lineage.parentId).filter((cut) => cut.conversationKey === lineage.parentId && cut.createdAt > 0 && cut.createdAt <= limit.until && /^v[23]:/.test(cut.cutSpanHash ?? ""));
+  if (!cuts.length) return;
+  function authorize(cut, refId) {
+    if (store.getScopedBlob(refId, child, false)) return false;
+    const granted = prior.get(refId);
+    if (granted) {
+      return granted.ownerId === cut.conversationKey && !!store.getInheritedBlob(child, refId);
+    }
+    const blob = store.getScopedBlob(refId, cut.conversationKey, false);
+    if (!blob || blob.conversationId !== cut.conversationKey || blob.refId !== refId || blob.createdAt > until || blob.kind !== (cut.triggerType === "stage-fold" ? "fold" : "cut")) return false;
+    const meta = parseMeta(blob.metaJson);
+    if (!meta || meta.officialBackup || meta.target !== refId || meta.sha256 !== blob.sha256 || blob.kind === "cut" && meta.cutSpanHash !== cut.cutSpanHash) return false;
+    additions.push({
+      refId,
+      ownerId: cut.conversationKey,
+      step: boundary - 1,
+      sha256: blob.sha256,
+      metaSha256: contentHash(blob.metaJson)
+    });
+    return true;
+  }
+  return {
+    parentId: lineage.parentId,
+    cuts,
+    events: limit.events,
+    authorize,
+    commit: () => !additions.length || store.saveForkLineage(child, {
+      ...lineage,
+      grants: [...lineage.grants, ...additions]
+    }, "replay")
+  };
+}
+
 // src/economics/penro-rates.ts
 function getModelRateProfile(modelId) {
   const rates = resolvePriceRates(modelId);
@@ -20459,7 +21131,7 @@ function markBridgeRoute(runtime) {
 function clean(value) {
   return typeof value === "string" && value.trim() ? value.trim() : void 0;
 }
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function abortError() {
@@ -20552,8 +21224,8 @@ function buildDshToolExec(agent, exec, fallbackCallId) {
   };
 }
 function contextFromMcpMeta(meta) {
-  if (!isRecord3(meta)) return {};
-  const scoped = isRecord3(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
+  if (!isRecord4(meta)) return {};
+  const scoped = isRecord4(meta["agy-live-compact"]) ? meta["agy-live-compact"] : void 0;
   const source = scoped ? { ...meta, ...scoped } : meta;
   const result = {};
   const transport = source.transport;
@@ -20568,7 +21240,7 @@ function contextFromMcpMeta(meta) {
     result.siblingCallIds = source.siblingCallIds.filter((v) => Boolean(clean(v))).map((v) => v.trim());
   }
   if (Array.isArray(source.priorDispatches)) {
-    result.priorDispatches = source.priorDispatches.filter(isRecord3).map((record3) => ({
+    result.priorDispatches = source.priorDispatches.filter(isRecord4).map((record3) => ({
       ...typeof record3.type === "string" ? { type: record3.type } : {},
       ...typeof record3.rootCallId === "string" ? { rootCallId: record3.rootCallId } : {},
       ...typeof record3.subCallId === "string" ? { subCallId: record3.subCallId } : {},
@@ -21403,9 +22075,9 @@ function changeControls2(key, settings, action, preset) {
 }
 
 // src/economics/model-price.ts
-import fs9 from "node:fs";
-import os2 from "node:os";
-import path7 from "node:path";
+import fs10 from "node:fs";
+import os3 from "node:os";
+import path8 from "node:path";
 
 // src/economics/pricing-catalog.ts
 var catalogDate = "2026-12-23T11:35:00+09:00";
@@ -21725,9 +22397,9 @@ function validPrice(price) {
 }
 function readCatalog(file) {
   try {
-    const info = fs9.lstatSync(file, { throwIfNoEntry: false });
+    const info = fs10.lstatSync(file, { throwIfNoEntry: false });
     if (!info?.isFile() || info.size > 1048576) return;
-    const data = JSON.parse(fs9.readFileSync(file, "utf8"));
+    const data = JSON.parse(fs10.readFileSync(file, "utf8"));
     const updated = Date.parse(data.updatedAt);
     if (data.schemaVersion === 1 && updated >= Date.parse(catalogDate) && data.pricing) {
       return { updated, pricing: data.pricing, aliases: data.placeholders };
@@ -21740,15 +22412,15 @@ var expires = 0;
 var prices = bundled;
 var aliases = new Map(Object.entries(modelAliases));
 function refreshPrices() {
-  const home = process.env.GEMINI_HOME || path7.join(os2.homedir(), ".gemini");
+  const home = process.env.GEMINI_HOME || path8.join(os3.homedir(), ".gemini");
   const now = Date.now();
   if (cachedHome === home && now < expires) return;
   cachedHome = home;
   expires = now + 6e4;
-  const dataDir = process.env.USAGE_MONITOR_DATA_DIR || path7.join(home, "antigravity/sidecar_data/usage-monitor/panel/data");
+  const dataDir = process.env.USAGE_MONITOR_DATA_DIR || path8.join(home, "antigravity/sidecar_data/usage-monitor/panel/data");
   const sources = [
-    readCatalog(path7.join(home, "config/plugins/usage-monitor/pricing-catalog.json")),
-    readCatalog(path7.join(dataDir, "remote_pricing_cache.json"))
+    readCatalog(path8.join(home, "config/plugins/usage-monitor/pricing-catalog.json")),
+    readCatalog(path8.join(dataDir, "remote_pricing_cache.json"))
   ].filter((source) => source !== void 0).sort((a, b) => a.updated - b.updated);
   prices = new Map(bundled);
   aliases = new Map(Object.entries(modelAliases));
@@ -23209,598 +23881,6 @@ async function executeFold(action, changes, runtime, groups, settings, conversat
   retainFoldRejections(runtime, controller);
   if (exec && verdict.nested) sealOuterCallId(runtime, verdict.outerId);
   return { plans, staged, correction: void 0, reply };
-}
-
-// src/host/fork-lineage.ts
-import fs10 from "node:fs";
-import path8 from "node:path";
-var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-var SHA256_RE = /^[0-9a-f]{64}$/;
-var MAX_INHERITED_STEPS = 1e5;
-var MAX_PREFIX_BYTES = 256 * 1024 * 1024;
-var MAX_PARENT_REF_BYTES = 512;
-var CASCADE_TRAJECTORY_TYPE = 4;
-var CORTEX_SOURCE_APP = 1;
-var CORTEX_SOURCE_ACP = 17;
-var SUPPORTED_TRAJECTORY_SOURCES = /* @__PURE__ */ new Set([CORTEX_SOURCE_APP, CORTEX_SOURCE_ACP]);
-var USER_INPUT_STEP_TYPE = 14;
-var CHECKPOINT_STEP_TYPE = 23;
-var TOOL_RESULT_STEP_TYPE = 132;
-function isRecord4(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-function asBuffer(value) {
-  if (value instanceof Uint8Array) return Buffer.from(value);
-  if (value === null || value === void 0) return Buffer.alloc(0);
-  throw Error("Unexpected SQLite blob value");
-}
-function asInt(value) {
-  if (typeof value === "number" && Number.isSafeInteger(value)) return value;
-  if (typeof value === "bigint" && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)) {
-    return Number(value);
-  }
-  return void 0;
-}
-function asString(value) {
-  return typeof value === "string" ? value : void 0;
-}
-function canonicalSessionId(store, raw) {
-  if (typeof raw !== "string" || raw !== raw.trim() || !UUID_RE.test(raw)) return void 0;
-  try {
-    const canonical = store.resolveCanonicalSessionId(raw.toLowerCase());
-    if (typeof canonical !== "string" || !canonical.trim() || canonical.includes("\0")) return void 0;
-    if (store.resolveCanonicalSessionId(canonical) !== canonical) return void 0;
-    return canonical;
-  } catch {
-    return void 0;
-  }
-}
-function normalizeEventName(value) {
-  if (typeof value !== "string") return void 0;
-  const compact = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const names = {
-    sessionstart: "session-start",
-    preinvocation: "pre-invocation",
-    pretooluse: "pre-tool-use",
-    posttooluse: "post-tool-use",
-    stop: "stop"
-  };
-  return names[compact];
-}
-function hasExplicitSubagentSignal(input) {
-  const scopes = [input];
-  if (isRecord4(input._meta)) scopes.push(input._meta);
-  for (const scope of scopes) {
-    if (scope.origin === "subagent" || scope.isSubagent === true || scope.is_subagent === true || scope.subagent === true || typeof scope.subagentId === "string" && scope.subagentId.trim() !== "" || typeof scope.subagent_id === "string" && scope.subagent_id.trim() !== "") {
-      return true;
-    }
-  }
-  return false;
-}
-function sameFilePath(a, b) {
-  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-function isInside(parentDir, candidate) {
-  const rel = path8.relative(parentDir, candidate);
-  return rel !== "" && !rel.startsWith("..") && !path8.isAbsolute(rel);
-}
-function resolveConversationLayout(store, input) {
-  const transcriptPath = input.transcriptPath;
-  if (typeof transcriptPath !== "string" || !transcriptPath.trim() || transcriptPath.includes("\0")) {
-    return void 0;
-  }
-  try {
-    const requested = path8.resolve(transcriptPath);
-    const base = path8.basename(requested).toLowerCase();
-    if (base !== "transcript_full.jsonl" && base !== "transcript.jsonl") return void 0;
-    const logsDir = path8.dirname(requested);
-    const systemDir = path8.dirname(logsDir);
-    const sessionDir3 = path8.dirname(systemDir);
-    const brainDir = path8.dirname(sessionDir3);
-    const profileRoot = path8.dirname(brainDir);
-    if (path8.basename(logsDir).toLowerCase() !== "logs" || path8.basename(systemDir) !== ".system_generated" || path8.basename(brainDir).toLowerCase() !== "brain") {
-      return void 0;
-    }
-    const childDirId = path8.basename(sessionDir3);
-    const childCanonical = canonicalSessionId(store, childDirId);
-    if (!childCanonical) return void 0;
-    const claimedChild = canonicalSessionId(store, input.conversationId ?? input.conversation_id);
-    if (!claimedChild || claimedChild !== childCanonical) return void 0;
-    for (const key of ["conversationId", "conversation_id", "rootConversationId"]) {
-      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== childCanonical) return void 0;
-    }
-    const realProfileRoot = fs10.realpathSync(profileRoot);
-    const realBrainDir = fs10.realpathSync(brainDir);
-    const realTranscript = fs10.realpathSync(requested);
-    const expectedTranscript = path8.join(realBrainDir, path8.basename(sessionDir3), ".system_generated", "logs", path8.basename(requested));
-    if (!sameFilePath(realTranscript, expectedTranscript)) return void 0;
-    if (!isInside(realProfileRoot, realTranscript)) return void 0;
-    const conversationsDir = path8.join(realProfileRoot, "conversations");
-    const realConversationsDir = fs10.realpathSync(conversationsDir);
-    const childDbPath = path8.join(realConversationsDir, childDirId.toLowerCase() + ".db");
-    if (!sameFilePath(fs10.realpathSync(childDbPath), childDbPath)) return void 0;
-    const stat = fs10.lstatSync(childDbPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) return void 0;
-    return { childId: childCanonical, childDbPath, profileRoot: realProfileRoot };
-  } catch {
-    return void 0;
-  }
-}
-function openReadonlyConversationDb(filePath) {
-  const sqlite = process.getBuiltinModule("node:sqlite");
-  const Ctor = sqlite.DatabaseSync ?? sqlite.Database;
-  if (!Ctor) throw Error("node:sqlite unavailable");
-  const db = new Ctor(filePath, { readOnly: true });
-  try {
-    db.exec("PRAGMA query_only = ON");
-    db.exec("PRAGMA busy_timeout = 1000");
-  } catch (error) {
-    db.close();
-    throw error;
-  }
-  return db;
-}
-function readVarint(buf, cursor) {
-  let value = 0n;
-  let shift = 0n;
-  for (let count2 = 0; count2 < 10; count2++) {
-    if (cursor.pos >= buf.length) throw Error("Truncated varint");
-    const byte = buf[cursor.pos++];
-    if (count2 === 9 && (byte & 127) > 1) throw Error("Varint overflow");
-    value |= BigInt(byte & 127) << shift;
-    if ((byte & 128) === 0) {
-      if (count2 > 0 && byte === 0) throw Error("Non-canonical varint");
-      if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw Error("Varint too large");
-      return Number(value);
-    }
-    shift += 7n;
-  }
-  throw Error("Malformed varint");
-}
-function parseProtoFields(input, maxFields = 256) {
-  const buf = asBuffer(input);
-  const cursor = { pos: 0 };
-  const fields2 = [];
-  while (cursor.pos < buf.length) {
-    if (fields2.length >= maxFields) throw Error("Too many protobuf fields");
-    const tag = readVarint(buf, cursor);
-    const num = Math.floor(tag / 8);
-    const wire = tag & 7;
-    if (num < 1) throw Error("Invalid protobuf field number");
-    if (wire === 0) {
-      fields2.push({ num, wire, varint: readVarint(buf, cursor), bytes: Buffer.alloc(0) });
-    } else if (wire === 2) {
-      const len = readVarint(buf, cursor);
-      if (len < 0 || cursor.pos + len > buf.length) throw Error("Truncated length-delimited field");
-      const bytes = buf.subarray(cursor.pos, cursor.pos + len);
-      cursor.pos += len;
-      fields2.push({ num, wire, varint: 0, bytes });
-    } else if (wire === 1) {
-      if (cursor.pos + 8 > buf.length) throw Error("Truncated 64-bit field");
-      cursor.pos += 8;
-      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 8, cursor.pos) });
-    } else if (wire === 5) {
-      if (cursor.pos + 4 > buf.length) throw Error("Truncated 32-bit field");
-      cursor.pos += 4;
-      fields2.push({ num, wire, varint: 0, bytes: buf.subarray(cursor.pos - 4, cursor.pos) });
-    } else {
-      throw Error("Unsupported protobuf wire type");
-    }
-  }
-  return fields2;
-}
-function singleField(fields2, num, wire) {
-  const matches2 = fields2.filter((field) => field.num === num);
-  if (matches2.length !== 1 || matches2[0].wire !== wire) return void 0;
-  return matches2[0];
-}
-function parseUuidText(bytes) {
-  const text2 = bytes.toString("utf8");
-  return UUID_RE.test(text2) && Buffer.byteLength(text2, "utf8") === bytes.length ? text2.toLowerCase() : void 0;
-}
-function readTrajectoryMeta(db) {
-  const rows2 = db.prepare("SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta").all();
-  if (rows2.length !== 1) return void 0;
-  const row = rows2[0];
-  const source = asInt(row.source);
-  if (asInt(row.trajectory_type) !== CASCADE_TRAJECTORY_TYPE || source === void 0 || !SUPPORTED_TRAJECTORY_SOURCES.has(source)) {
-    return void 0;
-  }
-  const rawTrajectoryId = asString(row.trajectory_id);
-  const rawCascadeId = asString(row.cascade_id);
-  const trajectoryId = rawTrajectoryId && UUID_RE.test(rawTrajectoryId) ? rawTrajectoryId.toLowerCase() : void 0;
-  const cascadeId = rawCascadeId && UUID_RE.test(rawCascadeId) ? rawCascadeId.toLowerCase() : void 0;
-  return trajectoryId && cascadeId ? { trajectoryId, cascadeId, source } : void 0;
-}
-function readParentReference(db) {
-  const rows2 = db.prepare("SELECT idx, data FROM parent_references").all();
-  if (rows2.length !== 1 || asInt(rows2[0].idx) !== 0) return void 0;
-  const data = asBuffer(rows2[0].data);
-  if (data.length < 60 || data.length > MAX_PARENT_REF_BYTES) return void 0;
-  const fields2 = parseProtoFields(data, 16);
-  if (fields2.length !== 6 || [...fields2.map((field) => field.num)].sort((a, b) => a - b).join(",") !== "1,2,3,4,5,6") {
-    return void 0;
-  }
-  const f1 = singleField(fields2, 1, 2);
-  const f2 = singleField(fields2, 2, 0);
-  const f3 = singleField(fields2, 3, 0);
-  const f4 = singleField(fields2, 4, 0);
-  const f5 = singleField(fields2, 5, 0);
-  const f6 = singleField(fields2, 6, 2);
-  if (!f1 || !f2 || !f3 || !f4 || !f5 || !f6) return void 0;
-  if (f3.varint !== 4 || f4.varint !== 15 || f5.varint !== 2) return void 0;
-  const parentTrajectoryId = parseUuidText(f1.bytes);
-  const parentConversationId = parseUuidText(f6.bytes);
-  const lastInheritedIdx = f2.varint;
-  if (!parentTrajectoryId || !parentConversationId) return void 0;
-  if (!Number.isSafeInteger(lastInheritedIdx) || lastInheritedIdx < 0 || lastInheritedIdx >= MAX_INHERITED_STEPS) {
-    return void 0;
-  }
-  return { parentConversationId, parentTrajectoryId, lastInheritedIdx };
-}
-function readStep(db, idx) {
-  const row = db.prepare("SELECT idx, step_type, status, metadata, step_payload FROM steps WHERE idx = ?").get(idx);
-  if (!row) return void 0;
-  const rowIdx = asInt(row.idx);
-  const stepType = asInt(row.step_type);
-  const status = asInt(row.status);
-  if (rowIdx === void 0 || stepType === void 0 || status === void 0) return void 0;
-  return {
-    idx: rowIdx,
-    stepType,
-    status,
-    metadata: asBuffer(row.metadata),
-    payload: asBuffer(row.step_payload)
-  };
-}
-function readProvenance(metadata) {
-  const f20s = parseProtoFields(metadata).filter((field) => field.num === 20);
-  if (f20s.length !== 1 || f20s[0].wire !== 2) return void 0;
-  const sub = parseProtoFields(f20s[0].bytes);
-  const f1 = singleField(sub, 1, 2);
-  const f2 = singleField(sub, 2, 0);
-  const f4 = singleField(sub, 4, 2);
-  if (!f1 || !f4 || f2 === void 0 && sub.some((field) => field.num === 2)) return void 0;
-  const trajectoryId = parseUuidText(f1.bytes);
-  const cascadeId = parseUuidText(f4.bytes);
-  const position = f2 ? f2.varint : 0;
-  if (!trajectoryId || !cascadeId) return void 0;
-  return { trajectoryId, cascadeId, position };
-}
-function sameStepBytes(a, b) {
-  return a.idx === b.idx && a.stepType === b.stepType && a.status === b.status && a.metadata.equals(b.metadata) && a.payload.equals(b.payload);
-}
-function verifyForkBoundary(store, layout) {
-  const childDb = openReadonlyConversationDb(layout.childDbPath);
-  let parentDb;
-  try {
-    const childMeta = readTrajectoryMeta(childDb);
-    if (!childMeta || childMeta.cascadeId !== layout.childId.toLowerCase()) return void 0;
-    const ref = readParentReference(childDb);
-    if (!ref) return void 0;
-    const parentCanonicalId = canonicalSessionId(store, ref.parentConversationId);
-    if (!parentCanonicalId || parentCanonicalId === layout.childId) return void 0;
-    const conversationsDir = fs10.realpathSync(path8.join(layout.profileRoot, "conversations"));
-    const parentDbPath = path8.join(conversationsDir, ref.parentConversationId.toLowerCase() + ".db");
-    if (!sameFilePath(fs10.realpathSync(parentDbPath), parentDbPath)) return void 0;
-    const parentStat = fs10.lstatSync(parentDbPath);
-    if (!parentStat.isFile() || parentStat.isSymbolicLink()) return void 0;
-    parentDb = openReadonlyConversationDb(parentDbPath);
-    const parentMeta = readTrajectoryMeta(parentDb);
-    if (!parentMeta || parentMeta.cascadeId !== ref.parentConversationId.toLowerCase() || parentMeta.trajectoryId !== ref.parentTrajectoryId || parentMeta.source !== childMeta.source || parentMeta.cascadeId === childMeta.cascadeId || parentMeta.trajectoryId === childMeta.trajectoryId) {
-      return void 0;
-    }
-    const boundary = ref.lastInheritedIdx + 1;
-    const childSteps = [];
-    let totalBytes = 0;
-    for (let idx = 0; idx <= boundary; idx++) {
-      const childStep = readStep(childDb, idx);
-      if (!childStep || childStep.idx !== idx) return void 0;
-      const provenance = readProvenance(childStep.metadata);
-      if (!provenance || provenance.position !== idx) return void 0;
-      if (idx < boundary) {
-        const parentStep = readStep(parentDb, idx);
-        if (!parentStep || !sameStepBytes(childStep, parentStep)) return void 0;
-        if (provenance.cascadeId === childMeta.cascadeId || provenance.trajectoryId === childMeta.trajectoryId) {
-          return void 0;
-        }
-        totalBytes += childStep.metadata.length + childStep.payload.length;
-        if (totalBytes > MAX_PREFIX_BYTES) return void 0;
-        const fromParent = provenance.cascadeId === parentMeta.cascadeId;
-        if (fromParent !== (provenance.trajectoryId === parentMeta.trajectoryId)) return void 0;
-        childSteps.push({
-          ...childStep,
-          ownerId: fromParent ? parentCanonicalId : provenance.cascadeId
-        });
-      } else {
-        if (provenance.trajectoryId !== childMeta.trajectoryId || provenance.cascadeId !== childMeta.cascadeId) {
-          return void 0;
-        }
-      }
-    }
-    return { parentId: parentCanonicalId, parentDbPath, boundary, prefixSteps: childSteps };
-  } finally {
-    try {
-      parentDb?.close();
-    } catch {
-    }
-    try {
-      childDb.close();
-    } catch {
-    }
-  }
-}
-function isArchiveRefId(refId) {
-  if (refId.length > 300 || refId === "fold:index" || refId.includes("\0")) return false;
-  const match = /^(ingress|cut|fold):(.+)$/.exec(refId);
-  if (!match?.[1] || !match[2]) return false;
-  return validArchiveId(match[1], match[2]) && !match[2].split("|").includes(".");
-}
-function parseMeta(raw) {
-  try {
-    const value = JSON.parse(raw);
-    return isRecord4(value) ? value : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function readVerifiedBlob(store, step, refId) {
-  const { ownerId } = step;
-  const raw = refId.startsWith("raw:");
-  if (!isArchiveRefId(raw ? "ingress:" + refId.slice(4) : refId)) return void 0;
-  try {
-    const blob = store.getScopedBlob(refId, ownerId, false);
-    if (!blob || blob.refId !== refId) return void 0;
-    const canonicalOwner = store.resolveCanonicalSessionId(ownerId);
-    if (store.resolveCanonicalSessionId(canonicalOwner) !== canonicalOwner || blob.conversationId !== canonicalOwner) {
-      return void 0;
-    }
-    if (!SHA256_RE.test(blob.sha256) || contentHash(blob.rawText) !== blob.sha256) return void 0;
-    if (Buffer.byteLength(blob.rawText, "utf8") !== blob.byteLen) return void 0;
-    const meta = parseMeta(blob.metaJson);
-    if (!meta) return void 0;
-    if (meta.target !== void 0 && meta.target !== refId) return void 0;
-    if (meta.sha256 !== void 0 && meta.sha256 !== blob.sha256) return void 0;
-    if (raw && (!isForkRawOriginal(blob, step.idx) || originalToolText(step) !== blob.rawText)) return void 0;
-    return { ownerId: canonicalOwner, sha256: blob.sha256, metaSha256: contentHash(blob.metaJson), kind: blob.kind, meta };
-  } catch {
-    return void 0;
-  }
-}
-function originalToolText(step) {
-  const payload = parseProtoFields(step.payload);
-  const result = singleField(payload, 140, 2);
-  if (!result || singleField(payload, 1, 0)?.varint !== TOOL_RESULT_STEP_TYPE) return;
-  const blocks = parseProtoFields(result.bytes).filter((field) => field.num === 2);
-  if (!blocks.length) return;
-  const texts = [];
-  for (const block of blocks) {
-    if (block.wire !== 2) return;
-    const text2 = singleField(parseProtoFields(block.bytes), 1, 2);
-    if (!text2) return;
-    const decoded = text2.bytes.toString("utf8");
-    if (!Buffer.from(decoded).equals(text2.bytes)) return;
-    texts.push(decoded);
-  }
-  return texts.join("\n");
-}
-function checkpointSummaryHash(step) {
-  if (step.status !== 3) return;
-  const payload = parseProtoFields(step.payload);
-  const checkpoint4 = singleField(payload, 30, 2);
-  if (!checkpoint4 || singleField(payload, 1, 0)?.varint !== CHECKPOINT_STEP_TYPE || singleField(payload, 4, 0)?.varint !== step.status) return;
-  const summary = singleField(parseProtoFields(checkpoint4.bytes), 5, 2)?.bytes;
-  if (!summary) return;
-  const text2 = summary.toString("utf8");
-  const body = /^<summary>([\s\S]+)<\/summary>$/.exec(text2.trim())?.[1]?.trim();
-  if (!body || !Buffer.from(text2).equals(summary)) return;
-  return contentHash(body);
-}
-function checkpointReceipt(store, step) {
-  let hash;
-  try {
-    hash = checkpointSummaryHash(step);
-  } catch {
-    return;
-  }
-  if (!hash) return;
-  const matches2 = store.updateCheckpoint(step.ownerId, (state) => state.officialBackups?.filter((row) => row?.responseSha256 === hash));
-  if (matches2?.length !== 1) return;
-  const entry = matches2[0];
-  if (typeof entry.sha256 !== "string" || entry.refId !== "cut:official_" + entry.sha256.slice(0, 24)) return;
-  const blob = store.getScopedBlob(entry.refId, step.ownerId, false);
-  if (!blob || blob.toolName !== "native-compaction" || blob.sha256 !== entry.sha256 || entry.target !== officialTargetFor(blob, hash)) return;
-  return { refId: entry.refId, target: entry.target };
-}
-function stepToolCallId(step) {
-  if (step.stepType !== TOOL_RESULT_STEP_TYPE) return void 0;
-  try {
-    const metaFields = parseProtoFields(step.metadata);
-    const f4 = singleField(metaFields, 4, 2);
-    if (!f4) return void 0;
-    const f4Fields = parseProtoFields(f4.bytes);
-    const callIdField = singleField(f4Fields, 1, 2);
-    if (!callIdField) return void 0;
-    const callId = callIdField.bytes.toString("utf8");
-    return callId && callIdField.bytes.length === Buffer.byteLength(callId, "utf8") ? callId : void 0;
-  } catch {
-    return void 0;
-  }
-}
-function stepResultTexts(step) {
-  try {
-    const payloadFields = parseProtoFields(step.payload);
-    const texts = [];
-    for (const typed of payloadFields.filter((field) => field.wire === 2)) {
-      const typedSub = parseProtoFields(typed.bytes);
-      for (const f2 of typedSub.filter((field) => field.num === 2 && field.wire === 2)) {
-        const blockFields = parseProtoFields(f2.bytes);
-        for (const f1 of blockFields.filter((field) => field.num === 1 && field.wire === 2)) {
-          texts.push(f1.bytes.toString("utf8"));
-        }
-      }
-    }
-    return texts;
-  } catch {
-    return [];
-  }
-}
-function matchesIngressText(checked, step, texts) {
-  if (checked.kind !== "ingress") return false;
-  const { meta } = checked;
-  if (meta.source !== void 0 && typeof meta.source !== "string") return false;
-  if (meta.source === "bridge") {
-    if (!Number.isSafeInteger(meta.resultFrom) || meta.resultFrom < 0) return false;
-  } else {
-    if (meta.stepIdx !== step.idx || meta.resultFrom !== step.idx) return false;
-  }
-  const preview = meta.preview;
-  const previewSha256 = meta.previewSha256;
-  if (typeof preview !== "string" || !preview || typeof previewSha256 !== "string" || !SHA256_RE.test(previewSha256)) {
-    return false;
-  }
-  if (contentHash(preview) !== previewSha256) return false;
-  return texts.includes(preview);
-}
-function matchesCutOrFoldText(refId, checked, texts, cutCards) {
-  if (refId.startsWith("ingress:") || !texts.length) return false;
-  const kind = refId.slice(0, refId.indexOf(":"));
-  if (checked.kind !== kind) return false;
-  for (const card of cutCards.get(refId) ?? []) {
-    if (card && texts.includes(card)) return true;
-  }
-  const catalog = checked.meta.catalog;
-  if (typeof catalog === "string" && catalog && texts.includes(catalog)) return true;
-  const preview = checked.meta.preview;
-  const previewSha256 = checked.meta.previewSha256;
-  if (typeof preview === "string" && preview && typeof previewSha256 === "string" && SHA256_RE.test(previewSha256) && contentHash(preview) === previewSha256 && texts.includes(preview)) {
-    return true;
-  }
-  return false;
-}
-function collectCutCards(store, ownerId) {
-  const map = /* @__PURE__ */ new Map();
-  try {
-    for (const cut of store.listCuts(ownerId)) {
-      if (typeof cut.cardText === "string" && cut.cardText) {
-        const refId = "cut:" + cut.cutId;
-        const list = map.get(refId) ?? [];
-        list.push(cut.cardText);
-        map.set(refId, list);
-      }
-    }
-  } catch {
-  }
-  return map;
-}
-function pointerRefsInTexts(texts) {
-  const refs = /* @__PURE__ */ new Set();
-  for (const text2 of texts) {
-    for (const match of text2.matchAll(/\[shadow:(cut|fold):([^\]\s"\\]+)\]/g)) {
-      const refId = `${match[1]}:${match[2]}`;
-      if (isArchiveRefId(refId)) refs.add(refId);
-    }
-    for (const match of text2.matchAll(/(?:^|[\s"'(→])((?:cut|fold):[A-Za-z0-9_@.-]+)/g)) {
-      if (isArchiveRefId(match[1])) refs.add(match[1]);
-    }
-  }
-  return [...refs];
-}
-function buildGrants(store, childId, boundaryInfo) {
-  const { parentId, boundary, prefixSteps } = boundaryInfo;
-  const byRef = /* @__PURE__ */ new Map();
-  const seen = /* @__PURE__ */ new Set();
-  const cardsByOwner = /* @__PURE__ */ new Map();
-  const grants = store.getForkLineage(parentId)?.grants ?? [];
-  const parentGrants = new Map(grants.map((grant) => [grant.refId, grant]));
-  for (const step of prefixSteps) {
-    if (step.idx >= boundary || step.ownerId === childId || step.stepType === USER_INPUT_STEP_TYPE) continue;
-    const callId = stepToolCallId(step);
-    const checkpoint4 = step.stepType === CHECKPOINT_STEP_TYPE;
-    const receipt = checkpoint4 ? checkpointReceipt(store, step) : void 0;
-    const texts = checkpoint4 ? [] : stepResultTexts(step);
-    const refs = receipt ? [receipt.refId] : pointerRefsInTexts(texts);
-    if (callId) refs.push("ingress:" + callId, "raw:" + callId);
-    for (const refId of refs) {
-      if (seen.has(refId)) {
-        byRef.delete(refId);
-        continue;
-      }
-      seen.add(refId);
-      const inherited = parentGrants.get(refId);
-      if (step.ownerId !== parentId && (inherited?.ownerId !== step.ownerId || inherited.step !== step.idx || inherited.officialTarget !== receipt?.target)) continue;
-      if (refId.startsWith("raw:") && byRef.has("ingress:" + callId)) continue;
-      const checked = readVerifiedBlob(store, step, refId);
-      if (!checked || checked.ownerId !== step.ownerId) continue;
-      if (step.ownerId !== parentId && (inherited?.sha256 !== checked.sha256 || inherited.metaSha256 !== checked.metaSha256)) continue;
-      if (receipt) {
-        if (checked.kind !== "cut" || checked.meta.officialBackup !== true) continue;
-      } else if (refId.startsWith("ingress:")) {
-        if (!matchesIngressText(checked, step, texts)) continue;
-      } else if (!refId.startsWith("raw:")) {
-        let cards = cardsByOwner.get(step.ownerId);
-        if (!cards) {
-          cards = collectCutCards(store, step.ownerId);
-          cardsByOwner.set(step.ownerId, cards);
-        }
-        if (!matchesCutOrFoldText(refId, checked, texts, cards)) continue;
-      }
-      byRef.set(refId, {
-        ownerId: checked.ownerId,
-        refId,
-        ...receipt && { officialTarget: receipt.target },
-        sha256: checked.sha256,
-        metaSha256: checked.metaSha256,
-        step: step.idx
-      });
-    }
-  }
-  return [...byRef.values()].sort((a, b) => a.step - b.step || a.refId.localeCompare(b.refId));
-}
-function needsOfficialCheck(store, childId, lineage) {
-  return !lineage.grants.some((grant) => grant.officialTarget) && !store.updateCheckpoint(childId, (state) => state.forkOfficialChecked);
-}
-function saveVerifiedLineage(store, profileRoot, childId, info, previous) {
-  const { parentId, boundary } = info;
-  if (previous && (previous.parentId !== parentId || previous.boundary !== boundary)) return false;
-  const checkpoints = info.prefixSteps.filter((step) => step.stepType === CHECKPOINT_STEP_TYPE);
-  if (checkpoints.some((step) => step.ownerId !== parentId)) {
-    const parent = store.getForkLineage(parentId);
-    if (parent && needsOfficialCheck(store, parentId, parent)) {
-      const verified = verifyForkBoundary(store, { profileRoot, childId: parentId, childDbPath: info.parentDbPath });
-      if (!verified || !saveVerifiedLineage(store, profileRoot, parentId, verified, parent)) return false;
-    }
-  }
-  const grants = previous ? [...previous.grants, ...buildGrants(store, childId, { ...info, prefixSteps: checkpoints })] : buildGrants(store, childId, info);
-  if (!store.saveForkLineage(childId, { parentId, boundary, grants }, Boolean(previous))) return false;
-  if (!grants.some((grant) => grant.officialTarget)) {
-    store.updateCheckpoint(childId, (state) => {
-      state.forkOfficialChecked = true;
-    });
-  }
-  return true;
-}
-function observeForkLineage(input, store, settings, event) {
-  try {
-    if (settings?.standDown || !isRecord4(input)) return;
-    const normalizedEvent = normalizeEventName(event);
-    if (!normalizedEvent || hasExplicitSubagentSignal(input)) return;
-    if (input.hookEventName !== void 0 && input.hookEventName !== null && input.hookEventName !== "") {
-      const inputEvent = normalizeEventName(input.hookEventName);
-      if (!inputEvent || inputEvent !== normalizedEvent) return;
-    }
-    const layout = resolveConversationLayout(store, input);
-    if (!layout) return;
-    const previous = store.getForkLineage(layout.childId);
-    if (previous && !needsOfficialCheck(store, layout.childId, previous)) return;
-    const boundaryInfo = verifyForkBoundary(store, layout);
-    if (!boundaryInfo) return;
-    for (const key of ["parentConversationId", "parent_conversation_id"]) {
-      if (input[key] !== void 0 && canonicalSessionId(store, input[key]) !== boundaryInfo.parentId) return;
-    }
-    saveVerifiedLineage(store, layout.profileRoot, layout.childId, boundaryInfo, previous);
-  } catch {
-  }
 }
 
 // src/host/first-step.ts
@@ -25787,7 +25867,7 @@ function committedSpanHash(contents, start2, end, receipt = end) {
   if (first < 0 || last < first) {
     const span = contents.slice(start2, end + 1);
     const before = predecessorHash2(contents, start2, prefix.map(fingerprintContent));
-    return ["v2", span.length, before, computeCutSpanHash(span, true)].join(":");
+    return ["v2", span.length, before, computeCutSpanHash(span.map(normalizeContentForFingerprint), true)].join(":");
   }
   const hash = contentHash([first, last, ...fingerprints].join(","));
   return ["v3", first, last, positions2.length, hash].join(":");
@@ -26116,6 +26196,18 @@ function selectNewestGeminiChunk(working, options) {
     if (options.diagnostics) options.diagnostics.subReason = "mixed-tool-response";
     return null;
   }
+  return {
+    ...archiveSpan(working, restored, projection.pairing, key, startIdx, endIdx),
+    tokens: selected.tokens,
+    after: selected.after,
+    keptTokens: selected.keptTokens,
+    prefix: selected.prefix,
+    card: selected.card,
+    pointerOnly: Boolean(selected.pointerOnly),
+    todoSplit: Boolean(selected[TODO_SPLIT])
+  };
+}
+function archiveSpan(working, restored, pairing, key, startIdx, endIdx) {
   const toolNames = /* @__PURE__ */ new Set();
   const toolMessages = [];
   let hasError = false;
@@ -26128,7 +26220,7 @@ function selectNewestGeminiChunk(working, options) {
         const failed = isToolFailure(text2, isGeminiToolError(p.functionResponse.response));
         if (failed) hasError = true;
         toolNames.add(p.functionResponse.name);
-        const call = projection.pairing.responseCallByPart.get(idx + ":" + partIndex);
+        const call = pairing.responseCallByPart.get(idx + ":" + partIndex);
         if (!call?.originalId) continue;
         const issued = working[call.index].parts.find((part) => part.functionCall?.id?.trim() === call.originalId)?.functionCall;
         const missingRaw = hasPruneMarker(text2);
@@ -26145,25 +26237,40 @@ function selectNewestGeminiChunk(working, options) {
   }
   const cutSpanHash = committedSpanHash(working, startIdx, endIdx);
   const cutId = `c_${contentHash(JSON.stringify([key, cutSpanHash])).slice(0, 12)}`;
-  const reminders = cutSpanHash.startsWith("v3:") ? spanSlice.filter(isFoldReminder) : [];
+  const reminders = cutSpanHash.startsWith("v3:") ? working.slice(startIdx, endIdx + 1).filter(isFoldReminder) : [];
   return {
     startIdx,
     endIdx,
     backupSpan: restored.slice(startIdx, endIdx + 1),
-    tokens: selected.tokens,
-    after: selected.after,
-    keptTokens: selected.keptTokens,
-    prefix: selected.prefix,
-    card: selected.card,
     cutId,
     cutSpanHash,
     reminders,
-    pointerOnly: Boolean(selected.pointerOnly),
-    todoSplit: Boolean(selected[TODO_SPLIT]),
     toolNames: [...toolNames],
     hasError,
     toolMessages
   };
+}
+function recoverableTools(working, keepRounds) {
+  const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
+  const tools2 = groups.filter((group) => group.kind === "work" && group.tool);
+  const ranges2 = [];
+  for (const group of tools2.slice(0, -Math.max(1, keepRounds))) {
+    const { startIdx: start2, endIdx: end } = group;
+    if (!group.complete || start2 >= end || group.messages.some((message) => message.isError)) continue;
+    const span = working.slice(start2, end + 1);
+    if (span.some((m) => m.interrupted || isMixedToolResponse(m) || isCheckpointMessage(m).isCheckpoint)) continue;
+    if (span[0].parts.some((part) => part.functionCall ? !part.functionCall.id || isSpineContextTool(part.functionCall.name) : typeof part.text !== "string" || !part.thought && !!part.text.trim())) continue;
+    const receipts = span.slice(1).flatMap((message) => message.parts);
+    if (receipts.length !== group.toolCallCount || receipts.some((part) => {
+      const result = part.functionResponse;
+      const body = result?.response;
+      return !result?.id || !body || "parts" in result || "parts" in body || "inlineData" in body || "fileData" in body || "inlineData" in part || "fileData" in part;
+    })) continue;
+    const previous = ranges2.at(-1);
+    if (previous && previous.end + 1 === start2) previous.end = end;
+    else ranges2.push({ start: start2, end });
+  }
+  return ranges2;
 }
 function replayFirstStepPrefix(working, commit2) {
   if (!commit2) return false;
@@ -26184,7 +26291,7 @@ function locateCommittedSpan(working, fps, cut, format = currentFormat) {
     const startIdx = positions2[start2];
     const endIdx = positions2[end];
     if (positions2[start2 - 1] === startIdx || positions2[end + 1] === endIdx || positions2[count2 - 1] === positions2[count2] || contentHash([start2, end, ...fingerprints.slice(0, count2)].join(",")) !== binding[4]) return;
-    return { startIdx, endIdx };
+    return { startIdx, endIdx, through: positions2[count2 - 1] };
   }
   const bound = binding[0] === "v2";
   function startFor(end) {
@@ -26192,7 +26299,9 @@ function locateCommittedSpan(working, fps, cut, format = currentFormat) {
     if (bound) {
       const start2 = end + 1 - Number(binding[1]);
       if (start2 < 0 || start2 > end || fps[start2] !== cut.startMsgFp || predecessorHash2(working, start2, fps, format.isHost) !== binding[2]) return -1;
-      return computeCutSpanHash(working.slice(start2, end + 1), true) === binding[3] ? start2 : -1;
+      const span = working.slice(start2, end + 1);
+      const boundSpan = format === rawFormat ? span : span.map(normalizeContentForFingerprint);
+      return computeCutSpanHash(boundSpan, true) === binding[3] ? start2 : -1;
     }
     for (let i = end; i >= 0; i--) {
       if (fps[i] === cut.startMsgFp && computeCutSpanHash(working.slice(i, end + 1)) === cut.cutSpanHash && !working.slice(0, i).some((msg) => isCheckpointMessage(msg).native)) return i;
@@ -26200,17 +26309,60 @@ function locateCommittedSpan(working, fps, cut, format = currentFormat) {
     return -1;
   }
   const preferred = startFor(cut.stepEndSeq);
-  if (preferred >= 0) return { startIdx: preferred, endIdx: cut.stepEndSeq };
+  if (preferred >= 0) return { startIdx: preferred, endIdx: cut.stepEndSeq, through: cut.stepEndSeq };
   let found;
   for (let endIdx = 0; endIdx < fps.length; endIdx++) {
     const startIdx = startFor(endIdx);
     if (startIdx < 0) continue;
     if (found) return void 0;
-    found = { startIdx, endIdx };
+    found = { startIdx, endIdx, through: endIdx };
   }
   return found;
 }
-function replayCommittedCuts(working, priorCuts, savings, evidence) {
+function replayCommittedCuts(working, store, conversationKey, savings, evidence) {
+  let inherited = 0;
+  const own = store.listCuts(conversationKey);
+  const fork = forkReplay(store, conversationKey);
+  if (!fork && !own.length) return 0;
+  const bindings3 = store.updateCheckpoint(conversationKey, (state) => state.replayBindings) ?? {};
+  const learned = {};
+  if (fork) {
+    const { positions: positions2 } = foldEvents(working, working.map(fingerprintContent));
+    const sharedEvents = Math.min(fork.events, positions2.length);
+    const end = positions2[sharedEvents - 1];
+    if (end !== void 0 && positions2[sharedEvents] !== end) {
+      const shared = working.slice(0, end + 1);
+      const previous = store.updateCheckpoint(fork.parentId, (state) => state.replayBindings);
+      const accepted = [];
+      const count2 = replayLedger(
+        shared,
+        fork.cuts,
+        { ...previous, ...bindings3 },
+        learned,
+        void 0,
+        void 0,
+        (cut, ref) => {
+          if (!fork.authorize(cut, ref)) return false;
+          accepted.push(cut);
+          return true;
+        }
+      );
+      if (count2 && fork.commit()) {
+        working.splice(0, end + 1, ...shared);
+        for (const cut of accepted) savings?.cut(cut);
+        inherited = count2;
+      }
+    }
+  }
+  const applied = replayLedger(working, own, bindings3, learned, savings, evidence);
+  if (Object.keys(learned).length) {
+    store.updateCheckpoint(conversationKey, (state) => {
+      state.replayBindings = { ...state.replayBindings, ...learned };
+    });
+  }
+  return inherited + applied;
+}
+function replayLedger(working, priorCuts, bindings3, learned, savings, evidence, authorize) {
   if (!priorCuts.length) return 0;
   let replayedCuts = 0;
   const fps = working.map(fingerprintContent);
@@ -26227,10 +26379,16 @@ function replayCommittedCuts(working, priorCuts, savings, evidence) {
       modern ? fps : legacyFps ??= working.map(legacyFingerprint),
       cut
     );
+    const verified = bindings3[cut.cutSpanHash];
+    if (!location3 && modern && verified?.startsWith("v3:")) {
+      location3 = locateCommittedSpan(working, fps, { ...cut, cutSpanHash: verified });
+    }
+    let matchedRaw = false;
     if (!location3 && modern) {
       rawFps ??= working.map(rawFingerprintContent);
       if (rawFps.some((fp, i) => fp !== fps[i])) {
         location3 = locateCommittedSpan(working, rawFps, cut, rawFormat);
+        matchedRaw = !!location3;
       }
     }
     if (!location3) continue;
@@ -26238,6 +26396,11 @@ function replayCommittedCuts(working, priorCuts, savings, evidence) {
     const targetSpan = working.slice(startIdx, endIdx + 1);
     const append = cut.triggerType === "stage-fold" && cut.cutId.includes("_append_");
     if (!append && targetSpan.some(isMixedToolResponse)) continue;
+    if (authorize && (!id || !authorize(cut, (cut.triggerType === "stage-fold" ? "fold:" : "cut:") + id))) continue;
+    if (matchedRaw && (cut.triggerType !== "stage-fold" || cut.cutSpanHash.startsWith("v3:"))) {
+      const normalized = committedSpanHash(working, startIdx, endIdx, location3.through);
+      if (normalized.startsWith("v3:")) learned[cut.cutSpanHash] = normalized;
+    }
     const replacement = buildReplacementMessages(targetSpan, cut.cardText);
     legacyFps = void 0;
     if (append) {
@@ -26336,6 +26499,9 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     if (sessionAttachment(store, conversationKey) !== attachment) throw Error("Superseded Bridge attachment");
   }
   const previousAttachment = auxiliary ? void 0 : recordL3Diagnostics(store, conversationKey, { requests: 1 }, attachment);
+  if (!auxiliary && codeAssist && mode === "bridge") {
+    observeBridgeFork(store, conversationKey);
+  }
   const handoff = previousAttachment === "hook" || previousAttachment === "direct";
   if (previousAttachment && (paused2 || !handoff)) {
     penro.grant = null;
@@ -26380,7 +26546,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     }
     const previewed2 = applyBridgeIngress(working2, sess, settings, store, void 0, void 0, savings);
     if (savings && (previewed2 || tagged)) savings.beforeHistory = headerTokens + surfaceTokens(working2);
-    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working2, store.listCuts(conversationKey), savings);
+    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working2, store, conversationKey, savings);
     if (accepted) {
       const prepared = replayedCuts2 ? projectionKey(working2, working2.map(fingerprintContent)) : alternate2;
       penro.observedProjection = prepared ? { submitted: submitted2, prepared } : void 0;
@@ -26603,7 +26769,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     const previewed2 = applyBridgeIngress(working, sess, settings, store, void 0, void 0, savings);
     if (savings && previewed2) savings.beforeHistory = baseTokens + surfaceTokens(working);
     const evidence2 = trackReplacements(working, conversationKey);
-    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence2);
+    const replayedCuts2 = guard2 ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence2);
     const afterTokens = baseTokens + surfaceTokens(working);
     penro.wireFingerprint = wireFingerprint;
     penro.meteredRequest = {
@@ -26659,7 +26825,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const captured2 = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured2);
   const evidence = trackReplacements(working, conversationKey);
-  const replayedCuts = guard2 ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence);
+  const replayedCuts = guard2 ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence);
   let stageFoldsBound = 0;
   if (!guard2 && settings.stageFold) {
     const beforeFold = surfaceTokens(working);
@@ -26676,11 +26842,65 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   const completedTurn = !isMidTurn && boundary.role === "model" && !hasFunctionCall(boundary) && !hasFunctionResponse3(boundary) && boundary.interrupted !== true;
   let currentTokens = baseTokens + surfaceTokens(working);
   if (stageFoldsBound > 0) sess.lastFoldTokensEst = currentTokens + surfaceTokens(trailing);
-  const finalizeAndMaybeAttachFoldNotice = (newCuts, skipReason) => {
+  const outputReserve = env.maxOutputTokens && env.maxOutputTokens < contextWindow ? env.maxOutputTokens : 0;
+  const inputLimit = contextWindow - outputReserve;
+  const canRecover = settings.localCut && settings.auto !== false && !guard2 && (!isMidTurn || settings.midTurnCut) && !settings.bigGateExplicit;
+  function recoverHistory(rejected) {
+    if (!canRecover || penro.appendOnly || !rejected && currentTokens < inputLimit) return 0;
+    const active2 = effectiveSessionSettings(settings, conversationKey);
+    if (paused(active2) || !active2.localCut || active2.standDown) return 0;
+    const ranges2 = recoverableTools(working, settings.keepRounds);
+    if (!ranges2.length) return 0;
+    const restored = restoreSummaryHistory(working, store, sess);
+    const pairing = pairToolResponses(working);
+    const beforeRecovery = currentTokens;
+    let recovered = 0;
+    for (const { start: start2, end: end2 } of ranges2.reverse()) {
+      signal?.throwIfAborted();
+      const span = archiveSpan(working, restored, pairing, conversationKey, start2, end2);
+      if (!span.toolMessages.length || span.hasError || span.toolMessages.some((m) => m.missingRaw)) continue;
+      const pointers = checkpointPointers(span.cutId, span.toolMessages);
+      const framedText = [CHECKPOINT_PREAMBLE, "", MARK2, pointers.text].join("\n");
+      const replacementMsgs = buildReplacementMessages(span.backupSpan, framedText);
+      const tokens = surfaceTokens(working.slice(start2, end2 + 1));
+      const saved = tokens - surfaceTokens(replacementMsgs);
+      if (saved <= 0) continue;
+      const rewrite2 = surfaceTokens(working.slice(end2 + 1)) + tokens - saved;
+      const result = writeChunk(
+        { ...span, tokens, saved, rewrite: rewrite2, pointerOnly: true, framedText, replacementMsgs },
+        isMidTurn ? "mid-turn" : "turn-end"
+      );
+      if (!result.ok) continue;
+      recovered++;
+      if (penro.appendOnly || !rejected && currentTokens < Math.min(inputLimit, penro.usableWindow)) break;
+    }
+    if (recovered) {
+      logSpineDecisionJsonl(settings.shadowDir, {
+        conversationKey,
+        phase: "cut",
+        result: "committed",
+        reason: "context-overflow-recovery",
+        tokensBefore: beforeRecovery,
+        tokensAfter: currentTokens,
+        saved: beforeRecovery - currentTokens
+      });
+    }
+    return recovered;
+  }
+  const finalizeAndMaybeAttachFoldNotice = (newCuts, skipReason, retryCuts = 0) => {
     checkAttachment();
-    if (completedTurn && !guard2 && settings.localCut) sess.prevMeasuredTokens = currentTokens;
-    if (trailing.length) working = working.concat(trailing);
-    const afterCutTokens = currentTokens + surfaceTokens(trailing);
+    if (!retryCuts && trailing.length) {
+      working = working.concat(trailing);
+      currentTokens += surfaceTokens(trailing);
+    }
+    const recovered = retryCuts || recoverHistory(false);
+    if (recovered) {
+      newCuts += recovered;
+      skipReason = void 0;
+      if (savings) savings.noticeTokens = 0;
+    }
+    if (completedTurn && !guard2 && settings.localCut) sess.prevMeasuredTokens = currentTokens - surfaceTokens(trailing);
+    const afterCutTokens = currentTokens;
     sess.totalTokensEst = afterCutTokens;
     const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
     evidence?.bind(working, groups);
@@ -26690,14 +26910,14 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     let outgoingContents = working;
     let stageFoldNoticeAttached = false;
     const diagnostics = { evaluations: 0 };
-    const noticeXml = generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
+    const noticeXml = recovered ? void 0 : generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
     if (noticeXml && !isPluginNotice(working.at(-1))) {
       outgoingContents = [...working, { role: "user", parts: [{ text: noticeXml }] }];
       if (savings) savings.noticeTokens = estimateContentTokens(outgoingContents.at(-1));
       sess.lastFoldNoticeStep = sess.stepCountEst;
       stageFoldNoticeAttached = true;
     }
-    if (diagnostics.evaluations || stageFoldNoticeAttached || stageFoldsBound) {
+    if (!retryCuts && (diagnostics.evaluations || stageFoldNoticeAttached || stageFoldsBound)) {
       recordL3Diagnostics(store, conversationKey, {
         evaluations: diagnostics.evaluations,
         notices: Number(stageFoldNoticeAttached),
@@ -26715,8 +26935,18 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     };
     sess.penroStateJson = serializePenroRuntime(penro, activeModel);
     store.upsertSessionState(sess);
+    const retryHistory = !retryCuts && mode === "bridge" && canRecover && !penro.appendOnly && working.some(hasFunctionResponse3) ? () => {
+      signal?.throwIfAborted();
+      checkAttachment();
+      const current4 = store.getSessionState(conversationKey, settings.mode);
+      if (current4.penroStateJson !== sess.penroStateJson || current4.surfaceGroupsJson !== sess.surfaceGroupsJson) return;
+      const cuts = recoverHistory(true);
+      if (!cuts || currentTokens >= afterCutTokens) return;
+      return finalizeAndMaybeAttachFoldNotice(newCuts, skipReason, cuts);
+    } : void 0;
     return {
       payload: replacePayloadContents(payload, env.isCodeAssistV1Internal, outgoingContents),
+      retryHistory,
       firstStepInstructions,
       requestFingerprint: wireFingerprint,
       conversationKey,
@@ -26754,7 +26984,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     return finalizeAndMaybeAttachFoldNotice(0, "mid-turn-disabled");
   }
   const restoreOriginals = (contents) => restoreSummaryHistory(contents, store, sess);
-  const writeChunk = (chunk, trigger) => {
+  function writeChunk(chunk, trigger) {
     const startMsgFp = fingerprintContent(working[chunk.startIdx]);
     const endMsgFp = fingerprintContent(working[chunk.endIdx]);
     const { cutId, cutSpanHash, saved, rewrite: rewrite2 } = chunk;
@@ -26869,7 +27099,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     sess.lastCutStep = sess.stepCountEst;
     sess.lastCutTokensEst = currentTokens;
     return { ok: true, saved, rewrite: rewrite2 };
-  };
+  }
   const outcome = runDshMaintenance({
     synchronous: mode !== "bridge",
     working,
@@ -26904,15 +27134,15 @@ import { spawnSync } from "node:child_process";
 import { randomUUID as randomUUID7 } from "node:crypto";
 import fs12 from "node:fs";
 import http from "node:http";
-import os4 from "node:os";
+import os5 from "node:os";
 import path11 from "node:path";
 
 // src/bridge/ide-settings.ts
 import fs11 from "node:fs";
-import os3 from "node:os";
+import os4 from "node:os";
 import path9 from "node:path";
 function ideSettingsPaths() {
-  const home = os3.homedir();
+  const home = os4.homedir();
   const root2 = process.platform === "win32" ? process.env.APPDATA || path9.join(home, "AppData", "Roaming") : process.platform === "darwin" ? path9.join(home, "Library", "Application Support") : process.env.XDG_CONFIG_HOME || path9.join(home, ".config");
   return ["Antigravity IDE", "Antigravity", path9.join("Google", "Antigravity")].map((name) => path9.join(root2, name, "User", "settings.json"));
 }
@@ -27434,7 +27664,7 @@ function removeLegacyFiles(dir, backup) {
   const port = bridgeUrl.slice(bridgeUrl.lastIndexOf(":") + 1);
   const bundle = resolveInstalledBundlePath();
   if (process.platform === "win32") {
-    const local = process.env.LOCALAPPDATA || path11.join(os4.homedir(), "AppData", "Local");
+    const local = process.env.LOCALAPPDATA || path11.join(os5.homedir(), "AppData", "Local");
     const exe = path11.join(local, "Programs", "Antigravity", "Antigravity.exe");
     const desktop2 = path11.join(dir, "launch-antigravity-desktop.cmd");
     if (backup.desktopLauncherFile === desktop2) {
@@ -27450,7 +27680,7 @@ function removeLegacyFiles(dir, backup) {
         ""
       ].join("\r\n"));
     }
-    const root2 = process.env.APPDATA || path11.join(os4.homedir(), "AppData", "Roaming");
+    const root2 = process.env.APPDATA || path11.join(os5.homedir(), "AppData", "Roaming");
     const startup = path11.join(root2, "Microsoft", "Windows", "Start Menu", "Programs", "Startup", "agy-live-compact-bridge.vbs");
     return backup.autostartFile === startup && removeExact(startup, [
       'Set WshShell = CreateObject("WScript.Shell")',
@@ -27475,7 +27705,7 @@ function removeLegacyFiles(dir, backup) {
     ].join("\n"));
   }
   if (process.platform !== "darwin") return false;
-  const plist = path11.join(os4.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
+  const plist = path11.join(os5.homedir(), "Library", "LaunchAgents", "com.agy.live-compact.bridge.plist");
   return backup.autostartFile === plist && removeExact(plist, [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
@@ -28945,7 +29175,7 @@ import { randomUUID as randomUUID13 } from "node:crypto";
 import { randomUUID as randomUUID11 } from "node:crypto";
 import { spawn as spawn4 } from "node:child_process";
 import fs17 from "node:fs";
-import os7 from "node:os";
+import os8 from "node:os";
 import path16 from "node:path";
 import { setTimeout as delay4 } from "node:timers/promises";
 
@@ -28954,10 +29184,10 @@ import { randomInt, randomUUID as randomUUID8 } from "node:crypto";
 import { once } from "node:events";
 import { lstatSync as lstatSync3, mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import net2 from "node:net";
-import os5 from "node:os";
+import os6 from "node:os";
 import path13 from "node:path";
 function privateWorkerChannel() {
-  const directory4 = process.platform === "win32" ? void 0 : mkdtempSync(path13.join(os5.tmpdir(), "agy-"));
+  const directory4 = process.platform === "win32" ? void 0 : mkdtempSync(path13.join(os6.tmpdir(), "agy-"));
   const socketPath = directory4 ? path13.join(directory4, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID8();
   return {
     socketPath,
@@ -29670,7 +29900,10 @@ async function openGenerationPlanner(initialSettings, instance, onLease, onRelea
       );
       entry.controller.signal.throwIfAborted();
       if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
-      if (settings.maxOverflowRetries !== 0) entry.retry = outcome.retrySummary;
+      if (settings.maxOverflowRetries !== 0) {
+        entry.retry = outcome.retrySummary;
+        entry.history = outcome.retryHistory;
+      }
       if (outcome.checkpointId || !outcome.thunderMode && outcome.requestFingerprint) {
         const key = (outcome.checkpointId ? "checkpoint:" : "generation:") + outcome.conversationKey;
         const previous = observations.get(key);
@@ -29714,22 +29947,31 @@ async function openGenerationPlanner(initialSettings, instance, onLease, onRelea
           ...outcome.skipReason ? { "x-spine-skip-reason": outcome.skipReason } : {}
         },
         observe: !!entry.context,
-        retry: !!entry.retry
+        retry: entry.retry ? "summary" : entry.history ? "history" : false
       };
     },
     async retry(id, failure2) {
       const entry = pending2.get(id);
-      if (!entry?.retry) return;
+      if (!entry || !entry.retry && !entry.history) return;
+      if (entry.history && ![400, 413, 422].includes(failure2.status ?? 0)) return;
       const body = JSON.parse(decode(failure2));
       const error = body.error ?? body;
       const cancelled = body.interrupted === true || error.interrupted === true || [error.code, error.status, error.name].some((value) => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
-      if (cancelled || !officialSummaryOverflow(error)) return;
-      const retry = entry.retry;
+      if (entry.history && (error.status === "RESOURCE_EXHAUSTED" || Number(error.code) === 429)) return;
+      const geminiLimit = /input token count\b.{0,80}\bexceeds the maximum number of tokens allowed/i.test(String(error.message ?? ""));
+      if (cancelled || !officialSummaryOverflow(error) && !geminiLimit) return;
+      const history = entry.history;
+      const retry = history ?? entry.retry;
       entry.retry = void 0;
+      entry.history = void 0;
       const shorter = retry();
-      if (shorter.afterTokens >= shorter.beforeTokens) return;
-      entry.context?.savings.measure(shorter.beforeTokens, shorter.afterTokens, true);
-      return { body: Buffer.from(JSON.stringify(shorter.payload), "utf8"), afterTokens: shorter.afterTokens };
+      if (!shorter || shorter.afterTokens >= shorter.beforeTokens) return;
+      entry.context?.savings.measure(shorter.beforeTokens, shorter.afterTokens, !history);
+      return {
+        body: Buffer.from(JSON.stringify(shorter.payload), "utf8"),
+        afterTokens: shorter.afterTokens,
+        ...history && { historyCuts: shorter.newCuts }
+      };
     },
     finish,
     async stats(settings) {
@@ -29894,7 +30136,7 @@ function isGenerateModelCall(method, reqUrl) {
   return /:(?:generateContent|streamGenerateContent)$/.test(reqUrl.split("?", 1)[0]);
 }
 var MAX_USAGE_TAP_BYTES = 4 * 1024 * 1024;
-function inspectSummaryError(upstream, response, headers, retry) {
+function inspectOverflowError(upstream, response, headers, retry) {
   const chunks = [];
   let size = 0;
   const status = upstream.statusCode ?? 400;
@@ -30055,20 +30297,24 @@ async function startSpineBridge(opts = {}) {
           ...upstreamRes.headers,
           ...extraRespHeaders
         };
-        const retry = params.retrySummary;
+        const retry = params.retry;
         const status = upstreamRes.statusCode ?? 200;
         const stream = upstreamRes.headers["content-type"]?.toLowerCase().includes("text/event-stream");
-        if (retry && !stream && status >= 400 && status < 600 && status !== 499) {
-          inspectSummaryError(upstreamRes, res, respHeaders, async (failure2) => {
-            const shorter = await planner.retry(retry, failure2);
+        if (retry && !stream && status >= 400 && status < 600 && status !== 499 && (retry.kind === "summary" || [400, 413, 422].includes(status))) {
+          inspectOverflowError(upstreamRes, res, respHeaders, async (failure2) => {
+            const shorter = await planner.retry(retry.id, { ...failure2, status });
             if (!shorter || res.destroyed || res.writableEnded) return false;
             forwardUpstream({
               ...params,
-              retrySummary: void 0,
+              retry: void 0,
               forwardBody: Buffer.from(shorter.body),
               extraRespHeaders: {
                 ...extraRespHeaders,
-                "x-spine-skip-reason": "native-summary-overflow-retry",
+                "x-spine-skip-reason": shorter.historyCuts === void 0 ? "native-summary-overflow-retry" : "context-overflow-retry",
+                ...shorter.historyCuts !== void 0 && {
+                  "x-spine-cuts-new": String(shorter.historyCuts),
+                  "x-spine-fold-notice": "0"
+                },
                 "x-spine-tokens-after": String(shorter.afterTokens)
               }
             });
@@ -30293,7 +30539,7 @@ async function startSpineBridge(opts = {}) {
       let bodyWasRewritten = false;
       let extraRespHeaders = {};
       let usageTapContext;
-      let retrySummary;
+      let retry;
       let originalJsonBytes;
       if (generation && rawBody.length > 0 && allowRewrite()) {
         const settle = () => {
@@ -30317,7 +30563,7 @@ async function startSpineBridge(opts = {}) {
           }
           originalJsonBytes = plan.originalJsonBytes;
           extraRespHeaders = plan.headers;
-          if (plan.retry) retrySummary = id;
+          if (plan.retry) retry = { id, kind: plan.retry };
           if (plan.observe) usageTapContext = {};
         } catch {
         }
@@ -30338,7 +30584,7 @@ async function startSpineBridge(opts = {}) {
           originalJsonBytes,
           extraRespHeaders,
           usageTapContext,
-          retrySummary
+          retry
         });
       } catch {
         failRequest(res, "INVALID_BRIDGE_ROUTE");
@@ -30908,7 +31154,7 @@ import { execFile, spawn as spawn2 } from "node:child_process";
 import { createHash as createHash11 } from "node:crypto";
 import { once as once3 } from "node:events";
 import fs16 from "node:fs";
-import os6 from "node:os";
+import os7 from "node:os";
 import path14 from "node:path";
 import { promisify } from "node:util";
 var unit = "agy-live-compact-bridge.service";
@@ -30916,7 +31162,7 @@ var systemctl = "/usr/bin/systemctl";
 var run = promisify(execFile);
 function configDirectory() {
   const root2 = process.env.XDG_CONFIG_HOME;
-  return root2 && path14.isAbsolute(root2) ? path14.resolve(root2) : path14.join(os6.homedir(), ".config");
+  return root2 && path14.isAbsolute(root2) ? path14.resolve(root2) : path14.join(os7.homedir(), ".config");
 }
 async function manager(...args) {
   const result = await run(systemctl, ["--user", "--no-pager", ...args], {
@@ -30938,7 +31184,7 @@ async function linuxRegistration() {
   } catch (error) {
     const runtime = process.env.XDG_RUNTIME_DIR;
     if (runtime && fs16.existsSync(path14.join(runtime, "systemd/private"))) throw error;
-    const profile = path14.join(os6.homedir(), ".profile");
+    const profile = path14.join(os7.homedir(), ".profile");
     return { manager: "xdg", config, createdProfile: !fs16.lstatSync(profile, { throwIfNoEntry: false }) };
   }
 }
@@ -30993,7 +31239,7 @@ function registration(spec) {
     ""
   ].join("\n");
   const wants = desktop ? void 0 : path14.join(config, "systemd", "user", "default.target.wants", unit);
-  const routeFile = desktop ? path14.join(os6.homedir(), ".profile") : path14.join(config, "environment.d", "80-agy-live-compact-bridge.conf");
+  const routeFile = desktop ? path14.join(os7.homedir(), ".profile") : path14.join(config, "environment.d", "80-agy-live-compact-bridge.conf");
   const installed2 = "'" + bundle.replaceAll("'", "'\\''") + "'";
   const route = desktop ? [
     "",
@@ -31663,7 +31909,7 @@ function installed(bundle) {
 }
 function canConfigureStartup(settings) {
   if (!supportsStartup || clientScope()) return false;
-  const home = process.env.GEMINI_HOME || path16.join(os7.homedir(), ".gemini");
+  const home = process.env.GEMINI_HOME || path16.join(os8.homedir(), ".gemini");
   const bundle = resolveInstalledBundlePath();
   return path16.relative(home, installationHome(bundle)) === "" && path16.isAbsolute(settings.shadowDir) && installed(bundle);
 }
@@ -40863,7 +41109,7 @@ async function main() {
     const root2 = path19.dirname(path19.dirname(fileURLToPath4(import.meta.url)));
     if (process.platform === "win32" && path19.relative(root2, process.cwd()) === "") {
       process.env.SPINE_SHADOW_DIR = path19.resolve(settings.shadowDir);
-      process.chdir(os8.tmpdir());
+      process.chdir(os9.tmpdir());
     }
     await runMcpServer(startMcpBridge(settings));
     return;

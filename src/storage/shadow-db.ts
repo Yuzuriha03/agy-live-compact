@@ -364,7 +364,7 @@ export interface ISpineStore {
   recentArchivePointers(id: string): ArchivePointer[];
   updateCheckpoint<T>(id: string, update: (state: CheckpointState) => T): T;
   getForkLineage(childId: string): ForkLineage | undefined;
-  saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial?: boolean): boolean;
+  saveForkLineage(childId: string, lineage: ForkLineage, backfill?: boolean | "replay"): boolean;
   getInheritedBlob(childId: string, refId: string): ShadowBlobRecord | undefined;
   findConversationByRef(refId: string): string | undefined;
   getScopedBlob(refId: string, conversationId: string, countRecall?: boolean): ShadowBlobRecord | undefined;
@@ -586,9 +586,17 @@ function sameForkLineage(a: ForkLineage, b: ForkLineage): boolean {
 
 // v1.3.2 recorded the fork boundary and ordinary grants, but had no field
 // for official backups. A backfill can only append that missing class once.
-function canBackfillOfficial(existing: ForkLineage, next: ForkLineage) {
-  return next.grants.length > existing.grants.length &&
-    sameForkLineage(existing, { ...next, grants: next.grants.filter(grant => !grant.officialTarget) });
+function canBackfill(existing: ForkLineage, next: ForkLineage, mode: true | "replay") {
+  if (next.grants.length <= existing.grants.length) return false;
+  if (mode === true) {
+    return sameForkLineage(existing, { ...next, grants: next.grants.filter(grant => !grant.officialTarget) });
+  }
+  // Bridge can add only the archive of a verified wire replacement. Keep
+  // every grant (including its original digest) and the fork boundary fixed.
+  const count = existing.grants.length;
+  return sameForkLineage(existing, { ...next, grants: next.grants.slice(0, count) }) &&
+    next.grants.slice(count).every(grant => !grant.officialTarget &&
+      (grant.refId.startsWith("fold:") || grant.refId.startsWith("cut:c_")));
 }
 
 type ForkLineageLookup = (canonicalId: string) => ForkLineage | undefined;
@@ -1288,7 +1296,7 @@ class SqliteSpineStore implements ISpineStore {
     }
   }
 
-  public saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial = false): boolean {
+  public saveForkLineage(childId: string, lineage: ForkLineage, backfill: boolean | "replay" = false): boolean {
     try {
       return this.inTransaction(() => {
         const canonicalizer = createForkCanonicalResolver(this);
@@ -1306,17 +1314,17 @@ class SqliteSpineStore implements ISpineStore {
           });
           if (!existing) return false;
           if (sameForkLineage(existing, normalized)) return true;
-          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
-        } else if (backfillOfficial) {
+          if (!backfill || !canBackfill(existing, normalized, backfill)) return false;
+        } else if (backfill) {
           return false;
         }
 
         const lookup = this.forkLineageLookup();
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+          if ((backfill !== true || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
-        if (backfillOfficial) {
+        if (backfill) {
           this.db.prepare("UPDATE session_fork_lineage SET grants_json = ? WHERE child_id = ?")
             .run(JSON.stringify(normalized.grants), canonicalChild);
           return true;
@@ -2647,7 +2655,7 @@ class FileSpineStore implements ISpineStore {
     }
   }
 
-  public saveForkLineage(childId: string, lineage: ForkLineage, backfillOfficial = false): boolean {
+  public saveForkLineage(childId: string, lineage: ForkLineage, backfill: boolean | "replay" = false): boolean {
     try {
       return this.withFileLock(() => {
         if (fs.existsSync(this.dbPath)) {
@@ -2667,15 +2675,15 @@ class FileSpineStore implements ISpineStore {
           const existing = normalizeForkLineage(canonicalChild, state.forkLineages[canonicalChild]);
           if (!existing) return false;
           if (sameForkLineage(existing, normalized)) return true;
-          if (!backfillOfficial || !canBackfillOfficial(existing, normalized)) return false;
-        } else if (backfillOfficial) {
+          if (!backfill || !canBackfill(existing, normalized, backfill)) return false;
+        } else if (backfill) {
           return false;
         }
 
         const lookup = this.forkLineageLookupFromState(state.forkLineages);
         if (!validateForkLineageAuthorization(canonicalChild, normalized, lookup, canonicalizer.isSelfCanonical)) return false;
         for (const grant of normalized.grants) {
-          if ((!backfillOfficial || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
+          if ((backfill !== true || grant.officialTarget) && !verifiedForkGrantBlob(this, grant)) return false;
         }
         state.forkLineages[canonicalChild] = normalized;
         this.writeState(state);

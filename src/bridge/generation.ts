@@ -294,12 +294,13 @@ export interface PlanResult {
   replacement?: Uint8Array;
   headers: Record<string, string>;
   observe: boolean;
-  retry: boolean;
+  retry: "summary" | "history" | false;
 }
 
 export interface SummaryRetry {
   body: Uint8Array;
   afterTokens: number;
+  historyCuts?: number;
 }
 
 export type LeaseCallback = (session: string, until: number) => void;
@@ -307,7 +308,7 @@ export type LeaseCallback = (session: string, until: number) => void;
 export interface GenerationPlanner {
   readonly backend: string;
   prepare(input: PlanInput): Promise<PlanResult>;
-  retry(id: number, failure: EncodedBody): Promise<SummaryRetry | undefined>;
+  retry(id: number, failure: EncodedBody & { status?: number }): Promise<SummaryRetry | undefined>;
   finish(id: number, response?: EncodedBody): void;
   stats(settings: LiveCompactSettings): Promise<SpineStatsSummary>;
   close(): Promise<void>;
@@ -317,6 +318,7 @@ interface Pending {
   controller: AbortController;
   context?: GenerationContext;
   retry?: LocalCutOutcome["retrySummary"];
+  history?: LocalCutOutcome["retryHistory"];
 }
 
 function decode(data: EncodedBody): string {
@@ -397,7 +399,10 @@ export async function openGenerationPlanner(
       );
       entry.controller.signal.throwIfAborted();
       if (!outcome.thunderMode && outcome.requestFingerprint) diagnosticSessions.add(outcome.conversationKey);
-      if (settings.maxOverflowRetries !== 0) entry.retry = outcome.retrySummary;
+      if (settings.maxOverflowRetries !== 0) {
+        entry.retry = outcome.retrySummary;
+        entry.history = outcome.retryHistory;
+      }
       if (outcome.checkpointId || (!outcome.thunderMode && outcome.requestFingerprint)) {
         const key = (outcome.checkpointId ? "checkpoint:" : "generation:") + outcome.conversationKey;
         const previous = observations.get(key);
@@ -443,23 +448,33 @@ export async function openGenerationPlanner(
           ...(outcome.skipReason ? { "x-spine-skip-reason": outcome.skipReason } : {}),
         },
         observe: !!entry.context,
-        retry: !!entry.retry,
+        retry: entry.retry ? "summary" : entry.history ? "history" : false,
       };
     },
     async retry(id, failure) {
       const entry = pending.get(id);
-      if (!entry?.retry) return;
+      if (!entry || (!entry.retry && !entry.history)) return;
+      // Only definitive input rejection is safe to submit again. In
+      // particular never turn a 429, dropped transport or 5xx into a replay.
+      if (entry.history && ![400, 413, 422].includes(failure.status ?? 0)) return;
       const body = JSON.parse(decode(failure));
       const error = body.error ?? body;
       const cancelled = body.interrupted === true || error.interrupted === true ||
         [error.code, error.status, error.name].some(value => /^(?:499|CANCELLED|CANCELED|ABORT_ERR|AbortError)$/i.test(String(value)));
-      if (cancelled || !officialSummaryOverflow(error)) return;
-      const retry = entry.retry;
+      if (entry.history && (error.status === "RESOURCE_EXHAUSTED" || Number(error.code) === 429)) return;
+      const geminiLimit = /input token count\b.{0,80}\bexceeds the maximum number of tokens allowed/i.test(String(error.message ?? ""));
+      if (cancelled || (!officialSummaryOverflow(error) && !geminiLimit)) return;
+      const history = entry.history;
+      const retry = history ?? entry.retry!;
       entry.retry = undefined;
+      entry.history = undefined;
       const shorter = retry();
-      if (shorter.afterTokens >= shorter.beforeTokens) return;
-      entry.context?.savings.measure(shorter.beforeTokens, shorter.afterTokens, true);
-      return { body: Buffer.from(JSON.stringify(shorter.payload), "utf8"), afterTokens: shorter.afterTokens };
+      if (!shorter || shorter.afterTokens >= shorter.beforeTokens) return;
+      entry.context?.savings.measure(shorter.beforeTokens, shorter.afterTokens, !history);
+      return {
+        body: Buffer.from(JSON.stringify(shorter.payload), "utf8"), afterTokens: shorter.afterTokens,
+        ...(history && { historyCuts: shorter.newCuts }),
+      };
     },
     finish,
     async stats(settings) {

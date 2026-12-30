@@ -2,6 +2,7 @@
 // with Google Antigravity's Dual-Protocol (`Code Assist v1internal` + `Gemini API v1beta`) wire format.
 import { sha256Hex } from "./encoding.js";
 import { resolveAndBindConversationKey } from "../host/conversation.js";
+import { forkReplay, observeBridgeFork } from "../host/fork-lineage.js";
 import { effectiveSessionSettings } from "../host/session-controls.js";
 import { projectOfficialBackups, summaryBody } from "../host/official-backup.js";
 import { recordReplacement } from "../host/dsh-history.js";
@@ -39,6 +40,7 @@ import {
   isRawHostSystemEnvelopeOnly,
   normalizeContentForFingerprint,
   rawFingerprintContent,
+  SPINE_CHECKPOINT_PREAMBLE,
   SPINE_EXTRACT_MARK,
 } from "../economics/penro-fold.js";
 import { captureThunderPrefix, compactSummaryHistory, detectNativeCompaction, prepareThunder, restoreSummaryHistory } from "../host/thunder.js";
@@ -70,6 +72,7 @@ import type {
   SpineCutRecord,
 } from "../types.js";
 import {
+  checkpointPointers,
   collectJobs,
   isToolFailure,
   shadowSections,
@@ -482,7 +485,7 @@ function committedSpanHash(contents: GeminiContent[], start: number, end: number
   if (first < 0 || last < first) {
     const span = contents.slice(start, end + 1);
     const before = predecessorHash(contents, start, prefix.map(fingerprintContent));
-    return ["v2", span.length, before, computeCutSpanHash(span, true)].join(":");
+    return ["v2", span.length, before, computeCutSpanHash(span.map(normalizeContentForFingerprint), true)].join(":");
   }
   const hash = sha256Hex([first, last, ...fingerprints].join(","));
   return ["v3", first, last, positions.length, hash].join(":");
@@ -928,6 +931,17 @@ function selectNewestGeminiChunk(
     if (options.diagnostics) options.diagnostics.subReason = "mixed-tool-response";
     return null;
   }
+  return {
+    ...archiveSpan(working, restored, projection.pairing, key, startIdx, endIdx),
+    tokens: selected.tokens, after: selected.after, keptTokens: selected.keptTokens, prefix: selected.prefix,
+    card: selected.card, pointerOnly: Boolean(selected.pointerOnly), todoSplit: Boolean(selected[TODO_SPLIT]),
+  };
+}
+
+function archiveSpan(
+  working: GeminiContent[], restored: GeminiContent[], pairing: ReturnType<typeof pairToolResponses>,
+  key: string, startIdx: number, endIdx: number,
+) {
   const toolNames = new Set<string>();
   const toolMessages: EvaluatedGeminiChunk["toolMessages"] = [];
   let hasError = false;
@@ -940,7 +954,7 @@ function selectNewestGeminiChunk(
         const failed = isToolFailure(text, isGeminiToolError(p.functionResponse.response));
         if (failed) hasError = true;
         toolNames.add(p.functionResponse.name);
-        const call = projection.pairing.responseCallByPart.get(idx + ":" + partIndex);
+        const call = pairing.responseCallByPart.get(idx + ":" + partIndex);
         if (!call?.originalId) continue;
         const issued = working[call.index]!.parts.find(part => part.functionCall?.id?.trim() === call.originalId)?.functionCall;
         // Every occurrence contributes evidence. Only the completed set of
@@ -959,24 +973,45 @@ function selectNewestGeminiChunk(
   // Commit prices the exact archive pointer and retained reminders together.
   const cutSpanHash = committedSpanHash(working, startIdx, endIdx);
   const cutId = `c_${sha256Hex(JSON.stringify([key, cutSpanHash])).slice(0, 12)}`;
-  const reminders = cutSpanHash.startsWith("v3:") ? spanSlice.filter(isFoldReminder) : [];
+  const reminders = cutSpanHash.startsWith("v3:") ? working.slice(startIdx, endIdx + 1).filter(isFoldReminder) : [];
 
   return {
     startIdx,
     endIdx,
     backupSpan: restored.slice(startIdx, endIdx + 1),
-    tokens: selected.tokens,
-    after: selected.after,
-    keptTokens: selected.keptTokens,
-    prefix: selected.prefix,
-    card: selected.card,
     cutId, cutSpanHash, reminders,
-    pointerOnly: Boolean(selected.pointerOnly),
-    todoSplit: Boolean(selected[TODO_SPLIT]),
     toolNames: [...toolNames],
     hasError,
     toolMessages,
   };
+}
+
+// Use the upstream pairing and open-TODO checks. A host interruption can
+// leave an unfinished tail, which must stay byte-for-byte on the request.
+function recoverableTools(working: GeminiContent[], keepRounds: number) {
+  const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
+  const tools = groups.filter(group => group.kind === "work" && group.tool);
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const group of tools.slice(0, -Math.max(1, keepRounds))) {
+    const { startIdx: start, endIdx: end } = group;
+    if (!group.complete || start >= end || group.messages.some(message => message.isError)) continue;
+    const span = working.slice(start, end + 1);
+    if (span.some(m => m.interrupted || isMixedToolResponse(m) || isCheckpointMessage(m).isCheckpoint)) continue;
+    if (span[0]!.parts.some(part => part.functionCall
+      ? !part.functionCall.id || isSpineContextTool(part.functionCall.name)
+      : typeof part.text !== "string" || (!part.thought && !!part.text.trim()))) continue;
+    const receipts = span.slice(1).flatMap(message => message.parts);
+    if (receipts.length !== group.toolCallCount || receipts.some(part => {
+      const result = part.functionResponse;
+      const body = result?.response;
+      return !result?.id || !body || "parts" in result || "parts" in body ||
+        "inlineData" in body || "fileData" in body || "inlineData" in part || "fileData" in part;
+    })) continue;
+    const previous = ranges.at(-1);
+    if (previous && previous.end + 1 === start) previous.end = end;
+    else ranges.push({ start, end });
+  }
+  return ranges;
 }
 
 export interface LocalCutOutcome {
@@ -995,6 +1030,7 @@ export interface LocalCutOutcome {
   afterTokens: number;
   thunderMode?: "attach" | "send-less" | "passthrough";
   retrySummary?: () => LocalCutOutcome;
+  retryHistory?: () => LocalCutOutcome | undefined;
   skipReason?: string;
 }
 
@@ -1031,7 +1067,7 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
     if (positions[start - 1] === startIdx || positions[end + 1] === endIdx ||
         positions[count - 1] === positions[count] ||
         sha256Hex([start, end, ...fingerprints.slice(0, count)].join(",")) !== binding[4]) return;
-    return { startIdx, endIdx };
+    return { startIdx, endIdx, through: positions[count - 1]! };
   }
   const bound = binding[0] === "v2";
   function startFor(end: number) {
@@ -1040,7 +1076,9 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
       const start = end + 1 - Number(binding[1]);
       if (start < 0 || start > end || fps[start] !== cut.startMsgFp ||
           predecessorHash(working, start, fps, format.isHost) !== binding[2]) return -1;
-      return computeCutSpanHash(working.slice(start, end + 1), true) === binding[3] ? start : -1;
+      const span = working.slice(start, end + 1);
+      const boundSpan = format === rawFormat ? span : span.map(normalizeContentForFingerprint);
+      return computeCutSpanHash(boundSpan, true) === binding[3] ? start : -1;
     }
     for (let i = end; i >= 0; i--) {
       if (fps[i] === cut.startMsgFp && computeCutSpanHash(working.slice(i, end + 1)) === cut.cutSpanHash &&
@@ -1049,20 +1087,64 @@ function locateCommittedSpan(working: GeminiContent[], fps: string[], cut: Spine
     return -1;
   }
   const preferred = startFor(cut.stepEndSeq);
-  if (preferred >= 0) return { startIdx: preferred, endIdx: cut.stepEndSeq };
+  if (preferred >= 0) return { startIdx: preferred, endIdx: cut.stepEndSeq, through: cut.stepEndSeq };
   let found;
   for (let endIdx = 0; endIdx < fps.length; endIdx++) {
     const startIdx = startFor(endIdx);
     if (startIdx < 0) continue;
     if (found) return undefined;
-    found = { startIdx, endIdx };
+    found = { startIdx, endIdx, through: endIdx };
   }
   return found;
 }
 
 function replayCommittedCuts(
-  working: GeminiContent[], priorCuts: SpineCutRecord[], savings?: RequestSavings,
+  working: GeminiContent[], store: ISpineStore, conversationKey: string, savings?: RequestSavings,
   evidence?: ReturnType<typeof trackReplacements>,
+): number {
+  let inherited = 0;
+  const own = store.listCuts(conversationKey);
+  const fork = forkReplay(store, conversationKey);
+  if (!fork && !own.length) return 0;
+  const bindings = store.updateCheckpoint(conversationKey, state => state.replayBindings) ?? {};
+  const learned: Record<string, string> = {};
+  if (fork) {
+    // Apply the parent ledger to a private copy of the shared prefix only.
+    // Never let a grouped response straddle the verified fork boundary.
+    const { positions } = foldEvents(working, working.map(fingerprintContent));
+    const sharedEvents = Math.min(fork.events, positions.length);
+    const end = positions[sharedEvents - 1];
+    if (end !== undefined && positions[sharedEvents] !== end) {
+      const shared = working.slice(0, end + 1);
+      const previous = store.updateCheckpoint(fork.parentId, state => state.replayBindings);
+      const accepted: SpineCutRecord[] = [];
+      const count = replayLedger(shared, fork.cuts, { ...previous, ...bindings }, learned, undefined, undefined,
+        (cut, ref) => {
+          if (!fork.authorize(cut, ref)) return false;
+          accepted.push(cut);
+          return true;
+        });
+      if (count && fork.commit()) {
+        working.splice(0, end + 1, ...shared);
+        for (const cut of accepted) savings?.cut(cut);
+        inherited = count;
+      }
+    }
+  }
+  const applied = replayLedger(working, own, bindings, learned, savings, evidence);
+  if (Object.keys(learned).length) {
+    store.updateCheckpoint(conversationKey, state => {
+      state.replayBindings = { ...state.replayBindings, ...learned };
+    });
+  }
+  return inherited + applied;
+}
+
+function replayLedger(
+  working: GeminiContent[], priorCuts: SpineCutRecord[], bindings: Record<string, string>,
+  learned: Record<string, string>, savings?: RequestSavings,
+  evidence?: ReturnType<typeof trackReplacements>,
+  authorize?: (cut: SpineCutRecord, refId: string) => boolean,
 ): number {
   if (!priorCuts.length) return 0;
   let replayedCuts = 0;
@@ -1082,12 +1164,18 @@ function replayCommittedCuts(
       modern ? fps : (legacyFps ??= working.map(legacyFingerprint)),
       cut,
     );
+    const verified = bindings[cut.cutSpanHash];
+    if (!location && modern && verified?.startsWith("v3:")) {
+      location = locateCommittedSpan(working, fps, { ...cut, cutSpanHash: verified });
+    }
     // Preserve replay compatibility for cuts committed before volatile
     // <USER_SETTINGS_CHANGE> suffixes were stripped from canonical fingerprints.
+    let matchedRaw = false;
     if (!location && modern) {
       rawFps ??= working.map(rawFingerprintContent);
       if (rawFps.some((fp, i) => fp !== fps[i])) {
         location = locateCommittedSpan(working, rawFps, cut, rawFormat);
+        matchedRaw = !!location;
       }
     }
     if (!location) continue;
@@ -1095,6 +1183,11 @@ function replayCommittedCuts(
     const targetSpan = working.slice(startIdx, endIdx + 1);
     const append = cut.triggerType === "stage-fold" && cut.cutId.includes("_append_");
     if (!append && targetSpan.some(isMixedToolResponse)) continue;
+    if (authorize && (!id || !authorize(cut, (cut.triggerType === "stage-fold" ? "fold:" : "cut:") + id))) continue;
+    if (matchedRaw && (cut.triggerType !== "stage-fold" || cut.cutSpanHash.startsWith("v3:"))) {
+      const normalized = committedSpanHash(working, startIdx, endIdx, location.through);
+      if (normalized.startsWith("v3:")) learned[cut.cutSpanHash] = normalized;
+    }
     const replacement = buildReplacementMessages(targetSpan, cut.cardText);
     legacyFps = undefined;
     if (append) {
@@ -1224,6 +1317,9 @@ export function applyGeminiLocalCuts(
   }
   const previousAttachment = auxiliary ? undefined
     : recordL3Diagnostics(store, conversationKey, { requests: 1 }, attachment);
+  if (!auxiliary && codeAssist && mode === "bridge") {
+    observeBridgeFork(store, conversationKey);
+  }
   // A Hook may have issued the notice for this very HTTP generation.
   // Preserve its grant until the normal route and surface checks run.
   const handoff = previousAttachment === "hook" || previousAttachment === "direct";
@@ -1265,7 +1361,7 @@ export function applyGeminiLocalCuts(
     }
     const previewed = applyBridgeIngress(working, sess, settings, store, undefined, undefined, savings);
     if (savings && (previewed || tagged)) savings.beforeHistory = headerTokens + surfaceTokens(working);
-    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings);
+    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store, conversationKey, savings);
     if (accepted) {
       const prepared = replayedCuts ? projectionKey(working, working.map(fingerprintContent)) : alternate;
       penro.observedProjection = prepared ? { submitted, prepared } : undefined;
@@ -1507,7 +1603,7 @@ export function applyGeminiLocalCuts(
     const previewed = applyBridgeIngress(working, sess, settings, store, undefined, undefined, savings);
     if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
     const evidence = trackReplacements(working, conversationKey);
-    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence);
+    const replayedCuts = guard ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence);
     const afterTokens = baseTokens + surfaceTokens(working);
     penro.wireFingerprint = wireFingerprint;
     penro.meteredRequest = {
@@ -1564,7 +1660,7 @@ export function applyGeminiLocalCuts(
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured);
 
   const evidence = trackReplacements(working, conversationKey);
-  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store.listCuts(conversationKey), savings, evidence);
+  const replayedCuts = guard ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence);
 
   let stageFoldsBound = 0;
   if (!guard && settings.stageFold) {
@@ -1585,14 +1681,69 @@ export function applyGeminiLocalCuts(
   let currentTokens = baseTokens + surfaceTokens(working);
   if (stageFoldsBound > 0) sess.lastFoldTokensEst = currentTokens + surfaceTokens(trailing);
 
+  // DSH stops routine maintenance at bigGate because its host can compact.
+  // AGY may instead resend the entire transcript after cancelling a retry.
+  // Only intervene at the physical input limit or after an explicit rejection.
+  const outputReserve = env.maxOutputTokens && env.maxOutputTokens < contextWindow ? env.maxOutputTokens : 0;
+  const inputLimit = contextWindow - outputReserve;
+  const canRecover = settings.localCut && settings.auto !== false && !guard &&
+    (!isMidTurn || settings.midTurnCut) && !settings.bigGateExplicit;
+
+  function recoverHistory(rejected: boolean) {
+    if (!canRecover || penro.appendOnly || (!rejected && currentTokens < inputLimit)) return 0;
+    const active = effectiveSessionSettings(settings, conversationKey);
+    if (isPaused(active) || !active.localCut || active.standDown) return 0;
+    const ranges = recoverableTools(working, settings.keepRounds);
+    if (!ranges.length) return 0;
+    const restored = restoreSummaryHistory(working, store, sess);
+    const pairing = pairToolResponses(working);
+    const beforeRecovery = currentTokens;
+    let recovered = 0;
+    // Right to left keeps the original indices and every earlier prefix valid.
+    for (const { start, end } of ranges.reverse()) {
+      signal?.throwIfAborted();
+      const span = archiveSpan(working, restored, pairing, conversationKey, start, end);
+      if (!span.toolMessages.length || span.hasError || span.toolMessages.some(m => m.missingRaw)) continue;
+      const pointers = checkpointPointers(span.cutId, span.toolMessages);
+      const framedText = [SPINE_CHECKPOINT_PREAMBLE, "", SPINE_EXTRACT_MARK, pointers.text].join("\n");
+      const replacementMsgs = buildReplacementMessages(span.backupSpan, framedText);
+      const tokens = surfaceTokens(working.slice(start, end + 1));
+      const saved = tokens - surfaceTokens(replacementMsgs);
+      if (saved <= 0) continue;
+      const rewrite = surfaceTokens(working.slice(end + 1)) + tokens - saved;
+      const result = writeChunk({ ...span, tokens, saved, rewrite, pointerOnly: true, framedText, replacementMsgs },
+        isMidTurn ? "mid-turn" : "turn-end");
+      if (!result.ok) continue;
+      recovered++;
+      if (penro.appendOnly || (!rejected && currentTokens < Math.min(inputLimit, penro.usableWindow))) break;
+    }
+    if (recovered) {
+      logSpineDecisionJsonl(settings.shadowDir, {
+        conversationKey, phase: "cut", result: "committed", reason: "context-overflow-recovery",
+        tokensBefore: beforeRecovery, tokensAfter: currentTokens, saved: beforeRecovery - currentTokens,
+      });
+    }
+    return recovered;
+  }
+
   const finalizeAndMaybeAttachFoldNotice = (
     newCuts: number,
-    skipReason?: string
+    skipReason?: string,
+    retryCuts = 0,
   ): LocalCutOutcome => {
     checkAttachment();
-    if (completedTurn && !guard && settings.localCut) sess.prevMeasuredTokens = currentTokens;
-    if (trailing.length) working = working.concat(trailing);
-    const afterCutTokens = currentTokens + surfaceTokens(trailing);
+    if (!retryCuts && trailing.length) {
+      working = working.concat(trailing);
+      currentTokens += surfaceTokens(trailing);
+    }
+    const recovered = retryCuts || recoverHistory(false);
+    if (recovered) {
+      newCuts += recovered;
+      skipReason = undefined;
+      if (savings) savings.noticeTokens = 0;
+    }
+    if (completedTurn && !guard && settings.localCut) sess.prevMeasuredTokens = currentTokens - surfaceTokens(trailing);
+    const afterCutTokens = currentTokens;
     sess.totalTokensEst = afterCutTokens;
     // Build exact Penro surface groups (`r000001`, `x000005`, `u000009`) on the post-cut surface
     const groups = buildSurfaceGroups(working, fingerprintContent, estimateContentTokens);
@@ -1606,7 +1757,8 @@ export function applyGeminiLocalCuts(
     let stageFoldNoticeAttached = false;
 
     const diagnostics = { evaluations: 0 };
-    const noticeXml = generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
+    const noticeXml = recovered ? undefined :
+      generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
     if (noticeXml && !isPluginInjectedNotice(working.at(-1)!)) {
       // DSH appends the notice for this request only. Never edit the task,
       // signed assistant message or tool receipt that preceded it.
@@ -1615,7 +1767,7 @@ export function applyGeminiLocalCuts(
       sess.lastFoldNoticeStep = sess.stepCountEst;
       stageFoldNoticeAttached = true;
     }
-    if (diagnostics.evaluations || stageFoldNoticeAttached || stageFoldsBound) {
+    if (!retryCuts && (diagnostics.evaluations || stageFoldNoticeAttached || stageFoldsBound)) {
       recordL3Diagnostics(store, conversationKey, {
         evaluations: diagnostics.evaluations, notices: Number(stageFoldNoticeAttached), commits: stageFoldsBound,
       }, attachment);
@@ -1629,8 +1781,19 @@ export function applyGeminiLocalCuts(
     sess.penroStateJson = serializePenroRuntime(penro, activeModel);
     store.upsertSessionState(sess);
 
+    const retryHistory = !retryCuts && mode === "bridge" && canRecover && !penro.appendOnly &&
+      working.some(hasFunctionResponse) ? () => {
+        signal?.throwIfAborted();
+        checkAttachment();
+        const current = store.getSessionState(conversationKey, settings.mode);
+        if (current.penroStateJson !== sess.penroStateJson || current.surfaceGroupsJson !== sess.surfaceGroupsJson) return;
+        const cuts = recoverHistory(true);
+        if (!cuts || currentTokens >= afterCutTokens) return;
+        return finalizeAndMaybeAttachFoldNotice(newCuts, skipReason, cuts);
+      } : undefined;
     return {
       payload: replacePayloadContents(payload, env.isCodeAssistV1Internal, outgoingContents),
+      retryHistory,
       firstStepInstructions,
       requestFingerprint: wireFingerprint,
       conversationKey,
@@ -1668,10 +1831,10 @@ export function applyGeminiLocalCuts(
   }
 
   const restoreOriginals = (contents: GeminiContent[]) => restoreSummaryHistory(contents, store, sess);
-  const writeChunk = (
-    chunk: EvaluatedGeminiChunk & PricedCard,
+  function writeChunk(
+    chunk: ReturnType<typeof archiveSpan> & PricedCard & { tokens: number; pointerOnly: boolean },
     trigger: "mid-turn" | "turn-end"
-  ): { ok: boolean; saved: number; rewrite: number; reason?: string } => {
+  ): { ok: boolean; saved: number; rewrite: number; reason?: string } {
     const startMsgFp = fingerprintContent(working[chunk.startIdx]!);
     const endMsgFp = fingerprintContent(working[chunk.endIdx]!);
     const { cutId, cutSpanHash, saved, rewrite } = chunk;
@@ -1798,9 +1961,9 @@ export function applyGeminiLocalCuts(
     sess.lastCutTokensEst = currentTokens;
 
     return { ok: true, saved, rewrite };
-  };
+  }
 
-  const outcome = runDshMaintenance({
+  const outcome = runDshMaintenance<EvaluatedGeminiChunk>({
     synchronous: mode !== "bridge", working, settings, sess, penro, route, header: session, signal,
     key: store.dbPath + "\0" + conversationKey, nowMs, midTurn: isMidTurn, turnBase: sess.prevMeasuredTokens || null, wireFingerprint,
     measure: () => currentTokens,

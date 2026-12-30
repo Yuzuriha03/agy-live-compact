@@ -175,6 +175,11 @@ export interface CheckpointState {
   };
   checkpointStep?: number;
   forkOfficialChecked?: boolean;
+  // Verified original AGY steps, before Bridge applied any wire replacements.
+  forkReplay?: { parentId: string; boundary: number; events: number; until: number };
+  // A canonical prefix must first match a pre-upgrade cut with all raw
+  // fingerprints, including the fold receipt. No conversation text is saved.
+  replayBindings?: Record<string, string>;
   nativeReplacement?: {
     count: number;
     step?: number;

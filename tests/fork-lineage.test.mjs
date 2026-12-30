@@ -80,6 +80,7 @@ function makeStep(idx, {
   callId,
   toolName = "read_file",
   text = "",
+  createdAt,
 }) {
   const toolMeta = callId
     ? pbBytes(4, concat(pbBytes(1, callId), pbBytes(2, toolName), pbBytes(3, "{\"Path\":\"notes.md\"}")))
@@ -90,7 +91,8 @@ function makeStep(idx, {
     idx > 0 ? pbVarint(2, idx) : Buffer.alloc(0),
     pbBytes(4, cascadeId)
   ));
-  const metadata = concat(toolMeta, provenance);
+  const timestamp = createdAt && pbBytes(1, pbVarint(1, Math.floor(createdAt / 1000)));
+  const metadata = concat(timestamp, toolMeta, provenance);
 
   // step_payload typed oneof field tag differs from step_type (14->19, 15->20, 132->140).
   const oneofTag = ({ 14: 19, 15: 20, 132: 140 })[type] ?? type + 5;
@@ -464,6 +466,123 @@ test("excludes subagent trajectory_type=22, unsupported or mixed source, and exp
     app.observeForkLineage({ ...marked.input, ...marker }, marked.store, marked.settings, "pre-invocation");
     assert.equal(marked.store.getForkLineage(marked.B), undefined);
   }
+});
+
+test("remote source 18 replays verified Bridge cuts before a fork, never edits or later parent cuts", async t => {
+  const f = await fixture(t);
+  const { A, B, store, aTraj, bTraj } = f;
+  const cfg = app.loadSettings({
+    SPINE_SHADOW_DIR: f.settings.shadowDir, SPINE_MODE: "classic", SPINE_BILLING_MODE: "metered", SPINE_ENGINE: "cloud",
+    SPINE_MIN_TOKENS: "1000", SPINE_KEEP_ROUNDS: "1", SPINE_KEEP_ROUND_TOKENS: "2000",
+  });
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const model = text => ({ role: "model", parts: [{ text }] });
+  const pair = id => [
+    { role: "model", parts: [{ functionCall: { name: "run_command", id, args: { command: "echo " + id } } }] },
+    { role: "user", parts: [{ functionResponse: {
+      name: "run_command", id, response: { output: ("line for " + id + "\n").repeat(5000) },
+    } }] },
+  ];
+  const prefix = [user("task"), ...["a","b","c","d","e"].flatMap(pair), model("done")];
+  const send = (id, contents, settings = cfg, now = Date.now()) => app.applyGeminiLocalCuts(
+    { conversation_id: id, request: { contents } }, settings, store, "/v1internal:streamGenerateContent", now,
+  );
+  const parent = send(A, [...prefix, user("continue")]);
+  assert.ok(parent.newCuts > 0, parent.skipReason);
+  const forkAt = Date.now() + 2000;
+  const shared = prefix.map((m, i) => makeStep(i, {
+    trajId: aTraj, cascadeId: A, type: m.role === "model" ? 15 : i ? 132 : 14,
+    text: m.parts[0].text ?? "", createdAt: forkAt,
+  }));
+  writeConversationDb(path.join(f.conversations, A + ".db"), {
+    trajectoryId: aTraj, cascadeId: A, source: 18, steps: shared,
+  });
+  writeConversationDb(f.childDbFile, {
+    trajectoryId: bTraj, cascadeId: B, source: 18,
+    steps: [...shared, makeStep(shared.length, { trajId: bTraj, cascadeId: B, type: 101 })],
+    refs: [{ idx: 0, data: parentReferenceBytes(aTraj, shared.length - 1, A) }],
+  });
+  app.observeForkLineage(f.input, store, f.settings, "pre-invocation");
+  assert.equal(store.getForkLineage(B).boundary, shared.length);
+  const childSettings = { ...cfg, localCut: false };
+  const changed = structuredClone(prefix);
+  changed[2].parts[0].functionResponse.response.output = "edited";
+  assert.equal(send(B, changed, childSettings).replayedCuts, 0);
+  assert.equal(store.getForkLineage(B).grants.filter(g => g.refId.startsWith("cut:")).length, 0);
+  const child = send(B, [...prefix, user("fork only")], childSettings);
+  assert.equal(child.replayedCuts, parent.newCuts);
+  assert.deepEqual(child.payload.request.contents.slice(0, -1), parent.payload.request.contents.slice(0, -1));
+  assert.deepEqual(child.payload.request.contents.at(-1), user("fork only"));
+  assert.equal(store.listCuts(B).length, 0);
+  const target = "cut:" + store.listCuts(A)[0].cutId;
+  assert.ok(store.getInheritedBlob(B, target));
+  const page = await app.executeUpstreamContextTool("read", { conversationId: B, target }, store, cfg);
+  assert.equal(page.isError, undefined, page.text);
+  assert.match(page.text, /line for/);
+  const later = [...prefix, user("continue"), ...["f","g","h","i"].flatMap(pair), model("done"), user("again")];
+  const parentLater = send(A, later, cfg, forkAt + 3000);
+  assert.ok(parentLater.newCuts > 0, parentLater.skipReason);
+  const next = send(B, later, childSettings);
+  assert.equal(next.replayedCuts, parent.newCuts);
+  assert.deepEqual(next.payload.request.contents.slice(-10), later.slice(-10));
+  assert.equal(store.getInheritedBlob(B, "cut:" + store.listCuts(A).at(-1).cutId), undefined);
+});
+
+test("a remote fork can replay a receipted stage fold on its first Bridge request before Hooks", async t => {
+  const f = await fixture(t);
+  const { A, B, aTraj, bTraj, store } = f;
+  const prior = process.env.GEMINI_HOME;
+  process.env.GEMINI_HOME = f.dir;
+  t.after(() => {
+    if (prior === undefined) delete process.env.GEMINI_HOME;
+    else process.env.GEMINI_HOME = prior;
+  });
+  const cfg = app.loadSettings({
+    SPINE_SHADOW_DIR: f.settings.shadowDir, SPINE_MODE: "penro", SPINE_ENGINE: "cloud",
+    SPINE_CONTEXT_WINDOW: "21000", SPINE_BILLING_MODE: "metered",
+  });
+  const user = text => ({ role: "user", parts: [{ text }] });
+  const pair = (id, output, name = "read_file", args = { Path: id + ".txt" }) => [
+    { role: "model", parts: [{ functionCall: { name, id, args } }] },
+    { role: "model", parts: [{ functionResponse: { name, id, response: { output } } }] },
+  ];
+  const send = (id, contents) => app.applyGeminiLocalCuts(
+    { conversation_id: id, request: { contents } }, cfg, store, "/v1internal:streamGenerateContent",
+    Date.now(), () => {}, undefined, "bridge"
+  );
+  const phase = [user("task"), ...["t1", "t2", "t3"].flatMap(id => pair(id, "evidence\n".repeat(3600))),
+    { role: "model", parts: [{ text: "reviewed" }] }, user("next")];
+  assert.ok((await send(A, phase)).stageFoldNoticeAttached);
+  const first = JSON.parse(store.getSessionState(A).surfaceGroupsJson).find(group => group.tool);
+  const args = { action: "fold", changes: [{ start_id: first.id, text: "Evidence reviewed." }] };
+  const folded = await app.executeUpstreamContextTool("fold", { ...args, conversationId: A }, store, cfg);
+  assert.equal(folded.isError, undefined, folded.text);
+  const rows = [...phase, ...pair("ack", folded.text, "mcp_lc-probe_spine_context", args)];
+  assert.equal((await send(A, rows)).stageFoldsBound, 1);
+  const shared = rows.map((m, i) => makeStep(i, {
+    trajId: aTraj, cascadeId: A, type: m.parts[0].functionResponse ? 132 : m.role === "model" ? 15 : 14,
+    createdAt: Date.now() + 2000,
+  }));
+  writeConversationDb(path.join(f.conversations, A + ".db"), {
+    trajectoryId: aTraj, cascadeId: A, source: 18, steps: shared,
+  });
+  writeConversationDb(f.childDbFile, {
+    trajectoryId: bTraj, cascadeId: B, source: 18,
+    steps: [...shared, makeStep(shared.length, { trajId: bTraj, cascadeId: B, type: 101 })],
+    refs: [{ idx: 0, data: parentReferenceBytes(aTraj, shared.length - 1, A) }],
+  });
+  const child = await send(B, [...rows, user("child task")]);
+  assert.equal(child.replayedCuts, 1);
+  assert.match(JSON.stringify(child.payload), /Evidence reviewed\./);
+  const grant = store.getForkLineage(B).grants.find(g => g.refId.startsWith("fold:"));
+  assert.ok(grant);
+  const page = await app.executeUpstreamContextTool("read", { conversationId: B, target: grant.refId }, store, cfg);
+  assert.equal(page.isError, undefined, page.text);
+  assert.match(page.text, /evidence/);
+  const edited = structuredClone(rows);
+  edited.at(-1).parts[0].functionResponse.response.output = "cancelled";
+  assert.equal((await send(B, edited)).replayedCuts, 0);
+  assert.equal((await send(B, rows)).replayedCuts, 1);
 });
 
 test("native App source=1 fork with type=101 boundary marker grants only pre-fork archives", async t => {

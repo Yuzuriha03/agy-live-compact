@@ -323,4 +323,13 @@ test("mid-session <USER_SETTINGS_CHANGE> on contents[0] preserves conv- alias an
   const replayedLegacy = applyGeminiLocalCuts({ conversation_id: "pre-upgrade-conv", model: "gemini-2.5-pro", contents: rawContents }, preSettings, preStore);
   assert.equal(replayedLegacy.replayedCuts, created.newCuts);
   assert.equal(replayedLegacy.newCuts, 0);
+  // A legacy prefix is promoted only after an exact raw match. Cancelling
+  // and resuming with a changed settings block must retain the same cuts.
+  const resume = text => applyGeminiLocalCuts({
+    conversation_id: "pre-upgrade-conv", model: "gemini-2.5-pro",
+    contents: [user(text), ...rawContents.slice(1)],
+  }, { ...preSettings, localCut: false }, preStore);
+  assert.equal(resume(mutatedPromptB).replayedCuts, created.newCuts);
+  assert.equal(resume(basePrompt).replayedCuts, created.newCuts);
+  assert.equal(resume(mutatedPromptB.replace("Sync upstream", "Reject upstream")).replayedCuts, 0);
 });

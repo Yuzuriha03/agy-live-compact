@@ -56,9 +56,9 @@ function isGenerateModelCall(method: string | undefined, reqUrl: string): boolea
 
 const MAX_USAGE_TAP_BYTES = 4 * 1024 * 1024;
 
-// Inspect only terminal error responses for unshortened native summaries.
+// Inspect only complete, non-streaming rejection responses.
 // Never retry a partially delivered stream or a request rejected for another reason.
-function inspectSummaryError(
+function inspectOverflowError(
   upstream: http.IncomingMessage,
   response: http.ServerResponse,
   headers: http.OutgoingHttpHeaders,
@@ -206,7 +206,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
     originalJsonBytes?: number;
     extraRespHeaders: Record<string, string>;
     usageTapContext?: { response?: EncodedBody };
-    retrySummary?: number;
+    retry?: { id: number; kind: "summary" | "history" };
   }) => {
     const {
       target: targetUrl,
@@ -249,18 +249,23 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           ...upstreamRes.headers,
           ...extraRespHeaders,
         };
-        const retry = params.retrySummary;
+        const retry = params.retry;
         const status = upstreamRes.statusCode ?? 200;
         const stream = upstreamRes.headers["content-type"]?.toLowerCase().includes("text/event-stream");
-        if (retry && !stream && status >= 400 && status < 600 && status !== 499) {
-          inspectSummaryError(upstreamRes, res, respHeaders, async failure => {
-            const shorter = await planner.retry(retry, failure);
+        if (retry && !stream && status >= 400 && status < 600 && status !== 499 &&
+            (retry.kind === "summary" || [400, 413, 422].includes(status))) {
+          inspectOverflowError(upstreamRes, res, respHeaders, async failure => {
+            const shorter = await planner.retry(retry.id, { ...failure, status });
             if (!shorter || res.destroyed || res.writableEnded) return false;
             forwardUpstream({
-              ...params, retrySummary: undefined,
+              ...params, retry: undefined,
               forwardBody: Buffer.from(shorter.body),
               extraRespHeaders: {
-                ...extraRespHeaders, "x-spine-skip-reason": "native-summary-overflow-retry",
+                ...extraRespHeaders, "x-spine-skip-reason": shorter.historyCuts === undefined
+                  ? "native-summary-overflow-retry" : "context-overflow-retry",
+                ...(shorter.historyCuts !== undefined && {
+                  "x-spine-cuts-new": String(shorter.historyCuts), "x-spine-fold-notice": "0",
+                }),
                 "x-spine-tokens-after": String(shorter.afterTokens),
               },
             });
@@ -504,7 +509,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
       let bodyWasRewritten = false;
       let extraRespHeaders: Record<string, string> = {};
       let usageTapContext: { response?: EncodedBody } | undefined;
-      let retrySummary: number | undefined;
+      let retry: { id: number; kind: "summary" | "history" } | undefined;
       let originalJsonBytes: number | undefined;
       if (generation && rawBody.length > 0 && allowRewrite()) {
         const settle = () => {
@@ -525,7 +530,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
           }
           originalJsonBytes = plan.originalJsonBytes;
           extraRespHeaders = plan.headers;
-          if (plan.retry) retrySummary = id;
+          if (plan.retry) retry = { id, kind: plan.retry };
           if (plan.observe) usageTapContext = {};
         } catch {
           // A failed plan leaves the original request intact and still unsent.
@@ -539,7 +544,7 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         forwardUpstream({
           target, route, slot: codeAssist ? "code-assist" : "gemini", fallback,
           req, res, forwardBody, bodyWasRewritten, generation, originalJsonBytes,
-          extraRespHeaders, usageTapContext, retrySummary,
+          extraRespHeaders, usageTapContext, retry,
         });
       } catch {
         failRequest(res, "INVALID_BRIDGE_ROUTE");
