@@ -134,6 +134,9 @@ export function tightenShadow(key: string) {
   if (!isDirectory(key) && !current().files.has(key)) denied();
 }
 export const saveShadowTransaction = denied;
+export const shadowBatchWriteCount = denied;
+export const writeShadowFile = denied;
+export const shadowFileStamp = denied;
 export const withShadowRoot = denied;
 export const ensureShadowDir = denied;
 

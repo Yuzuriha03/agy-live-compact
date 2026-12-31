@@ -1,4 +1,4 @@
-# Live Compact 上下文协议 · v1.4.0
+# Live Compact 上下文协议 · v1.4.1
 
 [English](../../rules/live-compact-protocol.md) · [安装说明](../../README.zh-CN.md) · [配置与恢复](../RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 

@@ -13,6 +13,9 @@ import {
   shadowFileIdentity,
   withShadowRoot,
   ensureShadowDir,
+  shadowBatchWriteCount,
+  writeShadowFile,
+  shadowFileStamp,
 } from "./shadow.js";
 import { replacementKind } from "./penro-history.js";
 import { readRawToolResult } from "./raw.js";
@@ -102,15 +105,15 @@ function visibleIndex(session) {
   return rows.join("\n") || "No visible Live Compact checkpoints.";
 }
 
-function readPrivate(root, dir, path, cap = Infinity) {
+function readPrivate(root, dir, path, cap = Infinity, access) {
   for (const folder of [root, dir]) {
     if (!fs.lstatSync(folder).isDirectory()) denied();
-    tightenShadow(folder, "dir");
+    tightenShadow(folder, "dir", access);
   }
   const parent = directoryIdentity(dir);
   const entry = fs.lstatSync(path);
   if (!entry.isFile() || entry.nlink !== 1 || entry.size > Math.min(cap, shadowMaxBytes())) denied();
-  tightenShadow(path, "file");
+  tightenShadow(path, "file", access);
   const fd = fs.openSync(
     path,
     fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0),
@@ -173,18 +176,31 @@ function commitArchiveBatch(session, items, getProtection, verify) {
         throw Object.assign(Error("Unknown or unavailable session archive"), { code: "EEXIST" });
     }
     const created = [];
+    // The first admission includes all remaining bytes. Only a normal
+    // rotation lock excludes other writers until this synchronous batch
+    // ends. Recovered and linkless guards still need per-file admission.
+    const start = directoryIdentity(dir) ? shadowBatchWriteCount() : null;
     try {
       for (const [file, { body, bytes }] of writes) {
         remaining -= bytes;
-        const result = saveShadowTransaction({
+        const options = {
           ...protection, shadow: root, sessionKey: sid, file, body, reserveBytes: remaining, required: true, cap,
-        });
-        if (!result.ok) denied();
-        const identity = shadowFileIdentity(file);
-        if (!identity) denied();
-        created.push({ file, identity });
+        };
+        if (start !== null && created.length && shadowBatchWriteCount() === start + created.length) {
+          // Keep exclusive publication, ACLs, the root/parent identity
+          // checks and dedicated-root byte accounting on every write.
+          writeShadowFile(file, body, options.access, { root, exclusive: true, canRollbackPostPublish: () => true });
+        } else if (!saveShadowTransaction(options).ok) denied();
+        const stamp = shadowFileStamp(file);
+        if (!stamp) denied();
+        created.push({ file, ...stamp });
+        if (stamp.size !== bytes) denied();
       }
       verify?.();
+      for (const { file, identity, size, mtimeNs } of created) {
+        const current = shadowFileStamp(file);
+        if (current?.identity !== identity || current.size !== size || current.mtimeNs !== mtimeNs) denied();
+      }
       return destinations.map(({ file, meta }) => ({ file, meta }));
     } catch (error) {
       for (const { file, identity } of created.reverse()) {
@@ -202,8 +218,12 @@ function commitArchiveBatch(session, items, getProtection, verify) {
 const inheritedEvent = Symbol("inherited event");
 
 export function loadArchive(session, target, cap) {
+  return loadArchivePair(session, target, cap);
+}
+
+function loadArchivePair(session, target, cap, access) {
   const { root, dir, sid, file, meta } = location(session, target);
-  const record = JSON.parse(readPrivate(root, dir, meta, cap));
+  const record = JSON.parse(readPrivate(root, dir, meta, cap, access));
   if (record.sid !== sid || record.target !== target) denied();
   const event = session[inheritedEvent];
   if (event && target.startsWith("ingress:")) {
@@ -213,7 +233,7 @@ export function loadArchive(session, target, cap) {
     if (!Number.isSafeInteger(record.resultFrom) || record.resultFrom < 0 || record.resultFrom > event.seq ||
         record.previewSha256 !== digest(preview)) denied();
   }
-  const text = readPrivate(root, dir, file, cap);
+  const text = readPrivate(root, dir, file, cap, access);
   if (record.bytes !== Buffer.byteLength(text) || record.sha256 !== digest(text)) denied();
   return { record, text };
 }
@@ -236,8 +256,15 @@ export function ingressProof(session, event) {
   return { target: "ingress:" + id, seq: event.seq, from, previewSha256: digest(preview) };
 }
 
+// Both worker lookups have a 1.5 s deadline. A cold read verifies two
+// directories and two files per pair (up to four pairs for evidence).
+// Prefer the native DACL verifier here without changing ordinary reads.
+export function loadWorkerIngress(sid, target, cap) {
+  return loadArchivePair({ id: sid }, target, cap, { preferIcacls: true });
+}
+
 export function loadBoundIngress(sid, proof, budget) {
-  const { text, record } = loadArchive({ id: sid }, proof.target, budget);
+  const { text, record } = loadWorkerIngress(sid, proof.target, budget);
   if (!Number.isSafeInteger(record.resultFrom) || record.resultFrom < proof.from ||
       record.resultFrom > proof.seq || record.previewSha256 !== proof.previewSha256) denied();
   return { text, bytes: record.bytes };

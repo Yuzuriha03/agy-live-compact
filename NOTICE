@@ -8,8 +8,8 @@ transcript formatting, tool schema and DSH integration to JavaScript, including
 session controls, the composer dock, Shadow storage and indexed recall.
 Original Live Compact code remains under the MIT license (LICENSE).
 
-agy-live-compact directly embeds DSH Live Compact 1.4.0's core ESM modules
-(commit c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee; src/upstream/*.js),
+agy-live-compact directly embeds DSH Live Compact 1.4.1's core ESM modules
+(commit 6692f07a3b349c0961c782c5d601b892aa0269fd; src/upstream/*.js),
 Copyright (c) 2026 Merkyor and Tranquillitatis-Lab, under the MIT License
 (LICENSE), and adapts their host boundary to Google Antigravity's PostToolUse
 hooks, MCP stdio protocol, and Code Assist v1internal / Gemini API bridge.

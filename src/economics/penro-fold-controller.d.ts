@@ -9,6 +9,7 @@ declare module "*/upstream/penro-fold.js" {
     kind: "user" | "summary" | "work";
     complete: boolean;
     genuineUser?: boolean;
+    trailingTokens?: number;
     tokens: number;
     seqs: number[];
     messages: unknown[];

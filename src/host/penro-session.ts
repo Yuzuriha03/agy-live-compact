@@ -85,7 +85,7 @@ export function detachL3Diagnostics(store: ISpineStore, sessionId: string, insta
 
 type Block = { type: "text"; text: string } | { type: "tool-call"; name: string; id: string; arguments: string };
 interface Message {
-  role: SerializedSurfaceGroupMessage["role"];
+  role: SerializedSurfaceGroupMessage["role"] | "system";
   content: Block[];
   toolCallId?: string;
   isError?: boolean;
@@ -270,6 +270,16 @@ function openSession(
       });
     }
     seqs.set(group.id, ids);
+    // System rows are omitted from saved transcripts. Restore one retained
+    // boundary at their original position for range checks and suffix pricing.
+    if (group.trailingTokens !== undefined) {
+      const seq = start + messages.length;
+      const message: Message = { role: "system", content: [] };
+      events.set(seq, {
+        type: "system/message", seq, data: { message }, message,
+        tokens: group.trailingTokens, before: true, after: true,
+      });
+    }
   }
   // Older snapshots put the preceding receipts at the start of a mixed
   // user group. Resolve the actual user event while retaining its saved ID.
@@ -497,8 +507,8 @@ export function generateStageFoldNotice(
   groups: SerializedSurfaceGroup[],
   settings: LiveCompactSettings,
   totalTokens: number,
-  diagnostics?: Pick<L3Diagnostics, "evaluations">,
-  requestSessionId?: string,
+  diagnostics: Pick<L3Diagnostics, "evaluations">,
+  request: { store?: ISpineStore; conversationId: string; modelRequest: boolean },
 ): string | undefined {
   const deferred = runtime.deferredGrant;
   runtime.deferredGrant = undefined;
@@ -513,15 +523,10 @@ export function generateStageFoldNotice(
     runtime.noticeFingerprint = undefined;
     return;
   }
-  // An ephemeral host reminder after a receipt is outside the tool step.
-  // Interior reminders still separate ranges and cannot be folded through.
-  if (groups.at(-1)?.genuineUser === false) {
-    groups = groups.slice(0, groups.findLastIndex(group => group.genuineUser !== false) + 1);
-  }
   const key = sha256Hex(JSON.stringify([
     runtime.state?.provider, runtime.model, runtime.contextWindow, runtime.usableWindow, settings.foldConservatism,
     runtime.preset, settings.activeWorkHysteresis, runtime.regime,
-    groups.map(g => [g.id, g.complete, g.genuineUser === false ? "host" : g.eventFps ?? g.msgFps]),
+    groups.map(g => [g.id, g.complete, g.genuineUser === false ? g.tokens : g.eventFps ?? g.msgFps, g.trailingTokens]),
   ]));
   if (runtime.noticeFingerprint === key) {
     // An older delivery cannot use the grant. Only its full issuing
@@ -529,23 +534,27 @@ export function generateStageFoldNotice(
     runtime.grant ??= deferred ?? null;
     return runtime.grant?.notice;
   }
-  const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, requestSessionId);
+  const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, request.conversationId);
   const options = {
     provider: agent.options.provider, model: runtime.model, contextWindow: runtime.contextWindow,
     cacheWriteMultiplier: runtime.cacheWriteMultiplier,
   };
   // Only the HTTP entry has a prepared model request. A Hook receipt can
   // ask the same controller for a notice without impersonating that request.
-  const text = requestSessionId
+  const evaluate = () => request.modelRequest
     ? prepareModelNotice(agent, controller, settings, agent.session.deriveMessages(), options, Boolean(runtime.appendOnly))
     : controller.notice(agent, options);
+  // DSH prices the real directory, including references to prior archives.
+  const text = request.store
+    ? runWithFoldVaultScope({ store: request.store, conversationId: request.conversationId }, evaluate).value
+    : evaluate();
   if (hasBridgeRoute(agent.session, controller.routeKey)) {
     markBridgeRoute(runtime);
     return;
   }
   const notice = text?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
   retainFoldRejections(runtime, controller);
-  if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
+  diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;
   runtime.noticeFingerprint = key;
   runtime.grant = grant ? {

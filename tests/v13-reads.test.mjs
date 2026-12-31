@@ -30,7 +30,7 @@ const readBundle = await buildHost({
       } from ${JSON.stringify(path.join(rootDir, "src/host/read.ts"))};
       export { estimateTokens } from ${JSON.stringify(path.join(rootDir, "src/cutter/token-estimator.ts"))};
       export { openSpineStore } from ${JSON.stringify(path.join(rootDir, "src/storage/shadow-db.ts"))};
-      export { readArchive as nativeRead } from ${JSON.stringify(path.join(rootDir, "src/upstream/penro-vault.js"))};
+      export { readArchive as nativeRead, loadWorkerIngress } from ${JSON.stringify(path.join(rootDir, "src/upstream/penro-vault.js"))};
       export { default as hostFs } from "node:fs";
       export { captureToolResults, captureBridgeResults } from ${JSON.stringify(path.join(rootDir, "src/host/raw-results.ts"))};
       export { applyBridgeIngress } from ${JSON.stringify(path.join(rootDir, "src/host/bridge-ingress.ts"))};
@@ -54,6 +54,7 @@ const {
   estimateTokens,
   fingerprintContent,
   hostFs,
+  loadWorkerIngress,
   nativeRead,
   openSpineStore,
   parseArchiveTargetSpec,
@@ -108,6 +109,7 @@ test("v132 native vault is scoped to one synchronous read and restores nested se
   save(target, "outer");
   assert.ok(store.saveBlob({ conversationId: inner, refId: target, kind: "ingress", toolName: "read_file", rawText: "inner" }).ok);
   const direct = id => nativeRead({ id }, { target }, estimateTokens).lines[0].text;
+  const workerRead = (id, cap) => loadWorkerIngress(id, target, cap).text;
   const scoped = (id, observer) => runWithFoldVaultScope({ store, conversationId: id }, () =>
     readArchive({ id }, { target }, estimateTokens, undefined, observer)).value.lines[0].text;
   let deferred;
@@ -115,9 +117,13 @@ test("v132 native vault is scoped to one synchronous read and restores nested se
   assert.equal(scoped(conversationId, () => {
     assert.equal(scoped(inner, () => assert.throws(() => direct(conversationId), /unavailable/)), "inner");
     assert.equal(direct(conversationId), "outer");
+    assert.equal(workerRead(conversationId), "outer");
+    assert.throws(() => workerRead(inner), /unavailable/);
+    assert.throws(() => workerRead(conversationId, 1), /unavailable/);
     deferred = Promise.resolve().then(() => assert.throws(() => direct(conversationId), /unavailable/));
   }), "outer");
   assert.throws(() => direct(conversationId), /unavailable/);
+  assert.throws(() => workerRead(conversationId), /unavailable/);
   await deferred;
 });
 

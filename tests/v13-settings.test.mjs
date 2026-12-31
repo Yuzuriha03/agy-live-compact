@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { hydratePenroRuntime } from "../dist/agy-live-compact.mjs";
-import { resolvePriceRates, resolvePricingCliff } from "../src/upstream/penro-rates.js";
+import { resolveBillingRegime, resolvePriceRates, resolvePricingCliff } from "../src/upstream/penro-rates.js";
 
 // Bundle each entry separately with a unique trailer so every test module
 // gets fresh process-wide state (the shadow circuit breaker is process-wide
@@ -121,7 +121,25 @@ test("v1.4 receipts keep the issuing reserve distinct from both pressure and the
   assert.equal(hydrate(uncapped, undefined, undefined, undefined, JSON.stringify(legacy)).maxTokens, 50000);
 });
 
-test("v1.4 Bridge cache receipts reach the unlisted model policy and reset the uncached streak", async t => {
+test("v1.4.1 explicit pricing distinguishes paid and free models behind one proxy", async () => {
+  const { hydratePenroRuntime: hydrate } = await importBundled("economics/penro-estimators.ts");
+  for (const baseURL of ["http://127.0.0.1:8080", "http://192.168.1.8:8080"]) {
+    const route = { baseURL, model: "gemini-2.5-pro", billingMode: "auto" };
+    const paid = { ...route, cost: { input: 2, cacheRead: 0.1, output: 6 } };
+    assert.equal(resolveBillingRegime(route), "local");
+    assert.equal(resolveBillingRegime(paid), "known_cloud");
+    assert.equal(resolveBillingRegime({ ...route, cost: { input: 0, output: 0 } }), "local");
+    assert.equal(resolveBillingRegime({ ...paid, provider: "ollama" }), "local");
+    // Gemini has no explicit host price card. The catalog alone must not
+    // cause the first request through either proxy to be metered.
+    const cfg = { codeAssistUpstream: baseURL, engineMode: "cloud", billingMode: "auto" };
+    const prepared = { provider: "antigravity", codeAssist: true };
+    const first = hydrate(cfg, route.model, 200000, 4096, undefined, "wire", prepared);
+    assert.equal(first.regime, "local");
+  }
+});
+
+test("v1.4.1 Bridge counts only measured cache misses towards the unlisted model streak", async t => {
   const { openGenerationPlanner } = await importBundled("bridge/generation.ts");
   const { openSpineStore } = await importBundled("storage/shadow-db.ts");
   const dir = tempDir(t);
@@ -130,24 +148,39 @@ test("v1.4 Bridge cache receipts reach the unlisted model policy and reset the u
   const store = await openSpineStore(dir);
   try {
     const reqUrl = "/v1internal:generateContent";
-    for (let id = 1; id <= 4; id++) {
+    const receipts = [
+      [{ promptTokenCount: 8000, candidatesTokenCount: 108 }, 0],
+      [{ promptTokenCount: 8000, totalTokenCount: 8108 }, 0],
+      [{ candidatesTokenCount: 108, totalTokenCount: 8108 }, 0],
+      [{ promptTokenCount: 8000, candidatesTokenCount: 108, totalTokenCount: 8108 }, 1],
+      [{ promptTokenCount: 8000, cachedContentTokenCount: 0 }, 2],
+      [{ promptTokenCount: 8000, cachedContentTokenCount: 0, candidatesTokenCount: 108, totalTokenCount: 8109 }, 2],
+      [{ promptTokenCount: 8000, cachedContentTokenCount: 0 }, 3],
+      [{ promptTokenCount: 8000, cachedContentTokenCount: 7000 }, 4],
+    ];
+    let id = 0;
+    for (const [usageMetadata, counted] of receipts) {
+      id++;
       const body = Buffer.from(JSON.stringify({
         conversation_id: "unlisted", model: "custom-model",
         request: { contents: [{ role: "user", parts: [{ text: "hello " + id }] }] },
       }));
       const plan = await planner.prepare({ id, settings: cfg, reqUrl, body });
       assert.equal(plan.observe, true);
-      const cachedContentTokenCount = id === 4 ? 7000 : 0;
-      planner.finish(id, { body: Buffer.from(JSON.stringify({
-        usageMetadata: { promptTokenCount: 8000, candidatesTokenCount: 108, cachedContentTokenCount },
-      })) });
-      const raw = store.getSessionState(plan.headers["x-spine-conversation"]).penroStateJson;
+      planner.finish(id, { body: Buffer.from(JSON.stringify({ usageMetadata })) });
+      const conversation = plan.headers["x-spine-conversation"];
+      if (id === 1) {
+        const first = store.updateCheckpoint(conversation, state => state.firstStep);
+        assert.equal(first.cacheReadTokens, null);
+        assert.equal(first.measuredPromptTokens, null);
+      }
+      const raw = store.getSessionState(conversation).penroStateJson;
       const saved = JSON.parse(raw);
       assert.equal(saved.regime, "unlisted_cloud");
-      assert.equal(saved.observedRequests, id);
-      assert.equal(saved.observedCacheRead, cachedContentTokenCount);
-      assert.equal(saved.consecutiveUncachedRequests, id === 4 ? 0 : id);
-      assert.equal(saved.uncachedObserved, id === 3);
+      assert.equal(saved.observedRequests, counted, JSON.stringify(usageMetadata));
+      assert.equal(saved.observedCacheRead, usageMetadata.cachedContentTokenCount ?? 0);
+      assert.equal(saved.consecutiveUncachedRequests, usageMetadata.cachedContentTokenCount ? 0 : counted);
+      assert.equal(saved.uncachedObserved, counted === 3);
       assert.equal(saved.latest, 8000);
     }
   } finally {

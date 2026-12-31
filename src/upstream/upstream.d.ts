@@ -138,8 +138,12 @@ declare module "*/upstream/penro-vault.js" {
   ): void;
   export function loadArchive(
     session: unknown,
-    target: string
+    target: string,
+    cap?: number
   ): { record: { messages?: unknown[]; catalog?: string }; text: string };
+  export function loadWorkerIngress(
+    sid: string, target: string, cap?: number
+  ): { record: { resultFrom?: number; previewSha256?: string; bytes: number }; text: string };
 }
 
 declare module "*/upstream/penro-ids.js" {
@@ -238,23 +242,23 @@ declare module "*/upstream/penro-rates.js" {
   export function isZeroCostCard(cost?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number }): boolean;
   export function normalizeModelId(model?: string): string;
   export function resolvePricingCliff(model?: string): number | undefined;
-  export function resolveBillingRegime(
-    route?: {
-      billingMode?: string;
-      engine?: string;
-      provider?: string;
-      model?: string;
-      baseURL?: string;
-      baseUrl?: string;
-      endpoint?: string;
-      url?: string;
-      transport?: string;
-      cost?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number };
-      explicitRates?: RateTuple;
-      priceRates?: RateTuple;
-    },
-    sources?: Array<Record<string, unknown>>
-  ): BillingRegime;
+  export interface BillingRoute {
+    billingMode?: string;
+    engine?: string;
+    source?: string;
+    provider?: string;
+    model?: string;
+    baseURL?: string;
+    baseUrl?: string;
+    endpoint?: string;
+    url?: string;
+    transport?: string;
+    cost?: { input?: number; cacheRead?: number; cacheWrite?: number; output?: number };
+    explicitRates?: RateTuple;
+    priceRates?: RateTuple;
+  }
+  export function localTransport(route: BillingRoute): "local" | "address" | undefined;
+  export function resolveBillingRegime(route?: BillingRoute, sources?: BillingRoute[]): BillingRegime;
   export function resolvePriceRates(
     model?: string,
     explicit?: RateTuple,
@@ -387,6 +391,8 @@ declare module "*/upstream/penro-policy.js" {
     id: string;
     kind: "user" | "work" | "summary";
     complete: boolean;
+    genuineUser?: boolean;
+    trailingTokens?: number;
     tokens: number;
   }
 
@@ -491,7 +497,16 @@ declare module "*/upstream/penro-policy.js" {
       removedSummaryCount?: number;
       compactionOutputTokens?: number;
     }): void;
-    decide(nodes: ContextInventoryNode[], latestTokens: number): PolicyDecision;
+    decide(nodes: ContextInventoryNode[], latestTokens: number, options?: {
+      quiet?: boolean;
+      postCompaction?: boolean;
+      allowUrgent?: boolean;
+      minimumRelief?: number;
+      deferNotice?: boolean;
+    }): PolicyDecision;
+    getNoticeWindowCheck(decision: PolicyDecision):
+      ((relief: number, removed: number, retained: number) => boolean) | undefined;
+    onNoticeDelivered(decision: PolicyDecision): void;
   }
 
   export function computeFixedCompactionCost(
@@ -531,6 +546,7 @@ declare module "*/upstream/penro-policy.js" {
     qOffload?: number,
     readHardCap?: number
   ): number;
+  export function isUserTurnBoundary(node: Pick<ContextInventoryNode, "kind" | "genuineUser">): boolean;
   export function inventoryContext(nodes: ContextInventoryNode[]): ContextInventoryResult;
   export function renderDecisionNotice(decision: PolicyDecision): string;
   export function deletionBoundaryError(
@@ -568,8 +584,27 @@ declare module "*/upstream/penro-policy.js" {
 }
 
 declare module "*/upstream/plan.js" {
-  export function indexToolCalls(events: unknown[]): Map<string, unknown>;
-  export function collectJobs(events: unknown[]): Array<{ jobId: string; open: boolean }>;
+  export function indexToolCalls(events: unknown[]): Map<string, {
+    name: string;
+    command: string;
+    filePath: string;
+    jobId: string;
+    target: string;
+    turn?: number;
+  }>;
+  export function collectJobs(events: unknown[]): Array<{
+    jobId: string;
+    open: boolean;
+    kind?: string;
+    name?: string;
+    mode?: string;
+    toolCallId?: string;
+    startTurn?: number;
+    endTurn?: number;
+    startSeq?: number;
+    endSeq?: number;
+    status?: string;
+  }>;
   export const RAIL_TOKENS: number;
   export const TRUNK_SCOPE: string;
 

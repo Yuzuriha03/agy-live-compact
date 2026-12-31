@@ -123,6 +123,34 @@ async function twoSummaryFixture(t, config = {}) {
   return { ...h, id, base, summaries };
 }
 
+test("pricing a prior fold reads only its current conversation archive without counting a recall", async t => {
+  const { send, store, groups } = await fixture(t, { env: { SPINE_CONTEXT_WINDOW: "3000" } });
+  const id = "priced-fold";
+  const contents = [user("Start")];
+  for (const owner of [id, "other"]) {
+    const refId = "fold:" + owner;
+    assert.ok(store.saveBlob({
+      conversationId: owner, refId, kind: "fold", toolName: "live_compact_context",
+      rawText: "prior evidence", meta: { messages: [], catalog: "" },
+    }).ok);
+    contents.push(summaryCard("known constraints\n".repeat(1200) +
+      "[shadow:" + refId + "]\n<penro_directory>\n</penro_directory>"), user("Continue " + owner));
+  }
+  const lookup = store.getScopedBlob.bind(store);
+  const reads = [];
+  store.getScopedBlob = (...args) => {
+    if (args[0].startsWith("fold:")) reads.push(args);
+    return lookup(...args);
+  };
+  assert.equal(send(id, contents).stageFoldNoticeAttached, true);
+  const [own, foreign] = groups(id).filter(group => group.kind === "summary");
+  const { grant } = JSON.parse(store.getSessionState(id).penroStateJson);
+  assert.ok(grant.allowed.includes(own.id));
+  assert.ok(!grant.allowed.includes(foreign.id));
+  assert.ok(reads.length >= 2);
+  assert.ok(reads.every(([, conversation, countRecall]) => conversation === id && countRecall === false));
+});
+
 test("v13 text:null tombstone is recognized as a deleted checkpoint and not a user prompt", () => {
   const tombstone = {
     role: "user",

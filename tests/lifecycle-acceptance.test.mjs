@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -508,6 +509,63 @@ test("Gemini local cut over an open background job receipt records the upstream 
 // ---------------------------------------------------------------------------
 // 4. Late-arriving receipts and background settlement lifecycle
 // ---------------------------------------------------------------------------
+
+test("Gemini cuts project only direct subagent Hooks bound to the current parent turn", async t => {
+  const { dir, settings, store } = await withStore(t, {
+    SPINE_ENGINE: "local", SPINE_BILLING_MODE: "metered", SPINE_LOCAL_CUT: "1", SPINE_KEEP_ROUNDS: "1",
+  });
+  const parent = "parent-jobs";
+  const hook = (event, child, extra = {}) => execFileSync(process.execPath, [
+    "--no-warnings", path.join(rootDir, "dist/agy-live-compact.mjs"), "hook", event,
+  ], {
+    input: JSON.stringify({ conversationId: child, parentConversationId: parent, origin: "subagent", ...extra }),
+    env: { ...process.env, GEMINI_HOME: dir, SPINE_SHADOW_DIR: dir }, windowsHide: true,
+  });
+  const run = contents => applyGeminiLocalCuts({ conversation_id: parent, contents }, settings, store);
+  run([user("discarded branch")]);
+  hook("session-start", "old-branch");
+  const prompt = user("Inspect the workspace");
+  run([prompt]);
+  hook("session-start", "child-running", { subagentName: "worker" });
+  hook("stop", "child-running", { fullyIdle: true, continuationActive: true });
+  hook("stop", "child-running", { fullyIdle: true, parentConversationId: "other-parent" });
+  hook("session-start", "child-done", { subagentName: "reviewer" });
+  hook("pre-invocation", "child-done", { invocationNum: 0, initialNumSteps: 3 });
+  hook("stop", "child-done", { fullyIdle: true, terminationReason: "completed" });
+  hook("session-start", "child-done");
+  hook("pre-invocation", "child-done", { invocationNum: 0, initialNumSteps: 3 });
+  hook("pre-invocation", "resumed", { invocationNum: 0, initialNumSteps: 2 });
+  hook("stop", "resumed", { fullyIdle: true, executionNum: 0 });
+  hook("pre-invocation", "resumed", { invocationNum: 1, initialNumSteps: 5 });
+  hook("stop", "resumed", { fullyIdle: true, executionNum: 1 });
+  const result = run([prompt, ...pair("call1"), ...pair("call2"), ...pair("call3"), modelText("done"), user("next")]);
+  assert.ok(result.newCuts >= 1, result.skipReason);
+  const card = result.payload.contents.flatMap(message => message.parts)
+    .find(part => part.text?.startsWith("这是旧内容摘录")).text;
+  assert.match(card, /子代理 worker \(child-running\) 第 1 轮启动.*仍在运行/);
+  assert.match(card, /子代理 reviewer \(child-done\) 第 1 轮启动，第 1 轮结束（completed）/);
+  assert.match(card, /子代理 resumed 第 1 轮启动.*仍在运行/);
+  assert.doesNotMatch(card, /old-branch/);
+});
+
+test("DSH scopes nested subagent launches and reopens only successful sends against continuable children", () => {
+  const events = [
+    { type: "tool/ptc-dispatch-start", data: { name: "subagent_run", rootCallId: "outer", turn: 1 } },
+    { type: "subagent/catalog", data: { childId: "child", name: "worker", mode: "continuable" } },
+    { type: "tool/ptc-dispatch", data: { name: "subagent_run", rootCallId: "outer" } },
+    { type: "user/message", data: { source: { kind: "subagent-settled", senderSessionId: "child" } } },
+  ];
+  const send = { name: "send_message", arguments: { target: "worker" }, rootCallId: "wake" };
+  const [closed] = collectJobs([...events, { type: "tool/ptc-dispatch", data: { ...send, isError: true } }]);
+  assert.deepEqual([closed.open, closed.toolCallId], [false, "outer"]);
+  const [opened] = collectJobs([...events, { type: "tool/ptc-dispatch", data: send }]);
+  assert.deepEqual([opened.open, opened.toolCallId], [true, "wake"]);
+  const projection = surfaceProjection.createGeminiDshSession([user("ping"), ...pair("direct", "send_message", {
+    sessionId: "child",
+  }, "sent")], "send");
+  assert.equal(projection.calls.get("direct").target, "child");
+  assert.equal(collectJobs([...events, ...projection.events])[0].toolCallId, "direct");
+});
 
 test("upstream collectJobs reconciles receipts with late registration and later settlement", () => {
   const base = [

@@ -1,14 +1,17 @@
 import {
   bindMaintenance, CUT_SKIPPED, explainMidTurn, localCardPricer, localCutPolicy, makeSpineCheckpoint, projectedDrain,
   reserveStep, resolveDshPressureLimit, tokenThresholdReason, TODO_SPLIT, toolPairingBalancedAfter,
-  toolPairingBalancedBefore, visibleTodoUpdates,
+  toolPairingBalancedBefore, visibleTodoUpdates, genuineFoldUser,
   MID_TURN_STEP_GAP, URGENT_TOKENS, type CheckpointMessage, type TurnEndGuard,
 } from "dsh:planner";
 import { createGeminiDshSession, estimateDshSurfaceMessage } from "../cutter/gemini-surface-session.js";
 import { observer, type PenroRuntimeController } from "../economics/penro-estimators.js";
+import { isCheckpointMessage } from "../economics/penro-fold.js";
+import { runWithFoldVaultScope } from "./fold-vault.js";
+import type { ISpineStore } from "../storage/shadow-db.js";
 import { observeBatch } from "../upstream/penro-economics.js";
 import { DEFAULTS } from "../upstream/settings.js";
-import { checkpointPointers, type BuiltCardResult } from "../upstream/plan.js";
+import { checkpointPointers, type BuiltCardResult, type collectJobs, type indexToolCalls } from "../upstream/plan.js";
 import { paused } from "../upstream/penro-controls.js";
 import { OFFICIAL_COMPACTION_KIND } from "../upstream/cooldown.js";
 import { surfaceTokens } from "./request-meter.js";
@@ -45,7 +48,9 @@ function wireCard(message: CheckpointMessage, reminders: GeminiContent[]) {
   return { framedText, replacementMsgs };
 }
 
-interface Selection {
+export interface Selection {
+  calls: ReturnType<typeof indexToolCalls>;
+  jobs: ReturnType<typeof collectJobs>;
   settings: ReturnType<typeof import("../upstream/settings.js").readSettings>;
   midTurn: boolean;
   engine: LiveCompactSettings["engine"];
@@ -58,6 +63,7 @@ interface Selection {
 }
 
 interface Request<Chunk extends Candidate> {
+  store: ISpineStore;
   synchronous: boolean;
   signal?: AbortSignal;
   working: GeminiContent[];
@@ -73,7 +79,7 @@ interface Request<Chunk extends Candidate> {
   route: { engine: string; source: string };
   measure(): number;
   guard(): boolean;
-  select(options: Selection): Chunk | null;
+  select(options: Selection, reprojected: boolean): Chunk | null;
   commit(chunk: Chunk & PricedCard, trigger: "mid-turn" | "turn-end"): { ok: boolean; reason?: string };
 }
 
@@ -156,7 +162,7 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
   };
   const controller = observer(penro, { ctx: { tokenMeter } }, {
     before: toolPairingBalancedBefore, after: toolPairingBalancedAfter,
-    visibleTodoUpdates, checkpoint: makeSpineCheckpoint,
+    visibleTodoUpdates, checkpoint: makeSpineCheckpoint, genuineUser: genuineFoldUser,
   });
   controller.contextWindow = penro.contextWindow;
   const penroAdapter = {
@@ -171,13 +177,24 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
       // The virtual cooldown checkpoint has no foldable content. Expose
       // the wire checkpoints' source markers to DSH's group classifier.
       const surface = view.session;
-      return controller.hasFoldableSpan({
+      const session = {
         ...surface,
         deriveEventMessage(event: Parameters<typeof surface.deriveEventMessage>[0]) {
           const message = surface.deriveEventMessage(event);
+          if ((event?.data.source as { kind?: string } | undefined)?.kind === "spine-checkpoint" && event) {
+            const card = isCheckpointMessage(working[event.workingIndex]!);
+            return { ...message, source: {
+              kind: card.foldId ? "spine-fold" : "spine-checkpoint",
+              foldId: card.foldId,
+              compactionId: card.compactionId,
+              backupName: card.hasBackup && !card.isDeleted ? card.compactionId : undefined,
+            } };
+          }
           return event?.data.source ? { ...message, source: event.data.source } : message;
         },
-      }, measurement);
+      };
+      return runWithFoldVaultScope({ store: input.store, conversationId: conversationKey }, () =>
+        controller.hasFoldableSpan(session, measurement)).value;
     },
     configureOptions: {
       model: penro.model,
@@ -206,7 +223,7 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
     session, nowMs, observedCacheRoutes: penro.observedCacheRoutes,
     selectNewestChunk(_session: unknown, _measurement: unknown, _key: string, options: Selection) {
       state.maintenanceAbort.signal.throwIfAborted();
-      const chunk = input.select(options);
+      const chunk = input.select(options, count > 0);
       state.maintenanceAbort.signal.throwIfAborted();
       if (!chunk) return null;
       return Object.assign(chunk, { [TODO_SPLIT]: chunk.todoSplit });

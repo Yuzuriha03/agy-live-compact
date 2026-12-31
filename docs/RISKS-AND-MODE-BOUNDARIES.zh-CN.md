@@ -1,10 +1,10 @@
-# agy-live-compact v1.4.0 配置与恢复
+# agy-live-compact v1.4.1 配置与恢复
 
 [English](./RISKS-AND-MODE-BOUNDARIES.md) · [安装说明](../README.zh-CN.md) · [验收记录](BEHAVIOR-ACCEPTANCE.zh-CN.md)
 
 ## 各项操作如何生效
 
-本版采用 [DSH Live Compact v1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) 内核，通过[来源清单](../src/upstream/source.json) 固定 40 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
+本版采用 [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd) 内核，通过[来源清单](../src/upstream/source.json) 固定 40 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
 
 | 操作 | 钩子与 MCP 的作用 | 请求经过 Bridge 时的作用 |
 | --- | --- | --- |
@@ -131,7 +131,7 @@ Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应�
 
 `penroUsableWindow` 以词元为单位限制可用窗口。正整数至少为 4,096，只能收紧宿主上限。填 `0` 表示跟随宿主上限，清空则继承环境变量或默认值。
 
-关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee/test/subagent-threshold.test.mjs)
+关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/test/subagent-threshold.test.mjs)
 
 其他压缩引擎接管会话时，面板隐藏会话状态指示。页面可见时每 8 秒检查一次归属，Live Compact 恢复接管后重新显示。显式关闭 `showStatusPill` 会停止这项检查。
 
@@ -170,6 +170,10 @@ Bridge 的规划线程按顺序执行归档写入。处理超长工具结果时�
 
 ## 本地小切与缓存
 
+对费率未知的模型，缺少缓存读数时，只有供应商独立上报的输入量和输出量之和与总量相符，控制器才会推算缓存读取量为零。Gemini 回执中的输入量已包含缓存写入量。用量数据不全时，Bridge 仍可据此估算上下文压力。
+
+当 AGY 能确认直属子代理及其所属的父会话轮次时，本地小切可在卡片上记录子代理的状态。适配器先核对原始用户消息，再重放已有的小切记录。同一轮中再次调用已结束的子代理时，卡片可以重新显示其运行状态。[AGY 钩子事件](https://antigravity.google/docs/hooks/)
+
 当整批收益无法精确计算时，上游规划器会估算剩余可压缩历史的节省上限，继续检查缓存重写比例。
 
 阶段折叠优先为已完成的工作生成摘要。上游规划器根据可用窗口和阶段折叠状态调整小切起点，默认停切线 `bigGate` 跟随可用窗口。显式设置的正整数 `minTokens` 和 `bigGate` 优先。窗口压力较低时，规划器保护近期轮次，让小切和折叠错开执行。通过收益与工具配对检查后，规划器在本地生成卡片或指针。切点之前的前缀得以保留，后缀重写仍可能影响后续缓存命中。
@@ -185,6 +189,8 @@ DSH 计量器统计消息、推理、系统文本和工具定义。供应商上�
 用 `cli stats --review` 核对已提交的批次。在 Bridge 进程中设置 `SPINE_OBSERVE_CUTS=1` 后，可以通过 `cli economics --json` 对比供应商上报的相邻用量样本。
 
 ## 阶段折叠
+
+发出折叠提示前，控制器会计算来源目录的开销，并为摘要预留空间。常规折叠每次评估最多四个区间，计入仍需保留的后缀。如果最早一组的净收益过低，控制器可以继续评估后面的区间。宿主通知会分隔区间，当前用户轮次仍会延续。
 
 折叠完成后，常规提示暂停 8 步。同一轮中连续忽略提示时，间隔依次为 8、16、32 步。上下文压力紧急时，若扣除调用和回执的开销后仍能净释放至少 256 个词元，控制器可在折叠后的间隔内允许直接调用。成功的单独检索可在原授权范围内保留一次后续操作机会，省去重复的紧急提示。
 
@@ -209,7 +215,7 @@ AGY 控制模型选择、压缩时机和通用重试。默认摘要路径先备�
 
 在受保护的回放路由上，DSH 可将默认预留空间缩减到消息预算的 15%，下限为 16,384 个词元。新工具结果的入站归档与摘要预算采用同一条调整后的压力线。显式配置的预留空间和模型策略优先，宿主指定的输出上限优先于默认摘要上限。AGY 实际替换历史后才计入原生压缩次数，匹配的会话事件与 Bridge 回执只计一次。
 
-DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
+DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
 
 - 附上全文（`attach`）适用于公共前缀至少覆盖上次文本的 90% 且符合模型限制的情况。
 - 少发（`send-less`）适用于缺少上次前缀或匹配不足 90% 的情况，发送任务、已提取事实和其余待摘要正文。`SPINE_THUNDER_MODEL` 默认为 `flash`。设为 `27b` 时，前缀超过 80,000 个词元也会选择少发。

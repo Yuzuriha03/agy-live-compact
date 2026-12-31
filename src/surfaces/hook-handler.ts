@@ -17,7 +17,7 @@ import { checkpointMessage } from "../host/checkpoint.js";
 import { recordMcpBinding } from "../host/mcp-binding.js";
 import { hasExplicitSubagentSignal, observeForkLineage } from "../host/fork-lineage.js";
 import { revisionHistory } from "../host/ingress-revisions.js";
-import { registerSubagent } from "../host/first-step.js";
+import { registerSubagent, settleSubagent } from "../host/first-step.js";
 import { applySessionControl, clearSessionGrant, controlCommand, CONTROL_USAGE, effectiveSessionSettings, formatSessionStatus } from "../host/session-controls.js";
 import { recordL3Diagnostics, sessionAttachment } from "../host/penro-session.js";
 import { paused } from "../upstream/penro-controls.js";
@@ -27,6 +27,7 @@ import type {
   LiveCompactSettings,
   PostToolUseInput,
   PostToolUseOutput,
+  PreInvocationInput,
   SessionRuntimeState,
   StopHookInput,
 } from "../types.js";
@@ -195,7 +196,7 @@ async function onToolResult(
   return output === rawText ? {} : { overwriteResult: output };
 }
 
-async function dispatchHook(event: string, input: PostToolUseInput & StopHookInput): Promise<PostToolUseOutput> {
+async function dispatchHook(event: string, input: PostToolUseInput & StopHookInput & PreInvocationInput): Promise<PostToolUseOutput> {
   const settings = loadSettings();
   if (!input || typeof input !== "object" || Array.isArray(input)) return {};
   if (settings.standDown || typeof input.conversationId !== "string" || !input.conversationId.trim()) return {};
@@ -221,7 +222,9 @@ async function dispatchHook(event: string, input: PostToolUseInput & StopHookInp
 
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     if (event === "session-start" || event === "pre-invocation") {
-      registerSubagent(store, conversationId, input);
+      registerSubagent(store, conversationId, input, event === "pre-invocation");
+    } else if (event === "stop") {
+      settleSubagent(store, conversationId, input);
     }
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);

@@ -173,7 +173,11 @@ function inspectGeneration(rawText: string, checkpoint = false) {
     observedCallId: calls === 1 ? ids.values().next().value : undefined,
     interrupted,
     observedCache: (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0,
-    cacheRead, cacheWrite, reportedTotal,
+    cacheRead, cacheWrite,
+    // DSH can infer a missing zero read from a balanced receipt. A total
+    // used to derive either side cannot independently confirm that balance.
+    reportedTotal: cacheRead !== undefined || (prompt !== undefined && prompt > 0 && hasOutput)
+      ? reportedTotal : undefined,
     summary: checkpoint && !calls ? /<summary>([\s\S]*?)<\/summary>/.exec(summary.join(""))?.[1]?.trim() : undefined,
   };
 }

@@ -5,7 +5,7 @@ import { engineSource, synchronousMethod, unique, variable } from "./engine.mjs"
 // state (reservations, cache evidence, symbols) in one generated ESM module.
 const exports = [
   "reserveStep", "makeSpineCheckpoint", "CHECKPOINT_PREAMBLE", "MARK",
-  "classifyUserEvent", "orderFirstStep", "firstStepKind", "visibleTodoUpdates", "protectedTodoIndex", "midTurnSkipReason",
+  "classifyUserEvent", "genuineFoldUser", "orderFirstStep", "firstStepKind", "visibleTodoUpdates", "protectedTodoIndex", "midTurnSkipReason",
   "turnEndGainFloor", "roomToDefer", "routePressureLimit", "localCutPolicy", "projectedDrain", "lowGainBatch",
   "CUT_SKIPPED", "TODO_SPLIT", "URGENT_TOKENS", "MAX_TAIL", "MID_TURN_MIN_GAIN",
   "MID_TURN_WINDOW", "MID_TURN_STEP_GAP", "MID_TURN_MAX_CUTS", "MID_TURN_REWRITE_LIMIT",

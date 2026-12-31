@@ -154,7 +154,15 @@ export interface CheckpointState {
   firstStep?: StepReading;
   afterCompact?: StepReading;
   parentAgent?: { id: string; createdAt: number; seeded: boolean };
-  childAgents?: Array<{ id: string; name?: string; createdAt: number }>;
+  childAgents?: Array<{
+    id: string;
+    name?: string;
+    createdAt: number;
+    startAnchor?: string;
+    invocationNum?: number;
+    initialNumSteps?: number;
+    settled?: { anchor?: string; reason?: string };
+  }>;
   requestSavings?: {
     usd: number | null;
     // Operations before this boundary are already in the opening balance.
@@ -350,6 +358,7 @@ export interface SerializedSurfaceGroup {
     soleCallId?: string;
   }>;
   genuineUser?: boolean;
+  trailingTokens?: number;
   id: string;
   kind: "user" | "work" | "summary";
   complete: boolean;

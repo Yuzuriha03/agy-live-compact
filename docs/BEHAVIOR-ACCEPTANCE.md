@@ -1,10 +1,20 @@
-# Verification results · agy-live-compact v1.4.0
+# Verification results · agy-live-compact v1.4.1
 
 [简体中文](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
 ## Reading these results
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## v1.4.1 upstream integration on Windows
+
+All 40 JavaScript modules and three resources in the [source manifest](../src/upstream/source.json) matched the Git blobs in [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd). With the DSH 0.4.1-alpha.1 reference dependencies, all 37 metering comparisons passed. Across 15 upstream test files, 488 tests passed and the Windows run skipped one symbolic link case.
+
+On Windows with Node.js 24.22.1, 592 tests passed across 46 files. The two Linux login tests were skipped. Type checking, strict AGY validation and a byte-for-byte rebuild passed. The bundle's SHA-256 was `7f1209dae38a8a3b38cc45a28f0d55f4b65253e6367e03f3b1dac211d3b2c2ad`.
+
+An isolated Bridge forwarded synthetic tool histories to a local HTTP receiver. The Code Assist request shrank from 116,331 to 30,996 bytes and the Gemini API request from 116,293 to 30,958 bytes. Both contained a local cut card and the final user message. All seven diagnostic checks passed with the test listener active.
+
+[Subagent lifecycle](../tests/lifecycle-acceptance.test.mjs) · [Cache readings](../tests/v13-settings.test.mjs) · [Fold ranges](../tests/v131-fold.test.mjs) · [Archive access](../tests/v13-reads.test.mjs)
 
 ## v1.4.0 upstream integration on Windows
 
@@ -462,7 +472,7 @@ All 14 earlier discrepancies passed their original criteria. Command receipts wi
 ### Repeat specific tests
 
 ```powershell
-# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.4.0 checkout with dependencies and test/helpers/hybrid.mjs.
+# Set SPINE_UPSTREAM_REF_DIR to a DSH Live Compact v1.4.1 checkout with dependencies and test/helpers/hybrid.mjs.
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF can point to a DSH reference checkout with node_modules.

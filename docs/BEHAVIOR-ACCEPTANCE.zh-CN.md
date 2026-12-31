@@ -1,10 +1,20 @@
-# agy-live-compact v1.4.0 验收记录
+# agy-live-compact v1.4.1 验收记录
 
 [English](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
 ## 如何阅读记录
 
 各表按当时的构建和运行条件记录结果。请求缩短比较成功发出的正文所占字节数，预计节省按本地账本统计，供应商缓存命中和实际费用另需用量数据。下文的构建摘要用于定位原始样本。
+
+## v1.4.1 上游同步验收
+
+[来源清单](../src/upstream/source.json) 中的 40 个 JavaScript 模块和 3 项资源均与 [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd) 的 Git 对象逐字节一致。使用 DSH 0.4.1-alpha.1 参考依赖，37 项计量对照全部通过。上游 15 个测试文件中有 488 项通过，Windows 环境按上游规则跳过 1 项符号链接测试。
+
+在 Windows 和 Node.js 24.22.1 上运行 46 个测试文件，592 项通过，跳过 2 项 Linux 专用登录测试。类型检查、AGY 插件严格校验均通过，重新构建的文件与受测文件逐字节一致。构建产物的 SHA-256 为 `7f1209dae38a8a3b38cc45a28f0d55f4b65253e6367e03f3b1dac211d3b2c2ad`。
+
+在隔离环境中，Bridge 将合成的工具调用历史转发到本机模拟服务。Code Assist 请求从 116,331 字节缩至 30,996 字节，Gemini API 请求从 116,293 字节缩至 30,958 字节。两个请求均包含本地小切卡片和最后一条用户消息。测试监听器运行期间，7 项诊断全部通过。
+
+[子代理生命周期](../tests/lifecycle-acceptance.test.mjs) · [缓存读数](../tests/v13-settings.test.mjs) · [折叠区间](../tests/v131-fold.test.mjs) · [归档回读](../tests/v13-reads.test.mjs)
 
 ## v1.4.0 上游同步验收
 
@@ -462,7 +472,7 @@ Windows 上使用独立测试项目，以 `lc-probe` 作为项目插件目录名
 ### 专项复跑
 
 ```powershell
-# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.4.0 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
+# 将 SPINE_UPSTREAM_REF_DIR 指向上游 v1.4.1 源码目录，安装好依赖并确认其中有 test/helpers/hybrid.mjs。
 npm test
 node scripts/verify-meter.mjs
 # DSH_TOKEN_METER_REF 可以指向已安装依赖的 DSH 参考目录。

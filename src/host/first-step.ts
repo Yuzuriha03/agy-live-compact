@@ -5,7 +5,7 @@ import { hasExplicitSubagentSignal } from "./fork-lineage.js";
 import type { ISpineStore } from "../storage/shadow-db.js";
 import { isHostSystemEnvelopeOnly, normalizeContentForFingerprint } from "../economics/penro-fold.js";
 import type { FirstStepPrefixCommit } from "../economics/penro-estimators.js";
-import type { CheckpointState, GeminiContent, HookCommonInput, StepReading } from "../types.js";
+import type { CheckpointState, GeminiContent, HookCommonInput, PreInvocationInput, StepReading, StopHookInput } from "../types.js";
 
 export function isStablePrefix(message: GeminiContent): boolean {
   // A settings suffix can be ignored for identity but still belongs after
@@ -98,26 +98,68 @@ export function recordStepUsage(
 
 type Catalog = NonNullable<CheckpointState["childAgents"]>;
 
+function consistentParent(input: HookCommonInput, parent: string) {
+  return [input.parentConversationId, input.parent_conversation_id, input._meta?.parentConversationId]
+    .every(value => value === undefined || value === parent);
+}
+
 // Only an explicit subagent Hook with a direct parent can add a catalog
 // entry. The root conversation alone cannot distinguish a nested agent.
-export function registerSubagent(store: ISpineStore, id: string, input: HookCommonInput) {
+export function registerSubagent(store: ISpineStore, id: string, input: PreInvocationInput, invocation: boolean) {
   if (!hasExplicitSubagentSignal({ ...input })) return;
   const parent = input.parentConversationId ?? input.parent_conversation_id ?? input._meta?.parentConversationId;
   if (typeof parent !== "string" || !parent || parent === id || !store.hasSession(parent) ||
       store.resolveCanonicalSessionId(parent) !== parent || store.getForkLineage(id)) return;
-  if (input.parentConversationId && input.parent_conversation_id && input.parentConversationId !== input.parent_conversation_id) return;
-  if (input._meta?.parentConversationId !== undefined && input._meta.parentConversationId !== parent) return;
+  if (!consistentParent(input, parent)) return;
   const owner = store.updateCheckpoint(id, state =>
     state.parentAgent ??= { id: parent, createdAt: Date.now(), seeded: input.isSeeded === true || input._meta?.isSeeded === true });
   if (owner.id !== parent) return;
+  const startAnchor = store.getSessionState(parent).lastTurnAnchorFp;
+  const invocationNum = invocation && Number.isSafeInteger(input.invocationNum) ? input.invocationNum : undefined;
+  const initialNumSteps = invocation && Number.isSafeInteger(input.initialNumSteps) ? input.initialNumSteps : undefined;
   store.updateCheckpoint(parent, state => {
-    if (state.childAgents?.some(child => child.id === id)) return;
+    const existing = state.childAgents?.find(child => child.id === id);
+    if (existing) {
+      if (!invocation || existing.createdAt !== owner.createdAt || !startAnchor) return;
+      // The same parent turn can resume a child. A repeated delivery of an
+      // earlier PreInvocation must not reopen an already completed run.
+      const nextTurn = existing.settled?.anchor !== startAnchor;
+      if (initialNumSteps !== undefined && existing.initialNumSteps !== undefined) {
+        if (initialNumSteps < existing.initialNumSteps) return;
+        if (initialNumSteps === existing.initialNumSteps && (invocationNum ?? 0) <= (existing.invocationNum ?? 0)) return;
+      } else if (existing.settled && !nextTurn &&
+          (invocationNum === undefined || invocationNum <= (existing.invocationNum ?? -1))) return;
+      if (existing.settled || !existing.startAnchor) {
+        existing.startAnchor = startAnchor;
+        delete existing.settled;
+      }
+      existing.invocationNum = invocationNum;
+      existing.initialNumSteps = initialNumSteps;
+      return;
+    }
     const children = new Map<string, Catalog[number]>();
     observePrompt({ statsPrefix: { children } }, { type: "subagent/catalog", data: {
       mode: "unknown", childId: id, name: input.subagentName ?? input._meta?.subagentName, childCreatedAt: owner.createdAt,
     } });
     const child = children.get(id);
-    if (child) (state.childAgents ??= []).push(child);
+    if (child) (state.childAgents ??= []).push({ ...child, startAnchor, invocationNum, initialNumSteps });
+  });
+}
+
+export function settleSubagent(store: ISpineStore, id: string, input: StopHookInput) {
+  // Stop attempts count continuations within a turn, separately from model invocations.
+  const continuing = input.continuationActive ?? (input.executionNum ?? 0) > 0;
+  if (input.fullyIdle !== true || continuing || input.conversationId?.trim() !== id) return;
+  const owner = store.updateCheckpoint(id, state => state.parentAgent);
+  if (!owner || !consistentParent(input, owner.id) || !store.hasSession(owner.id) ||
+      store.resolveCanonicalSessionId(owner.id) !== owner.id || store.getForkLineage(id)) return;
+  const anchor = store.getSessionState(owner.id).lastTurnAnchorFp;
+  const reason = input.terminationReason;
+  store.updateCheckpoint(owner.id, state => {
+    const child = state.childAgents?.find(row => row.id === id && row.createdAt === owner.createdAt);
+    if (child) child.settled ??= {
+      anchor, reason: typeof reason === "string" && /^[\w-]{1,64}$/.test(reason) ? reason : undefined,
+    };
   });
 }
 

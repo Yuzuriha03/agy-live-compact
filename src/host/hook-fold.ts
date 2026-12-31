@@ -594,7 +594,8 @@ export function evaluateHookFoldNotice(params: HookFoldNoticeParams): {
       runtime.foldRejections = undefined;
     }
     const diagnostics = { evaluations: 0 };
-    const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics);
+    const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics,
+      { store: params.store, conversationId: sess.conversationId, modelRequest: false });
 
     sess.lastFoldTokensEst = measuredTokens;
 

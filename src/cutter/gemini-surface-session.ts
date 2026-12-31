@@ -387,14 +387,17 @@ export function createGeminiDshSession(
     _indexEventAfterUnbalanced: (seq) => !indexAfter.get(seq),
   };
 
-  const calls = indexToolCalls(events);
+  // Measurements and fold previews do not need the L2 tool index.
+  let calls: ReturnType<typeof indexToolCalls> | undefined;
   const priced = events.map((event) => estimateDshSurfaceMessage(session.deriveEventMessage(event)));
   const totalTokens = priced.reduce((s, n) => s + n, 0);
   return {
     session,
     pairing,
     events,
-    calls,
+    get calls() {
+      return calls ??= indexToolCalls(events);
+    },
     estimateMessage: estimateDshSurfaceMessage,
     measurement: { totalTokens, nodes: events.map((e, i) => ({ seq: e.seq, tokens: priced[i] || 0 })) },
     workingIndexOfSeq(seq: number): number {

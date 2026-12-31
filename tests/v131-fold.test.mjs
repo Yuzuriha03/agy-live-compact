@@ -305,6 +305,41 @@ test("#158 a returned sibling consumes the grant without marking a bridge", asyn
 const reminder = time => user("The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n" +
   "<SYSTEM_MESSAGE>" + time + "</SYSTEM_MESSAGE>");
 
+test("retained system rows split priced ranges and cannot be removed by spanning their endpoints", async t => {
+  const { contents, state, send, call, store, conversationId } = await fixture(t);
+  contents.splice(3, 0, user("<SYSTEM_MESSAGE>Keep these instructions</SYSTEM_MESSAGE>"));
+  assert.equal(send().stageFoldNoticeAttached, true);
+  const groups = JSON.parse(store.getSessionState(conversationId).surfaceGroupsJson);
+  assert.ok(groups[1].trailingTokens > 0);
+  const { grant } = state();
+  const [[start_id], , [end_id]] = grant.spans;
+  assert.ok(!grant.notice.includes(start_id + ".." + end_id));
+  const result = await call("fold", { changes: [{ start_id, end_id, text: "Report" }] });
+  assert.match(result.text, /non-contiguous range/);
+  assert.equal(store.getSessionState(conversationId).archiveCount, 0);
+});
+
+for (const pause of [{ frozen: true }, { enabled: false }]) {
+  test("a genuine turn while " + Object.keys(pause)[0] + "=" + Object.values(pause)[0] +
+    " clears the turn pause and preserves the rejection streak", async t => {
+    const { contents, state, call, store, settings, conversationId } = await fixture(t);
+    for (let i = 0; i < 2; i++) assert.ok((await call("fold", { changes: [] })).isError);
+    assert.equal(state().foldRejections.foldPausedForTurn, true);
+    const replay = () => applyGeminiLocalCuts({
+      conversation_id: conversationId, model: "gemini-2.5-pro", provider: "antigravity", contents,
+    }, { ...settings, ...pause }, store);
+    contents.push(reminder("time"));
+    replay();
+    assert.equal(state().foldRejections.foldPausedForTurn, true);
+    contents.push(user("Computer use activity update"));
+    replay();
+    const counters = state().foldRejections;
+    assert.equal(counters.foldPausedForTurn, false);
+    assert.equal(counters.turnFoldRejections, 0);
+    assert.equal(counters.consecutiveFoldRejections, 2);
+  });
+}
+
 test("clock reminders split fold ranges and keep validation retries bound to the genuine user", async t => {
   const { contents, state, send, call } = await fixture(t);
   contents.splice(3, 0, reminder("earlier"));

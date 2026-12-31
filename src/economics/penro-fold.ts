@@ -2,7 +2,7 @@
 import { cue, groupsOf, MAX_FOLD_CHANGES, rangeTitle } from "../upstream/penro-fold.js";
 import {
   CHECKPOINT_PREAMBLE as SPINE_CHECKPOINT_PREAMBLE, MARK as SPINE_EXTRACT_MARK,
-  classifyUserEvent, toolPairingBalancedAfter, toolPairingBalancedBefore, visibleTodoUpdates,
+  genuineFoldUser, toolPairingBalancedAfter, toolPairingBalancedBefore, visibleTodoUpdates,
 } from "dsh:planner";
 import { estimateTokens } from "../cutter/token-estimator.js";
 import { sha256Hex } from "../cutter/encoding.js";
@@ -293,7 +293,7 @@ export function buildSurfaceGroups(
     before: toolPairingBalancedBefore,
     after: toolPairingBalancedAfter,
     visibleTodoUpdates,
-    genuineUser: (_session: unknown, seq: number) => classifyUserEvent(session, seq).isGenuineUserBoundary,
+    genuineUser: genuineFoldUser,
   };
   const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, meter.measure());
 
@@ -331,6 +331,7 @@ export function buildSurfaceGroups(
     const startMsgFp = fps[0] ?? fingerprintFn(working[startIdx]!);
     result.push({
       id, kind: group.kind, complete: group.complete, tokens: group.tokens,
+      ...(group.trailingTokens !== undefined && { trailingTokens: group.trailingTokens }),
       ...(group.genuineUser === false && { genuineUser: false }),
       startIdx, endIdx: Math.max(startIdx, endIdx), startMsgFp, endMsgFp: fps.at(-1) ?? startMsgFp, msgFps: fps,
       ...(rawFps && { rawMsgFps: rawFps }),

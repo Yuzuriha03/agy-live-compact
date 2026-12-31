@@ -1,8 +1,8 @@
-# agy-live-compact v1.4.0
+# agy-live-compact v1.4.1
 
 [简体中文](./README.zh-CN.md) · [Configuration and recovery](docs/RISKS-AND-MODE-BOUNDARIES.md) · [Verification results](docs/BEHAVIOR-ACCEPTANCE.md)
 
-This community port brings [DSH Live Compact v1.4.0](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
+This community port brings [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
 
 ## Install
 
@@ -85,7 +85,7 @@ The session counter advances when AGY replaces the history. A matching transcrip
 
 On the default summary path, the adapter backs up the history first. When the estimated input exceeds 82% of the configured summary window, it shortens the summary input locally. An explicit context overflow can trigger one shorter retry for an unshortened input above 64,000 estimated tokens.
 
-The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
+The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
 
 Before compaction, the plugin can prompt the model to save progress once per cycle. The next invocation restores the latest checkpoint and up to 12 references in the same conversation.
 
@@ -103,6 +103,7 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 ## Release notes
 
+- [v1.4.1](docs/releases/v1.4.1.md) · Stage folding costs, subagent status and cache readings
 - [v1.4.0](docs/releases/v1.4.0.md) · Stage folding, billing modes, table previews and replay across model switches
 - [v1.3.4](docs/releases/v1.3.4.md) · Stage folding intervals, summary budgets and first-step cache readings
 - [v1.3.3](docs/releases/v1.3.3.md) · Context budgets, native compaction counts and forked conversation recall
@@ -121,9 +122,9 @@ npm test
 agy plugin validate --strict .
 ```
 
-The [source manifest](src/upstream/source.json) pins 40 JavaScript modules to [c7f71d3](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) binds the original DSH selection and maintenance methods. AGY supplies the [tool registry](src/host/dsh-tools.ts), [session history](src/host/dsh-history.ts) and [archive storage](src/host/vault-storage.ts) used by the upstream modules.
+The [source manifest](src/upstream/source.json) pins 40 JavaScript modules to [6692f07](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) binds the original DSH selection and maintenance methods. AGY supplies the [tool registry](src/host/dsh-tools.ts), [session history](src/host/dsh-history.ts) and [archive storage](src/host/vault-storage.ts) used by the upstream modules.
 
-Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.4.0 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
+Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.4.1 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
 
 ## License
 

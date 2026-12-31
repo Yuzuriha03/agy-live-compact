@@ -58,6 +58,7 @@ declare module "dsh:planner" {
   export function toolPairingBalancedBefore(session: unknown, seq: number): boolean;
   export function toolPairingBalancedAfter(session: unknown, seq: number): boolean;
   export function classifyUserEvent(session: unknown, seq: number): { isGenuineUserBoundary: boolean };
+  export function genuineFoldUser(session: unknown, seq: number): boolean;
   export function estimateOfficialSummaryInput(messages: unknown[]): number;
   export function tagOfficialSummary<Block extends string | { type: string; text: string }>(
     officialResult: { summary: Block[] }, backupName: string,

@@ -32,7 +32,7 @@ import {
 } from "dsh:planner";
 import { hasPruneMarker } from "../upstream/prune-marker.js";
 import { shadowFileBody } from "../upstream/shadow.js";
-import { pressureEngine, runDshMaintenance, type PricedCard, type TurnEndGuard } from "../host/dsh-maintenance.js";
+import { pressureEngine, runDshMaintenance, type PricedCard, type Selection } from "../host/dsh-maintenance.js";
 import {
   buildSurfaceGroups,
   isCheckpointMessage,
@@ -64,6 +64,7 @@ import {
 import type { ISpineStore, SaveBlobInput } from "../storage/shadow-db.js";
 import { RESULT_ORDINAL } from "../types.js";
 import type {
+  CheckpointState,
   CommittedFoldSpanPlan,
   DualProtocolGeminiPayload,
   GeminiContent,
@@ -858,22 +859,43 @@ function completedHistory(
   return { historicalEvents, canRestoreHistorical: (id: string) => originals.has(id) };
 }
 
+// Hooks identify the parent turn, not an exact tool sequence. Verify both
+// anchors against the submitted history before replay can replace either one.
+function subagentHistory(
+  children: CheckpointState["childAgents"], working: GeminiContent[], observed: string[],
+) {
+  if (!children?.length) return;
+  const turns = new Map<string, number>();
+  const rows = new WeakMap<GeminiContent, number>();
+  for (const [index, message] of working.entries()) {
+    if (isRealUserPrompt(message)) turns.set(index + ":" + observed[index], turns.size + 1);
+    rows.set(message, Math.max(1, turns.size));
+  }
+  const events = [];
+  for (const child of children) {
+    const start = child.startAnchor && turns.get(child.startAnchor);
+    if (!start) continue;
+    const end = child.settled?.anchor && turns.get(child.settled.anchor);
+    if (child.settled && (!end || end < start)) continue;
+    events.push({ type: "subagent/catalog", data: {
+      turn: start, childId: child.id, name: child.name, mode: "unknown",
+    } });
+    if (end) events.push({ type: "user/message", data: {
+      turn: end, source: { kind: "subagent-settled", senderSessionId: child.id, stopReason: child.settled?.reason },
+    } });
+  }
+  if (events.length) return { rows, jobs: collectJobs(events) };
+}
+
 function selectNewestGeminiChunk(
   working: GeminiContent[],
-  options: {
-    settings: ReturnType<typeof import("../upstream/settings.js").readSettings>;
-    engine: LiveCompactSettings["engine"];
+  options: Selection & {
+    reprojected: boolean;
     cardUsage: boolean;
-    midTurn: boolean;
-    protectRecentTurns: boolean;
-    retainedTables?: Set<number>;
     systemMessage?: ReturnType<typeof measureHeader>["systemMessage"];
     conversationKey: string;
-    drain: boolean;
-    totalTokens: number;
     restoreOriginals: (contents: GeminiContent[]) => GeminiContent[];
-    turnEnd?: TurnEndGuard;
-    diagnostics?: { subReason?: string };
+    children: ReturnType<typeof subagentHistory>;
   }
 ): EvaluatedGeminiChunk | null {
   if (working.length === 0) {
@@ -897,6 +919,21 @@ function selectNewestGeminiChunk(
       block.text = hasPruneMarker(full) ? "" : full;
     }
   }
+  // Reuse DSH's lazy indexes. A committed cut can renumber anonymous calls
+  // and job ranges, while a restored excerpt can reveal a job receipt.
+  const { children } = options;
+  if (children) {
+    // DSH compares the turn of a card's source rows to the job's start and
+    // end turns. A mixed row finishes the previous turn before starting one.
+    for (const event of projection.events) {
+      const row = working[event.workingIndex];
+      const turn = row && children.rows.get(row);
+      if (!turn) continue;
+      event.data.turn = event.type === "tool/result" && isMixedToolResponse(row)
+        ? Math.max(1, turn - 1) : turn;
+    }
+  }
+  const jobs = options.reprojected || restored !== working ? collectJobs(projection.events) : options.jobs;
   const selected = upstreamSelectNewestChunk(
     projection.session,
     { ...projection.measurement, totalTokens: options.totalTokens },
@@ -911,8 +948,8 @@ function selectNewestGeminiChunk(
       engine: options.engine,
       totalTokens: options.totalTokens,
       drain: options.drain,
-      calls: projection.calls,
-      jobs: collectJobs(projection.events),
+      calls: options.reprojected ? projection.calls : options.calls,
+      jobs: children ? jobs.concat(children.jobs) : jobs,
       diagnostics: options.diagnostics ?? {},
       estimateMessage: projection.estimateMessage,
       turnEnd: options.turnEnd,
@@ -1659,6 +1696,9 @@ export function applyGeminiLocalCuts(
   const captured = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured);
 
+  // Only span selection needs the child catalog. Keep the original row
+  // references until then, since replay mutates the working array in place.
+  const submittedRows = settings.localCut && !guard ? working.slice() : [];
   const evidence = trackReplacements(working, conversationKey);
   const replayedCuts = guard ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence);
 
@@ -1758,7 +1798,8 @@ export function applyGeminiLocalCuts(
 
     const diagnostics = { evaluations: 0 };
     const noticeXml = recovered ? undefined :
-      generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
+      generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics,
+        { store, conversationId: conversationKey, modelRequest: true });
     if (noticeXml && !isPluginInjectedNotice(working.at(-1)!)) {
       // DSH appends the notice for this request only. Never edit the task,
       // signed assistant message or tool receipt that preceded it.
@@ -1963,14 +2004,22 @@ export function applyGeminiLocalCuts(
     return { ok: true, saved, rewrite };
   }
 
+  let children: ReturnType<typeof subagentHistory>;
   const outcome = runDshMaintenance<EvaluatedGeminiChunk>({
+    store,
     synchronous: mode !== "bridge", working, settings, sess, penro, route, header: session, signal,
     key: store.dbPath + "\0" + conversationKey, nowMs, midTurn: isMidTurn, turnBase: sess.prevMeasuredTokens || null, wireFingerprint,
     measure: () => currentTokens,
     guard: () => Boolean(penro.appendOnly),
-    select: options => selectNewestGeminiChunk(working, {
-      ...options, cardUsage: settings.cardUsage, restoreOriginals, systemMessage, conversationKey,
-    }),
+    select(options, reprojected) {
+      if (!reprojected) {
+        const catalog = store.updateCheckpoint(conversationKey, state => state.childAgents);
+        children = subagentHistory(catalog, submittedRows, observed);
+      }
+      return selectNewestGeminiChunk(working, {
+        ...options, reprojected, cardUsage: settings.cardUsage, restoreOriginals, systemMessage, conversationKey, children,
+      });
+    },
     commit: writeChunk,
   });
   const finish = (result: { count: number; reason?: string }) =>

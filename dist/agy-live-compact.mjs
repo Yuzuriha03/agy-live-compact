@@ -1343,11 +1343,13 @@ function registerStrandedWxi(writeToken, canonicalFile, inodeIdentity, linklessD
 }
 function forEachRawPinBus(visit) {
   const list = globalThis[RAW_PIN_BUS_ALL_SYMBOL];
+  const live2 = [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const buffer = list[i].deref();
-    if (buffer) visit(new BigInt64Array(buffer));
+    if (buffer) live2.push(buffer);
     else list.splice(i, 1);
   }
+  for (const buffer of live2) visit(new BigInt64Array(buffer));
 }
 function installWorkerExitHook() {
   if (globalThis[WORKER_HOOK_SYMBOL]) return;
@@ -2755,17 +2757,31 @@ function verifyWindowsSddlDacl(sddlText, userSid, kind) {
   if (expected.size !== 0 || count2 !== plan.allow.length) return { ok: false, reason: "missing ACE" };
   return { ok: true };
 }
-function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 }) {
+function inheritedShadowDacl(sddl, kind, allow) {
+  const dacl = sddl.trim().split(/\r?\n/).at(-1);
+  if (!dacl.startsWith("D:AI(")) return false;
+  const expected = new Set(allow);
+  const flags = kind === "dir" ? "OICIID" : "ID";
+  for (const ace of dacl.slice(4).split(/(?=\()/)) {
+    const match = /^\(A;([A-Z]+);FA;;;([A-Z0-9-]+)\)$/.exec(ace);
+    if (!match || match[1] !== flags || !expected.delete(normalizeSddlSid(match[2]))) return false;
+  }
+  return expected.size === 0;
+}
+function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3, probe: probe2 = false }) {
   const icaclsPath = win32Tool("icacls.exe", env);
   const plan = shadowAccessPlan("win32", sid, kind);
   const grantSuffix = kind === "dir" ? ":(OI)(CI)F" : ":F";
   const opts = { env, encoding: "utf8", stdio: "pipe", windowsHide: true, timeout: 15e3, maxBuffer: 65536 };
-  const saveAndVerify = () => {
+  const saveAndVerify = (preflight = false) => {
     const verifyFile = join(tmpdir(), `dsh-shadow-acl-verify-${randomBytes(8).toString("hex")}.sddl`);
     try {
       execFile3(icaclsPath, [canonical, "/save", verifyFile], opts);
       const sddl = decodeWindowsSddl(readFileSync(verifyFile));
       const verdict2 = verifyWindowsSddlDacl(sddl, sid, kind);
+      if (preflight && !verdict2.ok && inheritedShadowDacl(sddl, kind, plan.allow)) {
+        return { ok: false, inherited: true };
+      }
       if (verdict2.ok || !sddl.includes(";;;LA)") || !/^S-1-5-21-\d+-\d+-\d+-500$/.test(sid)) return verdict2;
       const expanded = verifyWindowsSddlDacl(sddl.replace(";;;LA)", `;;;${sid})`), sid, kind);
       if (!expanded.ok) return verdict2;
@@ -2780,6 +2796,16 @@ function runWindowsIcaclsAcl({ canonical, kind, sid, env, execFile: execFile3 })
       }
     }
   };
+  if (probe2) {
+    let current4;
+    try {
+      current4 = saveAndVerify(true);
+    } catch {
+      return false;
+    }
+    if (current4.ok) return true;
+    if (!current4.inherited) return false;
+  }
   const grantArgs = [canonical, "/inheritance:r"];
   for (const allowSid of plan.allow) grantArgs.push("/grant:r", `*${allowSid}${grantSuffix}`);
   execFile3(icaclsPath, grantArgs, opts);
@@ -2808,6 +2834,7 @@ ${sddl}\r
   if (!verdict.ok) {
     throw new Error(`spine: shadow icacls DACL verification failed (${verdict.reason})`);
   }
+  return true;
 }
 function defaultShadowAccessRunner({
   path: path20,
@@ -2816,7 +2843,8 @@ function defaultShadowAccessRunner({
   execFile: execFile3 = execFileSync,
   env = process.env,
   allowSharedFileDisplacement = false,
-  rawParentId
+  rawParentId,
+  preferIcacls = false
 } = {}) {
   if (platform !== "win32") {
     const plan = shadowAccessPlan(platform);
@@ -2907,15 +2935,25 @@ function defaultShadowAccessRunner({
       DSH_SHADOW_ACL_KIND: kind,
       DSH_SHADOW_ACL_SID: sid
     });
-    const preferIcacls = windowsAclUseIcacls || String(env?.SPINE_WINDOWS_ACL_ENGINE ?? "").trim().toLowerCase() === "icacls";
-    if (preferIcacls) {
+    const engine2 = envValue(env, "SPINE_WINDOWS_ACL_ENGINE").toLowerCase();
+    const requireIcacls = windowsAclUseIcacls || engine2 === "icacls";
+    let nativeVerified = false;
+    if (requireIcacls || preferIcacls && !engine2) {
       try {
-        runWindowsIcaclsAcl({ canonical: aclPath, kind, sid, env, execFile: execFile3 });
+        nativeVerified = runWindowsIcaclsAcl({
+          canonical: aclPath,
+          kind,
+          sid,
+          env,
+          execFile: execFile3,
+          probe: !requireIcacls
+        });
       } catch (execError) {
         execError.__shadowAclExecFailed = true;
         throw execError;
       }
-    } else {
+    }
+    if (!nativeVerified) {
       let result;
       try {
         result = execFile3(
@@ -2977,7 +3015,8 @@ function tightenShadow(path20, kind = "dir", access = {}) {
     execFile: access.execFile,
     env: access.env,
     allowSharedFileDisplacement: access.allowSharedFileDisplacement === true,
-    rawParentId: access.rawParentId
+    rawParentId: access.rawParentId,
+    preferIcacls: access.preferIcacls === true
   }));
   try {
     if (windows) {
@@ -3217,8 +3256,9 @@ function writeShadowFileLocked(file, body, access, { exclusive, noLinklessFallba
     }
     stagedIdentity = tightenCreatedShadow(target, fd, access) || stagedIdentity;
     rememberShadowParent(dir);
-    if (shadowUsage && basename(file) !== DECISIONS_NAME && isPluginShadowName(basename(file))) {
-      shadowUsage.bytes += typeof body === "string" ? Buffer.byteLength(body, "utf8") : body.byteLength;
+    if ((shadowUsage || rotationScope.batchWrites !== void 0) && basename(file) !== DECISIONS_NAME && isPluginShadowName(basename(file))) {
+      if (rotationScope.batchWrites !== void 0) rotationScope.batchWrites++;
+      if (shadowUsage) shadowUsage.bytes += typeof body === "string" ? Buffer.byteLength(body, "utf8") : body.byteLength;
     }
     write(fd, body);
     fsyncSync(fd);
@@ -4265,8 +4305,8 @@ function resolveTargetDirectory(options) {
 // src/upstream/source.json
 var source_default = {
   repository: "https://github.com/Tranquillitatis-Lab/dsh-live-compact",
-  version: "1.4.0",
-  revision: "c7f71d33fa604d651d3b52ddf7d8bd2c5eabd1ee",
+  version: "1.4.1",
+  revision: "6692f07a3b349c0961c782c5d601b892aa0269fd",
   tokenMeter: {
     package: "@deepseek-ai/dsh-token-meter",
     version: "0.3.0-rc.5",
@@ -4274,18 +4314,18 @@ var source_default = {
     sha256: "96aa2a125ad194286a6aa7935a9a0508752c3e8f0efbd35b13573bbaa0d72c8d"
   },
   files: {
-    "adapter.js": "c5633fcbcc4998a283271bf3d583a6e73dac65ef",
-    "client.js": "7e928ccc15dd8e57fed246344a7687d7171d0260",
+    "adapter.js": "4c74f97e36fca940de363dcbd0b994e91294f79a",
+    "client.js": "5011a7f209ab3ae9e3eac47c1ea8f6f76236fd10",
     "compact-prefix.js": "b9fa0ad44792eb5e4a589acb9b6fe17db1587d3f",
     "cooldown.js": "bb1be04e1a0094cf078781a644b1eda830caa967",
-    "gate.js": "64e2ee57552db7d68c5886da2654561267f27e44",
-    "index.js": "94c957bd14ece2eb3aa117fdc65fef9290814cfe",
+    "gate.js": "213709a679508c0d7bea605b6815751822bd5702",
+    "index.js": "5716db939b241197d35d5045bd898ea04b38d345",
     "penro-controls.js": "0065d835a7aeea1b8a55d600d8233caca5e5398a",
     "penro-dock.js": "dd944ae1fa777845699ef086dc63c5879ab6929e",
     "penro-economics.js": "8e35483a1841fcefb2a75f2081527bc1b114d93c",
     "penro-estimators.js": "bb1966e73d9d99ec88b4b1ef3a8ebff7ac1783ec",
     "penro-evidence.js": "7c45151c62ae341858056d48d7598e29d9c19e8b",
-    "penro-fold.js": "f5b69c6537d3ea4ca0c2fc89a4392f4147f82905",
+    "penro-fold.js": "e896feca697bb474438de00cdef88656885b27c0",
     "penro-history.js": "7dabedf8cb920567769361782c7b4b39c38942d5",
     "penro-host.js": "e2e0df5c7643b38b22597c85a52ab0719dc36992",
     "penro-ids.js": "af6d61c5a2fadb5308a2a4e1c14838548c4b4160",
@@ -4293,32 +4333,32 @@ var source_default = {
     "penro-ingress.js": "a5521c968c57e36b718d50cc5556e3d9dabf30b1",
     "penro-inheritance.js": "b708b4a4e4e3dcf7a8002245f5d66d57de084692",
     "penro-json-fields.js": "3d356f2236c622db9a34642d78413960fd0728da",
-    "penro-policy.js": "fa7688810452f1b6d1169cc156fcf3ce4d2e3b0f",
+    "penro-policy.js": "6f42cc7fde7220b6db42b3751aadcec41cdcdb71",
     "penro-prefix-state.js": "474fffec81b9e4a442523373b439b8a519c74522",
     "penro-presets.js": "c51a9d841e25b38595fe58dc5875fd629373056b",
-    "penro-rates.js": "280ae8b5d7b7c812f034d7d7d6f2a8b740465cb3",
+    "penro-rates.js": "cd7984ee26e31c707a6550f45ecc501069f0d236",
     "penro-read-targets.js": "51b1e0c9f80035efa7623ddbe02cbd25bf7065a8",
-    "penro-revisions.js": "0e2653d526b9132722d72842d3a5951d30020ccc",
+    "penro-revisions.js": "49e6ae481b499e66b1049c5b464c8aa40828350b",
     "penro-route.js": "2b5525157b59b2bd37ed508c1e50450455c9de1d",
     "penro-session-file.js": "afc1c0d946d6f9647f2823d7e4664394751f4014",
     "penro-structure-view.js": "c281bb31bac39db25af01e719a51c6d187f511ef",
     "penro-subagents.js": "27b31e0707616e4085ef90c83a04cc4cc88b2326",
     "penro-tables.js": "138321f41168c12505f457f3a7c7ac55815a2e5c",
     "penro-tool-operation.js": "2980832397e12a7d75b639d6d9d3fbf23f5013d3",
-    "penro-vault.js": "fbf9ff7981e8d3b3bbd205824e365e8c447022d1",
-    "plan.js": "f482bf71531cd40ed4138fb9b0380a3472899418",
+    "penro-vault.js": "d7efc6135986819544163f444c284a72067b70ca",
+    "plan.js": "650d1efd46dd7d85335345da6ebd8a450d1ee580",
     "prune-marker.js": "4bcd6a63a7f19c547952c8cd25ed3117e47aa978",
     "raw.js": "841c7645301c813add960f0372a5c6598b4ac322",
     "settings.js": "64120e8af5cfea36805094fdaf6dfbb41f4831e8",
     "shadow-search.js": "45894e444e4a2b53352f2527e1392d4d77d72929",
-    "shadow.js": "1dcce2c7827da8f3942046d64d2436eb7a0d0246",
+    "shadow.js": "1d6af84038838561977762aa407aed9f7801024d",
     "summary-profile.js": "20a7143a4f41e3841b43904c19c3ab7a15b25fc0",
     "thunder.js": "3932da0a09019d9d347379d6b3599d581d3a3bff"
   },
   resources: {
     "icon.svg": "989f3c91e7e910073852f03f4d31d6691f91038f",
     "penro-tool-operation.d.ts": "46ae182b48e8035a1b8382deac180561e72ef13a",
-    "shadow-save-worker.mjs": "4b877fa237c629860a54364f8ad22da23d57b0ed"
+    "shadow-save-worker.mjs": "275497fae5041eff5cd76fc6eeec6c2136b2ee4c"
   }
 };
 
@@ -7641,6 +7681,10 @@ function callJobId(raw) {
   const args = parseToolArguments(raw);
   return String(args.job_id || args.jobId || "");
 }
+function callTarget(raw) {
+  const args = parseToolArguments(raw);
+  return String(args.target || args.agent || args.name || args.sessionId || args.id || "");
+}
 var jobTools = /* @__PURE__ */ new Set(["bash", "pwsh", "shell", "terminal_send"]);
 function backgroundJobReceipt(text2, name) {
   if (name && !jobTools.has(name)) return;
@@ -7660,6 +7704,7 @@ function describedCall(name, raw, turn) {
     command: callCommand(name, raw),
     filePath: callFilePath(raw),
     jobId: callJobId(raw),
+    target: callTarget(raw),
     turn
   };
 }
@@ -7682,6 +7727,27 @@ function indexToolCalls(events) {
 function collectJobs(events) {
   const calls2 = /* @__PURE__ */ new Map();
   const jobs = /* @__PURE__ */ new Map();
+  const subagentsByName = /* @__PURE__ */ new Map();
+  const subagentKey = (childId) => `subagent:${childId}`;
+  const isSubagentTool = (name) => name === "subagent" || name === "subagent_run";
+  const pendingSubagentCalls = [];
+  const reopenSubagent = (target, callId) => {
+    const trimmed = String(target || "").trim();
+    if (!trimmed) return;
+    const childId = subagentsByName.get(trimmed) || trimmed;
+    const key = subagentKey(childId);
+    const prev = jobs.get(key);
+    if (!prev || prev.open) return;
+    if (prev.mode && prev.mode !== "continuable") return;
+    jobs.set(key, {
+      ...prev,
+      open: true,
+      toolCallId: callId || prev.toolCallId,
+      endTurn: void 0,
+      endSeq: void 0,
+      status: void 0
+    });
+  };
   const registered = /* @__PURE__ */ new Map(), recordedCalls = /* @__PURE__ */ new Map();
   for (const event of events || []) {
     if (event?.type !== "job/registered" && event?.type !== "job/settled") continue;
@@ -7696,6 +7762,65 @@ function collectJobs(events) {
     const data = event?.data || {};
     if (Number.isInteger(data.turn)) turn = data.turn;
     const eventTurn = turn;
+    if (event?.type === "turn/start" || event?.type === "step/end") {
+      pendingSubagentCalls.length = 0;
+    } else if (event?.type === "tool/call" && isSubagentTool(data.name) && data.callId) {
+      pendingSubagentCalls.push(data.callId);
+    } else if (event?.type === "tool/ptc-dispatch-start" && isSubagentTool(data.name)) {
+      const id = data.rootCallId || data.parentCallId || data.subCallId || "";
+      if (id) pendingSubagentCalls.push(id);
+    } else if (event?.type === "tool/ptc-dispatch") {
+      if (isSubagentTool(data.name)) {
+        const id = data.rootCallId || data.parentCallId || data.subCallId || "";
+        const idx = id ? pendingSubagentCalls.lastIndexOf(id) : pendingSubagentCalls.length - 1;
+        if (idx >= 0) pendingSubagentCalls.splice(idx, 1);
+      } else if (data.name === "send_message" && !data.isError && !data.error) {
+        reopenSubagent(callTarget(data.arguments), data.rootCallId || data.parentCallId || data.subCallId || "");
+      }
+      continue;
+    }
+    if (event?.type === "subagent/catalog" && data.childId) {
+      const key = subagentKey(data.childId);
+      const prev2 = jobs.get(key);
+      const name = String(data.name || prev2?.name || "").trim();
+      if (name) subagentsByName.set(name, data.childId);
+      const callId = pendingSubagentCalls.at(-1) || prev2?.toolCallId || "";
+      jobs.set(key, {
+        jobId: data.childId,
+        kind: "subagent",
+        name,
+        mode: data.mode || prev2?.mode || "",
+        label: data.label || prev2?.label || "",
+        command: data.label || name || data.childId,
+        toolCallId: callId,
+        startTurn: prev2?.startTurn ?? eventTurn,
+        startSeq: prev2 ? prev2.startSeq : event.seq,
+        open: prev2 ? prev2.open : true,
+        ...prev2?.endTurn !== void 0 ? { endTurn: prev2.endTurn, endSeq: prev2.endSeq, status: prev2.status } : {}
+      });
+      continue;
+    }
+    if (event?.type === "user/message" && data.source?.kind === "subagent-settled" && data.source?.senderSessionId) {
+      const childId = data.source.senderSessionId;
+      const key = subagentKey(childId);
+      const prev2 = jobs.get(key);
+      jobs.set(key, {
+        jobId: childId,
+        kind: "subagent",
+        name: prev2?.name || "",
+        mode: prev2?.mode || "",
+        label: prev2?.label || "",
+        command: prev2?.command || childId,
+        toolCallId: prev2?.toolCallId || "",
+        startTurn: prev2?.startTurn ?? eventTurn,
+        startSeq: prev2 ? prev2.startSeq : event.seq,
+        open: false,
+        endTurn: eventTurn,
+        endSeq: event.seq,
+        status: data.source.stopReason || "completed"
+      });
+      continue;
+    }
     if (event?.type === "job/registered" && data.jobId && !jobs.has(data.jobId)) {
       const call2 = calls2.get(data.toolCall?.callId);
       jobs.set(data.jobId, {
@@ -7728,6 +7853,13 @@ function collectJobs(events) {
     const call = calls2.get(message.toolCallId);
     const text2 = messageText(message);
     const failed = message.isError || data.isError || data.error;
+    if (message.toolCallId) {
+      const idx = pendingSubagentCalls.lastIndexOf(message.toolCallId);
+      if (idx >= 0) pendingSubagentCalls.splice(idx, 1);
+    }
+    if (call?.name === "send_message" && !failed && !isToolFailure(text2, false)) {
+      reopenSubagent(call.target, message.toolCallId);
+    }
     const expected = recordedCalls.get(message.toolCallId);
     const started = !failed && backgroundJobId(text2, call?.name);
     const registration2 = registered.get(started);
@@ -7762,6 +7894,18 @@ function jobCardLines(jobs, range2 = null) {
     if (!job?.jobId) continue;
     const cmd = String(job.command || job.label || job.kind || "job").split("\n")[0].slice(0, 80);
     const cite = job.toolCallId ? ` [${job.toolCallId}]` : "";
+    if (job.kind === "subagent") {
+      const identity = job.name && job.name !== job.jobId ? `${job.name} (${job.jobId})` : job.jobId;
+      const desc = job.label ? ` \`${String(job.label).split("\n")[0].slice(0, 80)}\`` : "";
+      if (job.open) {
+        lines.push(`\u5B50\u4EE3\u7406 ${identity} \u7B2C ${job.startTurn ?? "?"} \u8F6E\u542F\u52A8${desc} \u5207\u65F6\u4ECD\u5728\u8FD0\u884C\uFF0C\u8BF7\u52FF\u91CD\u590D\u62C9\u8D77\uFF08\u53EF\u7528 list_agents \u67E5\u770B\u72B6\u6001\uFF09${cite}`);
+        continue;
+      }
+      if (range2 && !inside(job.startTurn, job.startSeq) && !inside(job.endTurn, job.endSeq)) continue;
+      const status2 = job.status ? `\uFF08${job.status}\uFF09` : "";
+      lines.push(`\u5B50\u4EE3\u7406 ${identity} \u7B2C ${job.startTurn ?? "?"} \u8F6E\u542F\u52A8\uFF0C\u7B2C ${job.endTurn ?? "?"} \u8F6E\u7ED3\u675F${status2}${cite}`);
+      continue;
+    }
     if (job.open) {
       lines.push(`\u540E\u53F0\u4EFB\u52A1 ${job.jobId} \u7B2C ${job.startTurn ?? "?"} \u8F6E\u542F\u52A8 \`${cmd}\` \u5207\u65F6\u672A\u7ED3\u675F\uFF0C\u4E4B\u540E\u7684\u6587\u4EF6\u4EE5\u78C1\u76D8\u4E3A\u51C6${cite}`);
       continue;
@@ -9123,15 +9267,15 @@ function visibleIndex(session) {
   }
   return rows2.join("\n") || "No visible Live Compact checkpoints.";
 }
-function readPrivate(root2, dir, path20, cap = Infinity) {
+function readPrivate(root2, dir, path20, cap = Infinity, access) {
   for (const folder of [root2, dir]) {
     if (!vault_storage_default.lstatSync(folder).isDirectory()) denied2();
-    tightenShadow2(folder, "dir");
+    tightenShadow2(folder, "dir", access);
   }
   const parent = directoryIdentity2(dir);
   const entry = vault_storage_default.lstatSync(path20);
   if (!entry.isFile() || entry.nlink !== 1 || entry.size > Math.min(cap, shadowMaxBytes2())) denied2();
-  tightenShadow2(path20, "file");
+  tightenShadow2(path20, "file", access);
   const fd = vault_storage_default.openSync(
     path20,
     vault_storage_default.constants.O_RDONLY | (vault_storage_default.constants.O_NOFOLLOW || 0) | (vault_storage_default.constants.O_NONBLOCK || 0)
@@ -9148,8 +9292,11 @@ function readPrivate(root2, dir, path20, cap = Infinity) {
 }
 var inheritedEvent = Symbol("inherited event");
 function loadArchive(session, target, cap) {
+  return loadArchivePair(session, target, cap);
+}
+function loadArchivePair(session, target, cap, access) {
   const { root: root2, dir, sid, file, meta } = location(session, target);
-  const record3 = JSON.parse(readPrivate(root2, dir, meta, cap));
+  const record3 = JSON.parse(readPrivate(root2, dir, meta, cap, access));
   if (record3.sid !== sid || record3.target !== target) denied2();
   const event = session[inheritedEvent];
   if (event && target.startsWith("ingress:")) {
@@ -9157,7 +9304,7 @@ function loadArchive(session, target, cap) {
     const preview = message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
     if (!Number.isSafeInteger(record3.resultFrom) || record3.resultFrom < 0 || record3.resultFrom > event.seq || record3.previewSha256 !== digest(preview)) denied2();
   }
-  const text2 = readPrivate(root2, dir, file, cap);
+  const text2 = readPrivate(root2, dir, file, cap, access);
   if (record3.bytes !== Buffer.byteLength(text2) || record3.sha256 !== digest(text2)) denied2();
   return { record: record3, text: text2 };
 }
@@ -9176,8 +9323,11 @@ function ingressProof(session, event) {
   const preview = message.content.filter((b) => b.type === "text").map((b) => b.text).join("\n");
   return { target: "ingress:" + id, seq: event.seq, from, previewSha256: digest(preview) };
 }
+function loadWorkerIngress(sid, target, cap) {
+  return loadArchivePair({ id: sid }, target, cap, { preferIcacls: true });
+}
 function loadBoundIngress(sid, proof, budget) {
-  const { text: text2, record: record3 } = loadArchive({ id: sid }, proof.target, budget);
+  const { text: text2, record: record3 } = loadWorkerIngress(sid, proof.target, budget);
   if (!Number.isSafeInteger(record3.resultFrom) || record3.resultFrom < proof.from || record3.resultFrom > proof.seq || record3.previewSha256 !== proof.previewSha256) denied2();
   return { text: text2, bytes: record3.bytes };
 }
@@ -10067,14 +10217,16 @@ function createGeminiDshSession(working, conversationKey, systemMessage, isHostM
     _indexEventBeforeUnbalanced: (seq) => !indexBefore.get(seq),
     _indexEventAfterUnbalanced: (seq) => !indexAfter.get(seq)
   };
-  const calls2 = indexToolCalls(events);
+  let calls2;
   const priced = events.map((event) => estimateDshSurfaceMessage(session.deriveEventMessage(event)));
   const totalTokens = priced.reduce((s, n) => s + n, 0);
   return {
     session,
     pairing,
     events,
-    calls: calls2,
+    get calls() {
+      return calls2 ??= indexToolCalls(events);
+    },
     estimateMessage: estimateDshSurfaceMessage,
     measurement: { totalTokens, nodes: events.map((e, i) => ({ seq: e.seq, tokens: priced[i] || 0 })) },
     workingIndexOfSeq(seq) {
@@ -10281,7 +10433,7 @@ function buildSurfaceGroups(working, fingerprintFn, estimateMsgFn) {
     before: toolPairingBalancedBefore,
     after: toolPairingBalancedAfter,
     visibleTodoUpdates,
-    genuineUser: (_session, seq) => classifyUserEvent(session, seq).isGenuineUserBoundary
+    genuineUser: genuineFoldUser
   };
   const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, meter.measure());
   function fingerprints(rows2) {
@@ -10314,6 +10466,7 @@ function buildSurfaceGroups(working, fingerprintFn, estimateMsgFn) {
       kind: group.kind,
       complete: group.complete,
       tokens: group.tokens,
+      ...group.trailingTokens !== void 0 && { trailingTokens: group.trailingTokens },
       ...group.genuineUser === false && { genuineUser: false },
       startIdx,
       endIdx: Math.max(startIdx, endIdx),
@@ -12667,13 +12820,29 @@ var LOCAL_PROVIDERS = /* @__PURE__ */ new Set([
 function isLocalProviderId(provider) {
   return typeof provider === "string" && LOCAL_PROVIDERS.has(provider.trim().toLowerCase());
 }
-function isLocalEndpointUrl(baseUrl) {
+function isLocalEngineEndpoint(raw, host) {
+  return /^(?:unix|socket):/i.test(raw) || isLocalProviderId(host);
+}
+function endpointTransport(baseUrl) {
   const raw = String(baseUrl || "").trim();
-  if (!raw) return false;
-  if (/^(?:unix|socket):/i.test(raw)) return true;
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) && !/^https?:/i.test(raw)) return false;
+  if (!raw) return;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) && !/^(?:https?|unix|socket):/i.test(raw)) return;
   const host = hostOf(raw).replace(/\.$/, "");
-  return !!host && (isLocalProviderId(host) || isLocalHost(host));
+  if (isLocalEngineEndpoint(raw, host)) return "local";
+  if (host && isLocalHost(host)) return "address";
+}
+function localTransport(route) {
+  const local = route.engine === "local";
+  if (route.transport === "local" || local && route.source !== "address" && route.source !== "unknown")
+    return "local";
+  let address = local || route.transport === "address";
+  for (const url2 of [route.baseUrl, route.baseURL, route.endpoint, route.url]) {
+    if (!url2) continue;
+    const kind = endpointTransport(url2);
+    if (kind === "local") return kind;
+    if (kind === "address") address = true;
+  }
+  if (address) return "address";
 }
 function isZeroCostCard(cost) {
   return !!cost && cost.input === 0 && cost.output === 0 && (cost.cacheRead ?? 0) === 0;
@@ -12686,16 +12855,20 @@ function referenceCard(model) {
 }
 var positiveRates = (p) => Array.isArray(p) && p.length === 3 && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2]) && p[0] > 0 && p[0] >= p[1] && p[1] >= 0 && p[2] >= 0;
 var zeroRates = (p) => Array.isArray(p) && p.length === 3 && p[0] === 0 && p[1] === 0 && p[2] === 0;
-function localSignal(route) {
-  return route && (route.engine === "local" || route.transport === "local" || isLocalProviderId(route.provider) || isZeroCostCard(route.cost) || zeroRates(route.priceRates) || zeroRates(route.explicitRates) || [route.baseUrl, route.baseURL, route.endpoint, route.url].some(isLocalEndpointUrl));
-}
 function resolveBillingRegime(route = {}, sources = []) {
   const { billingMode, cost, model, explicitRates = route.priceRates } = route;
   if (billingMode === "local" || billingMode === "free") return "local";
   if (billingMode === "flat" || billingMode === "subscription") return "flat";
-  if (billingMode !== "metered" && (localSignal(route) || sources.some(localSignal))) return "local";
-  const priced = Number.isFinite(cost?.input) && cost.input > 0;
-  return positiveRates(explicitRates) || priced || referenceCard(model) ? "known_cloud" : "unlisted_cloud";
+  const priced = !isZeroCostCard(cost) && Number.isFinite(cost?.input) && cost.input > 0 || positiveRates(explicitRates);
+  if (billingMode !== "metered") {
+    for (const source of [route, ...sources]) {
+      if (!source) continue;
+      if (isLocalProviderId(source.provider) || isZeroCostCard(source.cost) || zeroRates(source.priceRates) || zeroRates(source.explicitRates)) return "local";
+      const transport = localTransport(source);
+      if (transport === "local" || transport === "address" && !priced) return "local";
+    }
+  }
+  return priced || referenceCard(model) ? "known_cloud" : "unlisted_cloud";
 }
 function resolvePriceRates(model, explicit, cost, options = {}) {
   const regime = options.regime ?? resolveBillingRegime({ ...options, model, explicitRates: explicit, cost });
@@ -12765,14 +12938,11 @@ function computeBashIngressThreshold(rates, cacheWriteMultiplier, latestTokens, 
   const raw = previewTokens + (rework === 0 ? 0 : rework / carryFactor);
   return Math.min(readHardCap, Math.max(2 * previewTokens, Math.round(raw)));
 }
+function isUserTurnBoundary(node) {
+  return node.kind === "user" && node.genuineUser !== false;
+}
 function inventoryContext(nodes) {
-  let activeUserIdx = -1;
-  for (let i = nodes.length - 1; i >= 0; i--) {
-    if (nodes[i].kind === "user") {
-      activeUserIdx = i;
-      break;
-    }
-  }
+  const activeUserIdx = nodes.findLastIndex(isUserTurnBoundary);
   const completedNodes = [];
   const activeWorkNodes = [];
   const summaryNodes = [];
@@ -12936,6 +13106,10 @@ var PolicyController = class {
   // delivered authorization and all accrued rent available to the next step.
   #deliveries = /* @__PURE__ */ new WeakMap();
   #generation = 0;
+  getNoticeWindowCheck(decision) {
+    const pending2 = this.#deliveries.get(decision);
+    if (pending2?.generation === this.#generation) return pending2.checkWindow;
+  }
   onNoticeDelivered(decision) {
     const pending2 = this.#deliveries.get(decision);
     if (pending2?.generation !== this.#generation) return;
@@ -13052,15 +13226,15 @@ var PolicyController = class {
     );
     const activeTotalCost = lambda * (cFixActiveAll + Math.round(expectedReworkActive));
     const doneMissRate = this.est.getDoneMissRate();
-    const expectedReworkDone = doneMissRate > 0 ? Math.round(
+    const doneReworkCost = (removed) => doneMissRate > 0 ? Math.round(
       doneMissRate * computeReworkCost(
         l3Rates,
         cw,
-        Math.max(0, latestTokens - completedTokens),
+        Math.max(0, latestTokens - removed),
         POLICY_PRIORS.DEFAULT_RELOAD_SLICE_TOKENS
       )
     ) : 0;
-    const doneTotalCost = lambda * (cFixDone + expectedReworkDone);
+    const doneTotalCost = lambda * (cFixDone + doneReworkCost(completedTokens));
     const donePaybackCalls = Math.max(
       POLICY_PRIORS.MIN_PAYBACK_CALLS,
       Math.round(POLICY_PRIORS.PAYBACK_TAU_MULT * this.est.getDonePaybackTau())
@@ -13264,7 +13438,30 @@ var PolicyController = class {
       if (deferNotice) decision.urgentHeadroom = hardHeadroom;
     }
     if (deferNotice) {
-      if (shouldNotify) this.#deliveries.set(decision, { generation, changes: delivery });
+      if (shouldNotify) {
+        const checkWindow = (relief, removed, retained) => {
+          const output = mode === "fold" ? this.est.expectedFoldOut(removed) : compactOut;
+          const fixed = computeFixedCompactionCost(
+            l3Rates,
+            cw,
+            latestTokens,
+            output,
+            POLICY_PRIORS.SUFFIX_TEXT_TOKENS + retained
+          );
+          const earned = (rent2, total) => rent2 * Math.min(1, relief / total);
+          if (mode === "done") {
+            const cost = lambda * (fixed + doneReworkCost(removed));
+            return earned(this.rentDone, netDone) >= cost && relief * donePaybackCalls >= cost;
+          }
+          if (mode === "active") {
+            const cost = lambda * (fixed + Math.round(expectedReworkActive));
+            const factor = this.activeSplitUnlocked ? 1 : this.settings.activeWorkHysteresis;
+            return earned(this.rentActive, netDoneAndOlder) >= factor * cost && relief * maxPaybackCalls >= cost;
+          }
+          return earned(this.rentSummary, netFold) >= lambda * fixed && relief * maxPaybackCalls >= lambda * fixed;
+        };
+        this.#deliveries.set(decision, { generation, changes: delivery, checkWindow });
+      }
     } else {
       Object.assign(this, delivery);
     }
@@ -13418,6 +13615,8 @@ function groupsOf(controller, session, measurement = controller.measure(session)
     const start2 = nodes[i];
     const e = session.eventAt(start2);
     if (!["assistant/message", "tool/result", "user/message"].includes(e.type)) {
+      const prior = result.at(-1);
+      if (prior) prior.trailingTokens = (prior.trailingTokens ?? 0) + (prices2.get(start2) ?? 0);
       barrierBefore = true;
       i++;
       continue;
@@ -13473,7 +13672,7 @@ function foldRanges(groups, include) {
   return ranges2;
 }
 function activeUserSeq(groups) {
-  return groups.findLast((g) => g.kind === "user" && g.genuineUser !== false)?.start;
+  return groups.findLast(isUserTurnBoundary)?.start;
 }
 function successfulSearch(session, work, innerId) {
   const [outer] = calls(work.messages[0]);
@@ -13608,6 +13807,21 @@ function penroContext(engine2, agent, state, options = {}, settings = hybridSett
   }, [routing, options, request, current4, defaults]);
   return { ...route, window, usableWindow, regime, cost, explicitRates };
 }
+function measuredCacheRead(u) {
+  const {
+    inputTokens: input,
+    outputTokens: output,
+    cacheReadTokens: read,
+    cacheWriteTokens: write = 0,
+    totalTokens: total
+  } = u;
+  const count2 = (n) => Number.isSafeInteger(n) && n >= 0;
+  if (!count2(write) || input !== void 0 && !count2(input) || output !== void 0 && !count2(output) || read !== void 0 && !count2(read)) return;
+  const sum = (input ?? 0) + (read ?? 0) + write + (output ?? 0);
+  if (!count2(sum)) return;
+  if (total === void 0) return read;
+  if (count2(input) && count2(output) && total === sum) return read ?? 0;
+}
 var PenroSessionController = class {
   // Transient observations only. Historical checkpoints are counted separately.
   l3SinceAttach = newL3Counters();
@@ -13661,8 +13875,8 @@ var PenroSessionController = class {
       this.session = new WeakRef(agent.session);
     }
     this.configureOptions = Object.fromEntries(["model", "contextWindow", "maxTokens", "reserveTokens", "cacheWriteMultiplier", "priceRates", "cost", "transport"].filter((key) => options[key] !== void 0).map((key) => [key, options[key]]));
-    if (options.engine === "local" || [options.baseURL, options.baseUrl, options.endpoint, options.url].some(isLocalEndpointUrl))
-      this.configureOptions.transport = "local";
+    const transport = localTransport(options);
+    if (transport) this.configureOptions.transport = transport;
     const settings = hybridSettings(this.engine.liveConfig);
     const preset = resolvePreset(this.state.preset ?? settings.penroPreset ?? "latest");
     const { provider, model, window, usableWindow, regime, cost, explicitRates } = penroContext(this.engine, agent, this.state, options, settings);
@@ -13947,22 +14161,34 @@ var PenroSessionController = class {
   hasFoldableSpan(session, measurement) {
     const groups = groupsOf(this, session, measurement);
     const tables2 = this.policy.settings.preset !== "paper-v1" && retainedTables(session, measurement, this.contextWindow);
-    const lastUser = groups.findLast((g) => g.kind === "user");
+    const lastUser = groups.findLast(isUserTurnBoundary);
     const lastWork = groups.findLast((g) => g.kind === "work");
     const summaries = groups.filter((g) => g.complete && g.kind === "summary").length;
     const ranges2 = foldRanges(groups, (g) => {
       if (tables2 && g.seqs.some((seq) => tables2.has(seq))) return false;
       return g.kind === "summary" ? summaries >= 2 : g !== lastWork || g.start < lastUser?.start;
     });
-    return ranges2.some(this.rangeCosts().profitable);
+    return ranges2.some(this.rangeCosts(session).profitable);
   }
-  rangeCosts() {
+  rangeCosts(session) {
     const id = "00000000-0000-0000-0000-000000000000";
-    const directory4 = `<penro_directory>
+    const placeholder = `<penro_directory>
 - a [1 tok] \u2192 fold:${id}#L1-L1
 </penro_directory>`;
-    const minimum = this.engine.ctx.tokenMeter.estimateMessage(foldCheckpoint(this.pairing, id, "a", directory4));
-    const profitable = (range2) => range2.tokens - minimum >= minimumSaving(range2.tokens);
+    const minimum = this.engine.ctx.tokenMeter.estimateMessage(foldCheckpoint(this.pairing, id, "a", placeholder));
+    const cost = (range2) => {
+      const dir = directory2(session, range2.groups, id, this.estimate).text;
+      const base = this.engine.ctx.tokenMeter.estimateMessage(foldCheckpoint(this.pairing, id, "a", dir));
+      const reserve = Math.max(Math.ceil(minimumSaving(range2.tokens) / 4), this.policy.est.expectedSummaryOut(range2.tokens));
+      return base - 1 + reserve;
+    };
+    const profitable = (range2) => {
+      try {
+        return range2.tokens - cost(range2) >= minimumSaving(range2.tokens);
+      } catch {
+        return false;
+      }
+    };
     return { profitable, minimum };
   }
   get defersLocalCut() {
@@ -13980,8 +14206,8 @@ var PenroSessionController = class {
     const delta = Number.isFinite(info.afterTokens) && Number.isFinite(info.beforeTokens) ? info.afterTokens - info.beforeTokens : info.summaryTokens - info.removedTokens;
     this.rebaseSurface(delta, session);
     const groups = groupsOf(this, session);
-    const activeUserSeq2 = groups.findLast((g) => g.kind === "user")?.start;
-    const done = activeUserSeq2 !== void 0 && info.chunkEnd < activeUserSeq2;
+    const user = activeUserSeq(groups);
+    const done = user !== void 0 && info.chunkEnd < user;
     const inv = inventoryContext(groups);
     this.policy.onLocalWorkPruned(
       done ? "done" : "active",
@@ -14004,6 +14230,8 @@ var PenroSessionController = class {
       this.recalledThisTurn.clear();
       this.requestUser = void 0;
       this.resetIgnores();
+      this.turnFoldRejections = 0;
+      this.foldPausedForTurn = false;
     }
     if (paused(this.state)) {
       this.cancelCorrection();
@@ -14014,8 +14242,6 @@ var PenroSessionController = class {
     const pending2 = this.invitation ?? this.grant;
     if (event.type === "step/end" && this.steps > pending2?.step) this.afterStep();
     if (event.type === "turn/start") {
-      this.turnFoldRejections = 0;
-      this.foldPausedForTurn = false;
       this.invalidateGrant();
       this.lastRead.clear();
       this.readSteps.clear();
@@ -14050,13 +14276,14 @@ var PenroSessionController = class {
       const promptIn = (u.inputTokens ?? 0) + (u.cacheReadTokens ?? 0) + (u.cacheWriteTokens ?? 0);
       const nextLatest = promptIn > 0 ? promptIn : (u.totalTokens ?? 0) - (u.outputTokens ?? 0);
       if (Number.isFinite(nextLatest) && nextLatest > 0) {
-        const qualified = nextLatest >= 4096 && !event.data.interrupted;
-        if (this.regime === "unlisted_cloud" && (qualified || u.cacheReadTokens > 0)) {
+        const qualified = nextLatest >= 4096;
+        const read = this.regime === "unlisted_cloud" && !event.data.interrupted ? measuredCacheRead(u) : void 0;
+        if (read !== void 0 && (qualified || read > 0)) {
           if (qualified) {
             this.observedRequests++;
-            this.observedCacheRead += Math.max(0, u.cacheReadTokens ?? 0);
+            this.observedCacheRead += read;
           }
-          this.consecutiveUncachedRequests = u.cacheReadTokens > 0 ? 0 : this.consecutiveUncachedRequests + 1;
+          this.consecutiveUncachedRequests = read > 0 ? 0 : this.consecutiveUncachedRequests + 1;
           const uncached = this.consecutiveUncachedRequests >= 3;
           if (uncached !== this.uncachedObserved) {
             this.uncachedObserved = uncached;
@@ -14165,7 +14392,7 @@ var PenroSessionController = class {
     this.requestUser = user;
     const sameSurface = this.requestSeq >= 0 && this.requestGeneration === session.surface.contentGeneration;
     const prior = sameSurface ? this.grant : null;
-    const last = groups.findLast((g) => g.kind === "work" || g.kind === "user" && g.genuineUser);
+    const last = groups.findLast((g) => g.kind === "work" || isUserTurnBoundary(g));
     const work = last?.kind === "work" && last.start >= (this.invitation?.end ?? this.requestSeq) ? last : void 0;
     if (sameSurface && !work && this.requestStep === this.steps) return;
     if (work && !work.settled) return;
@@ -14201,8 +14428,8 @@ var PenroSessionController = class {
     if (!groups.some((g) => g.complete && (g.kind === "work" || g.kind === "summary"))) return;
     const pressure = Math.max(this.latest, measured);
     this.state.peakTokens = Math.max(this.state.peakTokens ?? 0, pressure);
-    const { profitable, minimum } = this.rangeCosts();
-    const boundary = groups.findLast((g) => g.kind === "user");
+    const { profitable, minimum } = this.rangeCosts(session);
+    const boundary = groups.findLast(isUserTurnBoundary);
     if (boundary) {
       const completed = foldRanges(groups, (g) => g.kind === "work" && g.start < boundary.start);
       for (const range2 of completed) {
@@ -14255,25 +14482,44 @@ var PenroSessionController = class {
       });
       return "<live_compact_notice>Completed ranges: " + entries.join(", ") + ".\n" + guidance + "</live_compact_notice>";
     };
-    const shown = foldable.slice(0, maxChanges);
-    let notice = render2(shown);
-    while (shown.length > 1 && this.estimate(notice) > 800) {
-      shown.pop();
-      notice = render2(shown);
-    }
     const routine = maxChanges === MAX_ECON_FOLD_CHANGES && this.policy.settings.preset !== "paper-v1";
-    if (bypass2 || routine) {
-      const relief = shown.reduce((sum, { first, tokens }) => {
+    const checkWindow = routine && !retry && this.policy.getNoticeWindowCheck(decision);
+    const qualifies = (shown2, suffix2) => {
+      if (!bypass2 && !routine) return true;
+      const relief = shown2.reduce((sum, { first, tokens }) => {
         const expected = first.kind === "summary" ? this.policy.est.expectedFoldOut(tokens) : this.policy.est.expectedSummaryOut(tokens);
         return sum + Math.max(0, tokens - Math.max(minimum, expected));
       }, 0);
-      const summaryCount = decision.foldOnlyAuthorized ? shown.reduce((n, r) => n + r.groups.length, 0) : 0;
+      const summaryCount = decision.foldOnlyAuthorized ? shown2.reduce((n, r) => n + r.groups.length, 0) : 0;
       const required = bypass2 ? minimumRelief : Math.min(
         minEconomicRelief(this.policy.cfg.usableWindow),
         summaryCount >= 4 ? 4e3 : Infinity
       );
-      if (relief < required) return;
+      if (relief < required) return false;
+      if (!checkWindow) return true;
+      const removed = shown2.reduce((sum, range2) => sum + range2.tokens, 0);
+      return checkWindow(relief, removed, suffix2 - removed);
+    };
+    const surfaceTokens2 = (group) => group.tokens + (group.trailingTokens ?? 0);
+    let suffix = checkWindow ? groups.reduce((sum, group) => sum + surfaceTokens2(group), 0) : 0;
+    let cursor = 0, shown, notice;
+    const starts = checkWindow ? foldable.length : 1;
+    for (let i = 0; i < starts; i++) {
+      if (checkWindow) {
+        while (groups[cursor] !== foldable[i].first) suffix -= surfaceTokens2(groups[cursor++]);
+      }
+      shown = foldable.slice(i, i + maxChanges);
+      while (shown.length && qualifies(shown, suffix)) {
+        const text2 = render2(shown);
+        if (!routine && shown.length === 1 || this.estimate(text2) <= 800) {
+          notice = text2;
+          break;
+        }
+        shown.pop();
+      }
+      if (notice) break;
     }
+    if (!notice) return;
     const spans = /* @__PURE__ */ new Map();
     for (const range2 of shown)
       for (const g of range2.groups) spans.set(g.id, g.seqs.join(","));
@@ -14372,7 +14618,7 @@ var PenroSessionController = class {
       if (!queries?.length || queries.some((q) => typeof q !== "string" || !q.trim() || q.length > 512))
         throw Error("Expected 1\u20138 literal queries");
       const groups2 = groupsOf(this, session);
-      const latest = groups2.findLastIndex((g) => g.kind === "user");
+      const latest = groups2.findLastIndex(isUserTurnBoundary);
       const paper = this.policy.settings.preset === "paper-v1";
       const matches2 = [];
       let truncated = false;
@@ -14592,6 +14838,7 @@ async function commit(controller, groups, changes, exec, outer) {
   }
   const used = /* @__PURE__ */ new Set();
   const experimental = controller.policy.settings.preset === "experimental";
+  const lastUserIndex = groups.findLastIndex(isUserTurnBoundary);
   const plans = changes.map((change, index) => {
     const fields2 = ["start_id", "end_id", "text", ...experimental ? ["correction", "override"] : []];
     if (!change || typeof change !== "object" || Object.keys(change).some((key) => !fields2.includes(key))) {
@@ -14664,7 +14911,7 @@ async function commit(controller, groups, changes, exec, outer) {
       summaryTokens,
       removedSummaryTokens,
       removedSummaryCount: span.filter((g) => g.kind === "summary").length,
-      pool: removedTokens === removedSummaryTokens ? "fold" : groups.indexOf(span[0]) > groups.findLastIndex((g) => g.kind === "user") ? "active" : "done"
+      pool: removedTokens === removedSummaryTokens ? "fold" : i > lastUserIndex ? "active" : "done"
     };
     return {
       target,
@@ -15695,7 +15942,7 @@ function revisionText(sessionKey, request, text2) {
   const { base, seq, start: start2, preview } = request;
   let before = request.inline;
   if (preview) {
-    const { record: record3, text: raw } = loadArchive({ id: sessionKey }, "ingress:" + base.callId, maxArchiveBytes);
+    const { record: record3, text: raw } = loadWorkerIngress(sessionKey, "ingress:" + base.callId, maxArchiveBytes);
     if (!Number.isSafeInteger(record3.resultFrom) || record3.resultFrom <= start2 || record3.resultFrom > seq || record3.previewSha256 !== preview) return;
     before = raw;
   }
@@ -17422,15 +17669,25 @@ function eventRole(session, seq) {
   if (type === "tool/result") return "tool";
   return "other";
 }
+function singleNotice(session, seq, event) {
+  const data = event.data;
+  const content2 = data?.content;
+  return !isCheckpoint(session, seq) && data?.role === "user" && typeof data.id === "string" && data.id.length > 0 && !Object.hasOwn(event, "source") && exactKeys(data, ["id", "role", "content", "source"]) && Array.isArray(content2) && content2.length === 1 && content2[0]?.type === "text" && typeof content2[0].text === "string" && exactKeys(content2[0], ["type", "text"]);
+}
+function genuineFoldUser(session, seq) {
+  if (!classifyUserEvent(session, seq).isGenuineUserBoundary) return false;
+  const event = session.eventAt(seq);
+  const source = event.data?.source;
+  return !(source?.kind === "cua-activity" && source.form === "notice" && source.summary === "Computer use activity update" && exactKeys(source, ["kind", "form", "summary"]) && singleNotice(session, seq, event));
+}
 function classifyUserEvent(session, seq) {
   const event = session.eventAt(seq);
   const data = event?.data;
   const source = data?.source;
-  const content2 = data?.content;
   const isUserMessage = event?.type === "user/message";
   const progressNotice = source?.kind === "progress-rules" && source.form === "notice" && source.summary === "\u8FC7\u7A0B\u7EAA\u5F8B\uFF1A\u8981\u6C42\u6B63\u6587\u901A\u62A5" && exactKeys(source, ["kind", "form", "summary"]);
   const workingAnchor = source?.kind === "plugin:windows-computer-use" && source.form === "working-anchor" && exactKeys(source, ["kind", "form"]);
-  const pluginNotice = isUserMessage && !isCheckpoint(session, seq) && (progressNotice || workingAnchor) && data?.role === "user" && typeof data.id === "string" && data.id.length > 0 && !Object.hasOwn(event, "source") && exactKeys(data, ["id", "role", "content", "source"]) && Array.isArray(content2) && content2.length === 1 && content2[0]?.type === "text" && typeof content2[0].text === "string" && exactKeys(content2[0], ["type", "text"]);
+  const pluginNotice = isUserMessage && (progressNotice || workingAnchor) && singleNotice(session, seq, event);
   const hostInjectedNotice = isUserMessage && !pluginNotice && isHostInjectedSource(source);
   const genuineUserBoundary = isUserMessage && !pluginNotice && !hostInjectedNotice;
   return {
@@ -18752,8 +19009,6 @@ function bindMaintenance(services, synchronous) {
           outcome = true;
           return outcome;
         }
-        const jobs = collectJobs(ev);
-        const calls2 = indexToolCalls(ev);
         let enteredMaintenance = false;
         let stoodDown = false;
         let cancelled = false;
@@ -18837,7 +19092,7 @@ function bindMaintenance(services, synchronous) {
                 state.maxTurnGrowth = Math.max(state.maxTurnGrowth || 0, growth);
               const projected = state.maxTurnGrowth > 0 && last + state.maxTurnGrowth > settings.keepRoundTokens;
               const local = resolved.engine === "local";
-              const proxy = local && resolved.source === "address" && observedCache(agent.session, ev, this.providerRoute(agent));
+              const proxy = local && resolved.source === "address" && (!settings.preserve || observedCache(agent.session, ev, this.providerRoute(agent)));
               const cacheEconomicsActive = !local || proxy;
               const urgentLocal = local && last >= URGENT_TOKENS && last > settings.keepRoundTokens;
               const drain = pressure || (local ? urgentLocal || proxy && projected : projected || last >= URGENT_TOKENS);
@@ -18874,6 +19129,7 @@ function bindMaintenance(services, synchronous) {
                 stepEndSeq: options.stepEndSeq ?? reservation?.seq,
                 drain
               });
+              let jobs, calls2;
               let maintenanceFailed = false;
               for (let pass = 0; pass < 8; pass += 1) {
                 const measured = measurement;
@@ -18894,6 +19150,8 @@ function bindMaintenance(services, synchronous) {
                 } : null;
                 const diagnostics = {};
                 const tables2 = (state.preset ?? hybridSettings(this.liveConfig).penroPreset) !== "paper-v1" ? retainedTables(agent.session, measured, state.penro?.contextWindow) : void 0;
+                jobs ??= collectJobs(ev);
+                calls2 ??= indexToolCalls(ev);
                 const chunk = selectNewestChunk2(agent.session, measured, state.key, {
                   midTurn,
                   turnEnd,
@@ -19290,8 +19548,6 @@ function bindMaintenance(services, synchronous) {
           outcome = true;
           return outcome;
         }
-        const jobs = collectJobs(ev);
-        const calls2 = indexToolCalls(ev);
         let enteredMaintenance = false;
         let stoodDown = false;
         let cancelled = false;
@@ -19369,7 +19625,7 @@ function bindMaintenance(services, synchronous) {
               if (!midTurn) state.maxTurnGrowth = Math.max(state.maxTurnGrowth || 0, growth);
               const projected = state.maxTurnGrowth > 0 && last + state.maxTurnGrowth > settings.keepRoundTokens;
               const local = resolved.engine === "local";
-              const proxy = local && resolved.source === "address" && observedCache(agent.session, ev, this.providerRoute(agent));
+              const proxy = local && resolved.source === "address" && (!settings.preserve || observedCache(agent.session, ev, this.providerRoute(agent)));
               const cacheEconomicsActive = !local || proxy;
               const urgentLocal = local && last >= URGENT_TOKENS && last > settings.keepRoundTokens;
               const drain = pressure || (local ? urgentLocal || proxy && projected : projected || last >= URGENT_TOKENS);
@@ -19406,6 +19662,7 @@ function bindMaintenance(services, synchronous) {
                 stepEndSeq: options.stepEndSeq ?? reservation?.seq,
                 drain
               });
+              let jobs, calls2;
               let maintenanceFailed = false;
               for (let pass = 0; pass < 8; pass += 1) {
                 const measured = measurement;
@@ -19424,6 +19681,8 @@ function bindMaintenance(services, synchronous) {
                 } : null;
                 const diagnostics = {};
                 const tables2 = (state.preset ?? hybridSettings(this.liveConfig).penroPreset) !== "paper-v1" ? retainedTables(agent.session, measured, state.penro?.contextWindow) : void 0;
+                jobs ??= collectJobs(ev);
+                calls2 ??= indexToolCalls(ev);
                 const chunk = selectNewestChunk2(agent.session, measured, state.key, {
                   midTurn,
                   turnEnd,
@@ -23468,6 +23727,19 @@ function openSession(runtime, groups, settings, totalTokens, id, exec, pendingCa
       });
     }
     seqs.set(group.id, ids);
+    if (group.trailingTokens !== void 0) {
+      const seq = start2 + messages.length;
+      const message = { role: "system", content: [] };
+      events.set(seq, {
+        type: "system/message",
+        seq,
+        data: { message },
+        message,
+        tokens: group.trailingTokens,
+        before: true,
+        after: true
+      });
+    }
   }
   const userSeq = activeUserSeq(groups.map(({ kind, genuineUser, id: id2 }) => ({
     kind,
@@ -23696,7 +23968,7 @@ function applyLocalPrune(runtime, groups, settings, beforeTokens, afterTokens, c
   retainSurface(runtime, controller);
   retainFoldRejections(runtime, controller);
 }
-function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnostics, requestSessionId) {
+function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnostics, request) {
   const deferred = runtime.deferredGrant;
   runtime.deferredGrant = void 0;
   const state = runtime.state ??= {};
@@ -23709,9 +23981,6 @@ function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnos
     runtime.noticeFingerprint = void 0;
     return;
   }
-  if (groups.at(-1)?.genuineUser === false) {
-    groups = groups.slice(0, groups.findLastIndex((group) => group.genuineUser !== false) + 1);
-  }
   const key = contentHash(JSON.stringify([
     runtime.state?.provider,
     runtime.model,
@@ -23721,27 +23990,28 @@ function generateStageFoldNotice(runtime, groups, settings, totalTokens, diagnos
     runtime.preset,
     settings.activeWorkHysteresis,
     runtime.regime,
-    groups.map((g) => [g.id, g.complete, g.genuineUser === false ? "host" : g.eventFps ?? g.msgFps])
+    groups.map((g) => [g.id, g.complete, g.genuineUser === false ? g.tokens : g.eventFps ?? g.msgFps, g.trailingTokens])
   ]));
   if (runtime.noticeFingerprint === key) {
     runtime.grant ??= deferred ?? null;
     return runtime.grant?.notice;
   }
-  const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, requestSessionId);
+  const { controller, agent, lastUser } = openSession(runtime, groups, settings, totalTokens, request.conversationId);
   const options = {
     provider: agent.options.provider,
     model: runtime.model,
     contextWindow: runtime.contextWindow,
     cacheWriteMultiplier: runtime.cacheWriteMultiplier
   };
-  const text2 = requestSessionId ? prepareModelNotice(agent, controller, settings, agent.session.deriveMessages(), options, Boolean(runtime.appendOnly)) : controller.notice(agent, options);
+  const evaluate = () => request.modelRequest ? prepareModelNotice(agent, controller, settings, agent.session.deriveMessages(), options, Boolean(runtime.appendOnly)) : controller.notice(agent, options);
+  const text2 = request.store ? runWithFoldVaultScope({ store: request.store, conversationId: request.conversationId }, evaluate).value : evaluate();
   if (hasBridgeRoute(agent.session, controller.routeKey)) {
     markBridgeRoute(runtime);
     return;
   }
   const notice = text2?.replace("Call live_compact_context alone", "Call " + AGY_CONTEXT_TOOL_NAME + " alone");
   retainFoldRejections(runtime, controller);
-  if (diagnostics) diagnostics.evaluations += controller.l3SinceAttach.evaluations;
+  diagnostics.evaluations += controller.l3SinceAttach.evaluations;
   const grant = controller.grant;
   runtime.noticeFingerprint = key;
   runtime.grant = grant ? {
@@ -23961,16 +24231,36 @@ function recordStepUsage(state, usage, first, replacement) {
     }, events, firstStepKind);
   }
 }
-function registerSubagent(store, id, input) {
+function consistentParent(input, parent) {
+  return [input.parentConversationId, input.parent_conversation_id, input._meta?.parentConversationId].every((value) => value === void 0 || value === parent);
+}
+function registerSubagent(store, id, input, invocation) {
   if (!hasExplicitSubagentSignal({ ...input })) return;
   const parent = input.parentConversationId ?? input.parent_conversation_id ?? input._meta?.parentConversationId;
   if (typeof parent !== "string" || !parent || parent === id || !store.hasSession(parent) || store.resolveCanonicalSessionId(parent) !== parent || store.getForkLineage(id)) return;
-  if (input.parentConversationId && input.parent_conversation_id && input.parentConversationId !== input.parent_conversation_id) return;
-  if (input._meta?.parentConversationId !== void 0 && input._meta.parentConversationId !== parent) return;
+  if (!consistentParent(input, parent)) return;
   const owner = store.updateCheckpoint(id, (state) => state.parentAgent ??= { id: parent, createdAt: Date.now(), seeded: input.isSeeded === true || input._meta?.isSeeded === true });
   if (owner.id !== parent) return;
+  const startAnchor = store.getSessionState(parent).lastTurnAnchorFp;
+  const invocationNum = invocation && Number.isSafeInteger(input.invocationNum) ? input.invocationNum : void 0;
+  const initialNumSteps = invocation && Number.isSafeInteger(input.initialNumSteps) ? input.initialNumSteps : void 0;
   store.updateCheckpoint(parent, (state) => {
-    if (state.childAgents?.some((child2) => child2.id === id)) return;
+    const existing = state.childAgents?.find((child2) => child2.id === id);
+    if (existing) {
+      if (!invocation || existing.createdAt !== owner.createdAt || !startAnchor) return;
+      const nextTurn = existing.settled?.anchor !== startAnchor;
+      if (initialNumSteps !== void 0 && existing.initialNumSteps !== void 0) {
+        if (initialNumSteps < existing.initialNumSteps) return;
+        if (initialNumSteps === existing.initialNumSteps && (invocationNum ?? 0) <= (existing.invocationNum ?? 0)) return;
+      } else if (existing.settled && !nextTurn && (invocationNum === void 0 || invocationNum <= (existing.invocationNum ?? -1))) return;
+      if (existing.settled || !existing.startAnchor) {
+        existing.startAnchor = startAnchor;
+        delete existing.settled;
+      }
+      existing.invocationNum = invocationNum;
+      existing.initialNumSteps = initialNumSteps;
+      return;
+    }
     const children = /* @__PURE__ */ new Map();
     observePrompt({ statsPrefix: { children } }, { type: "subagent/catalog", data: {
       mode: "unknown",
@@ -23979,7 +24269,22 @@ function registerSubagent(store, id, input) {
       childCreatedAt: owner.createdAt
     } });
     const child = children.get(id);
-    if (child) (state.childAgents ??= []).push(child);
+    if (child) (state.childAgents ??= []).push({ ...child, startAnchor, invocationNum, initialNumSteps });
+  });
+}
+function settleSubagent(store, id, input) {
+  const continuing = input.continuationActive ?? (input.executionNum ?? 0) > 0;
+  if (input.fullyIdle !== true || continuing || input.conversationId?.trim() !== id) return;
+  const owner = store.updateCheckpoint(id, (state) => state.parentAgent);
+  if (!owner || !consistentParent(input, owner.id) || !store.hasSession(owner.id) || store.resolveCanonicalSessionId(owner.id) !== owner.id || store.getForkLineage(id)) return;
+  const anchor = store.getSessionState(owner.id).lastTurnAnchorFp;
+  const reason = input.terminationReason;
+  store.updateCheckpoint(owner.id, (state) => {
+    const child = state.childAgents?.find((row) => row.id === id && row.createdAt === owner.createdAt);
+    if (child) child.settled ??= {
+      anchor,
+      reason: typeof reason === "string" && /^[\w-]{1,64}$/.test(reason) ? reason : void 0
+    };
   });
 }
 var inspect = prefixInspector(firstStepKind);
@@ -24430,7 +24735,8 @@ function runDshMaintenance(input) {
     before: toolPairingBalancedBefore,
     after: toolPairingBalancedAfter,
     visibleTodoUpdates,
-    checkpoint: makeSpineCheckpoint
+    checkpoint: makeSpineCheckpoint,
+    genuineUser: genuineFoldUser
   });
   controller.contextWindow = penro.contextWindow;
   const penroAdapter = {
@@ -24443,13 +24749,23 @@ function runDshMaintenance(input) {
     foldPaused: () => controller.foldPaused(),
     hasFoldableSpan(_session, measurement) {
       const surface = view2.session;
-      return controller.hasFoldableSpan({
+      const session2 = {
         ...surface,
         deriveEventMessage(event) {
           const message = surface.deriveEventMessage(event);
+          if (event?.data.source?.kind === "spine-checkpoint" && event) {
+            const card = isCheckpointMessage(working[event.workingIndex]);
+            return { ...message, source: {
+              kind: card.foldId ? "spine-fold" : "spine-checkpoint",
+              foldId: card.foldId,
+              compactionId: card.compactionId,
+              backupName: card.hasBackup && !card.isDeleted ? card.compactionId : void 0
+            } };
+          }
           return event?.data.source ? { ...message, source: event.data.source } : message;
         }
-      }, measurement);
+      };
+      return runWithFoldVaultScope({ store: input.store, conversationId: conversationKey }, () => controller.hasFoldableSpan(session2, measurement)).value;
     },
     configureOptions: {
       model: penro.model,
@@ -24482,7 +24798,7 @@ function runDshMaintenance(input) {
     observedCacheRoutes: penro.observedCacheRoutes,
     selectNewestChunk(_session, _measurement, _key, options) {
       state.maintenanceAbort.signal.throwIfAborted();
-      const chunk = input.select(options);
+      const chunk = input.select(options, count2 > 0);
       state.maintenanceAbort.signal.throwIfAborted();
       if (!chunk) return null;
       return Object.assign(chunk, { [TODO_SPLIT]: chunk.todoSplit });
@@ -26144,6 +26460,33 @@ function completedHistory(working, projection) {
   }
   return { historicalEvents, canRestoreHistorical: (id) => originals.has(id) };
 }
+function subagentHistory(children, working, observed2) {
+  if (!children?.length) return;
+  const turns = /* @__PURE__ */ new Map();
+  const rows2 = /* @__PURE__ */ new WeakMap();
+  for (const [index, message] of working.entries()) {
+    if (isRealUserPrompt(message)) turns.set(index + ":" + observed2[index], turns.size + 1);
+    rows2.set(message, Math.max(1, turns.size));
+  }
+  const events = [];
+  for (const child of children) {
+    const start2 = child.startAnchor && turns.get(child.startAnchor);
+    if (!start2) continue;
+    const end = child.settled?.anchor && turns.get(child.settled.anchor);
+    if (child.settled && (!end || end < start2)) continue;
+    events.push({ type: "subagent/catalog", data: {
+      turn: start2,
+      childId: child.id,
+      name: child.name,
+      mode: "unknown"
+    } });
+    if (end) events.push({ type: "user/message", data: {
+      turn: end,
+      source: { kind: "subagent-settled", senderSessionId: child.id, stopReason: child.settled?.reason }
+    } });
+  }
+  if (events.length) return { rows: rows2, jobs: collectJobs(events) };
+}
 function selectNewestGeminiChunk(working, options) {
   if (working.length === 0) {
     if (options.diagnostics) options.diagnostics.subReason = "invalid-surface";
@@ -26163,6 +26506,16 @@ function selectNewestGeminiChunk(working, options) {
       block.text = hasPruneMarker(full) ? "" : full;
     }
   }
+  const { children } = options;
+  if (children) {
+    for (const event of projection.events) {
+      const row = working[event.workingIndex];
+      const turn = row && children.rows.get(row);
+      if (!turn) continue;
+      event.data.turn = event.type === "tool/result" && isMixedToolResponse(row) ? Math.max(1, turn - 1) : turn;
+    }
+  }
+  const jobs = options.reprojected || restored !== working ? collectJobs(projection.events) : options.jobs;
   const selected = selectNewestChunk(
     projection.session,
     { ...projection.measurement, totalTokens: options.totalTokens },
@@ -26177,8 +26530,8 @@ function selectNewestGeminiChunk(working, options) {
       engine: options.engine,
       totalTokens: options.totalTokens,
       drain: options.drain,
-      calls: projection.calls,
-      jobs: collectJobs(projection.events),
+      calls: options.reprojected ? projection.calls : options.calls,
+      jobs: children ? jobs.concat(children.jobs) : jobs,
       diagnostics: options.diagnostics ?? {},
       estimateMessage: projection.estimateMessage,
       turnEnd: options.turnEnd
@@ -26824,6 +27177,7 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
   if (savings && previewed) savings.beforeHistory = baseTokens + surfaceTokens(working);
   const captured2 = samePrefix && previous.rawCaptured ? previous.count : 0;
   const rawCaptured = settings.localCut && captureBridgeResults(store, conversationKey, working, captured2);
+  const submittedRows = settings.localCut && !guard2 ? working.slice() : [];
   const evidence = trackReplacements(working, conversationKey);
   const replayedCuts = guard2 ? 0 : replayCommittedCuts(working, store, conversationKey, savings, evidence);
   let stageFoldsBound = 0;
@@ -26910,7 +27264,14 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     let outgoingContents = working;
     let stageFoldNoticeAttached = false;
     const diagnostics = { evaluations: 0 };
-    const noticeXml = recovered ? void 0 : generateStageFoldNotice(penro, groups, settings, afterCutTokens, diagnostics, conversationKey);
+    const noticeXml = recovered ? void 0 : generateStageFoldNotice(
+      penro,
+      groups,
+      settings,
+      afterCutTokens,
+      diagnostics,
+      { store, conversationId: conversationKey, modelRequest: true }
+    );
     if (noticeXml && !isPluginNotice(working.at(-1))) {
       outgoingContents = [...working, { role: "user", parts: [{ text: noticeXml }] }];
       if (savings) savings.noticeTokens = estimateContentTokens(outgoingContents.at(-1));
@@ -27100,7 +27461,9 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     sess.lastCutTokensEst = currentTokens;
     return { ok: true, saved, rewrite: rewrite2 };
   }
+  let children;
   const outcome = runDshMaintenance({
+    store,
     synchronous: mode !== "bridge",
     working,
     settings,
@@ -27116,13 +27479,21 @@ function applyGeminiLocalCuts(payload, settings, store, urlPath = "", nowMs = Da
     wireFingerprint,
     measure: () => currentTokens,
     guard: () => Boolean(penro.appendOnly),
-    select: (options) => selectNewestGeminiChunk(working, {
-      ...options,
-      cardUsage: settings.cardUsage,
-      restoreOriginals,
-      systemMessage,
-      conversationKey
-    }),
+    select(options, reprojected) {
+      if (!reprojected) {
+        const catalog = store.updateCheckpoint(conversationKey, (state) => state.childAgents);
+        children = subagentHistory(catalog, submittedRows, observed2);
+      }
+      return selectNewestGeminiChunk(working, {
+        ...options,
+        reprojected,
+        cardUsage: settings.cardUsage,
+        restoreOriginals,
+        systemMessage,
+        conversationKey,
+        children
+      });
+    },
     commit: writeChunk
   });
   const finish = (result) => finalizeAndMaybeAttachFoldNotice(result.count, result.reason);
@@ -28596,7 +28967,14 @@ function evaluateHookFoldNotice(params) {
       runtime.foldRejections = void 0;
     }
     const diagnostics = { evaluations: 0 };
-    const notice = generateStageFoldNotice(runtime, groups, settings, measuredTokens, diagnostics);
+    const notice = generateStageFoldNotice(
+      runtime,
+      groups,
+      settings,
+      measuredTokens,
+      diagnostics,
+      { store: params.store, conversationId: sess.conversationId, modelRequest: false }
+    );
     sess.lastFoldTokensEst = measuredTokens;
     const penroStateJson = serializePenroRuntime(runtime, model);
     const surfaceGroupsJson = JSON.stringify(groups);
@@ -29006,7 +29384,9 @@ async function dispatchHook(event, input) {
     if (event === "pre-tool-use") return {};
     const conversationId = store.resolveCanonicalSessionId(input.conversationId.trim());
     if (event === "session-start" || event === "pre-invocation") {
-      registerSubagent(store, conversationId, input);
+      registerSubagent(store, conversationId, input, event === "pre-invocation");
+    } else if (event === "stop") {
+      settleSubagent(store, conversationId, input);
     }
     const sess = store.getSessionState(conversationId, settings.mode);
     const delta = readTranscriptDelta(input.transcriptPath, sess.transcriptByteCursor);
@@ -29742,7 +30122,9 @@ function inspectGeneration(rawText, checkpoint4 = false) {
     observedCache: (cacheRead ?? 0) > 0 || (cacheWrite ?? 0) > 0,
     cacheRead,
     cacheWrite,
-    reportedTotal,
+    // DSH can infer a missing zero read from a balanced receipt. A total
+    // used to derive either side cannot independently confirm that balance.
+    reportedTotal: cacheRead !== void 0 || prompt !== void 0 && prompt > 0 && hasOutput ? reportedTotal : void 0,
     summary: checkpoint4 && !calls2 ? /<summary>([\s\S]*?)<\/summary>/.exec(summary.join(""))?.[1]?.trim() : void 0
   };
 }
