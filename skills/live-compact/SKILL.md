@@ -24,3 +24,5 @@ If the host omits the hook response, use only the explicitly requested command a
 ```text
 node --no-warnings <entry> cli session <conversation-id> <command> --json
 ```
+
+On macOS run `./bin/agy-runtime cli session <conversation-id> <command> --json` in the installed plugin directory to use `agy-node`.

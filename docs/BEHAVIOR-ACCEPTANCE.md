@@ -1,10 +1,39 @@
-# Verification results · agy-live-compact v1.4.1
+# Verification results · agy-live-compact v1.4.4
 
 [简体中文](./BEHAVIOR-ACCEPTANCE.zh-CN.md) · [Installation](../README.md) · [Configuration and recovery](RISKS-AND-MODE-BOUNDARIES.md)
 
 ## Reading these results
 
 Each table describes the build and routing conditions used at the time. Shortening compares transmitted bytes on successful requests. Savings come from the local ledger. Cache hits and billing require provider usage data. Build hashes identify the original samples.
+
+## v1.4.4 upstream integration and macOS Bridge
+
+On January 2, 2027, the 40 modules and three resources in the [source manifest](../src/upstream/source.json) matched [DSH Live Compact v1.4.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38) byte for byte. The archive's Git tree matched the release commit. The DSH 0.4.1-alpha.1 meter matched all 37 comparisons. Selected upstream suites passed 789 tests on DSH 0.4.1-alpha.1 and 879 on 0.2.0-rc.2, with 16 skips on the older host.
+
+The full suite ran on Apple silicon with macOS 27.3.1, including the upstream native-pressure and Thunder tests. Each run skipped one Windows migration test and two Linux startup tests.
+
+| Runtime | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Antigravity App 2.43.1 `agy-node` (Node 24.22.0) | 598 | 0 | 3 |
+| Node 24.24.0 | 598 | 0 | 3 |
+| Node 22.22.0 | 598 | 0 | 3 |
+
+Type checking and Antigravity CLI 1.6.7 strict validation passed with the App's `agy-node` directory on `PATH`. Node 22 and 24 produced the same bundle, SHA-256 `9e0fc657ccda6089d5aa88790f5c4b13c2b5f1de4b5c2dea91bf87b8dad8b0a1`.
+
+The packaged hooks processed a 220,028-byte result with `agy-node` and returned a 1,076-byte preview. The MCP server used the PreToolUse binding to read the original Chinese text at line 22,002. Search found the same line.
+
+With 16 completed turns and a large active turn, v1.4.1 issued no fold notice in ten synthetic requests. On the same history, v1.4.4 offered the oldest four eligible ranges on request four and accepted all four summaries. The turn-end rewrite guard also deferred a low-gain cut with the output limit omitted.
+
+The macOS integration run used real `launchd` jobs with temporary profile paths, unique job names and a separate test environment variable. It exercised the MCP Apps switch, listener readiness, same-port recovery and hot swap, job reload with a cleared environment, disabling and re-enabling, rapid toggling, preserving independent edits, active-client draining, online removal and offline cleanup. All seven diagnostics passed. The test unloaded its jobs and cleared its test variables.
+
+| Local HTTP receiver | Original bytes | First cut | Replay |
+| --- | ---: | ---: | ---: |
+| Code Assist | 62,721 | 48,256 | 48,256 |
+| Gemini API | 62,628 | 48,163 | 48,163 |
+
+Both protocols sent a short opening request followed by the same synthetic history twice. All six requests completed, and four carried fewer bytes. Actual account traffic and a full GUI logout and login remain unverified.
+
+[Bridge lifecycle](../tests/bridge-lifecycle.test.mjs) · [Proxy selection](../tests/bridge-routing.test.mjs) · [Fold grants](../tests/v131-fold.test.mjs) · [Native backups](../tests/summary-bridge.test.mjs)
 
 ## v1.4.1 upstream integration on Windows
 

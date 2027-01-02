@@ -14,6 +14,7 @@ export interface LoginSpec {
   node: string;
   taskDigest?: string;
   linux?: { manager: "systemd" | "xdg"; config: string; createdProfile?: boolean; portableExec?: boolean };
+  macos?: { home: string; electron: boolean };
 }
 
 interface Inactive {
@@ -22,7 +23,8 @@ interface Inactive {
 }
 
 export interface StartupRecord extends LoginSpec {
-  phase: "registering" | "publishing" | "on" | "restoring" | "pausing" | "paused";
+  phase: "registering" | "publishing" | "on" | "restoring" | "pausing" | "paused" | "draining";
+  revision?: string;
   installation?: string;
 }
 
@@ -38,7 +40,11 @@ export function readStartupState(dir: string): StartupState | undefined {
   const state = JSON.parse(fs.readFileSync(file, "utf8"));
   if (typeof state?.id !== "string" || !validId.test(state.id)) throw Error("Invalid Bridge preference");
   if (state.phase === "off") return { phase: "off", id: state.id };
-  if (!["registering", "publishing", "on", "restoring", "pausing", "paused"].includes(state.phase) ||
+  if (!["registering", "publishing", "on", "restoring", "pausing", "paused", "draining"].includes(state.phase) ||
+      (state.phase === "draining" && !state.macos) ||
+      (state.revision !== undefined && (typeof state.revision !== "string" || !validId.test(state.revision))) ||
+      (state.macos !== undefined && (state.linux !== undefined || typeof state.macos?.electron !== "boolean" ||
+        typeof state.macos.home !== "string" || !path.isAbsolute(state.macos.home))) ||
       (state.linux !== undefined && (!["systemd", "xdg"].includes(state.linux?.manager) ||
         (state.linux.createdProfile !== undefined && typeof state.linux.createdProfile !== "boolean") ||
         (state.linux.portableExec !== undefined && typeof state.linux.portableExec !== "boolean") ||
@@ -78,11 +84,15 @@ export async function writeStartupState(dir: string, state: StartupState) {
   }
 }
 
+export function registrationPlatform(state: LoginSpec) {
+  if (state.macos) return "darwin";
+  return state.linux ? "linux" : "win32";
+}
+
 export function startupPort(dir: string): number | undefined {
-  if (process.platform !== "win32" && process.platform !== "linux") return;
   try {
     const state = readStartupState(dir);
-    if (state?.phase === "on" && !!state.linux === (process.platform === "linux")) return state.port;
+    if (state?.phase === "on" && registrationPlatform(state) === process.platform) return state.port;
   } catch {
     // Invalid preferences must not break MCP recall or the Hook path.
   }

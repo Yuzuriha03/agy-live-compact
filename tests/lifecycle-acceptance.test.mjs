@@ -798,7 +798,7 @@ test("upstream Penro soloCall accepts solo direct and solo nested run_code fold 
       message = err.message;
     }
     if (shouldPassSolo) {
-      assert.equal(message, "No current fold notice", label + " should pass soloCall, got " + message);
+      assert.match(message, /^No current fold notice .*wait for a new <live_compact_notice>/, label + " should pass soloCall, got " + message);
     } else {
       assert.equal(message, "Fold must be called alone", label + " should be rejected by soloCall, got " + message);
     }

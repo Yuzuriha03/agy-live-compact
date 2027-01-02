@@ -1,10 +1,10 @@
-# Configuration and recovery · agy-live-compact v1.4.1
+# Configuration and recovery · agy-live-compact v1.4.4
 
 [简体中文](./RISKS-AND-MODE-BOUNDARIES.zh-CN.md) · [Installation](../README.md) · [Verification results](BEHAVIOR-ACCEPTANCE.md)
 
 ## Where each operation takes effect
 
-The adapter uses [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd). The [manifest](../src/upstream/source.json) pins 40 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
+The adapter uses [DSH Live Compact v1.4.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38). The [manifest](../src/upstream/source.json) pins 40 upstream modules. AGY owns the conversation transcript and decides when to request a native summary. Bridge handles outgoing requests sent to its local address.
 
 | Operation | Hook and MCP | When a request passes through Bridge |
 | --- | --- | --- |
@@ -22,6 +22,16 @@ Set the default mode with `SPINE_MODE` or `cli mode`. Explicit layer settings ov
 | Classic (`classic`) | Off | On | Off |
 | Setting | `ingressOffload` | `localCut` | `stageFold` |
 | Environment | `SPINE_INGRESS_OFFLOAD` | `SPINE_LOCAL_CUT` | `SPINE_STAGE_FOLD` |
+
+## Bridge on macOS
+
+Open **Live Compact** in the App sidebar after a global installation and turn on **Bridge**. The plugin creates `~/Library/LaunchAgents/com.agy.live-compact.bridge.plist` for this user. The agent runs the same executable as the MCP server, including the Node mode used by the App's `agy-node` wrapper.
+
+After the local listener passes its health check, `launchctl` publishes `CLOUD_CODE_URL` in the current GUI session. Existing model endpoints take precedence. Quit AGY with **⌘Q**, then reopen it from Finder or the Dock. Relaunch Terminal before starting a CLI session. On subsequent logins, the agent checks the listener before publishing the address again.
+
+From the installed plugin directory, run `./bin/agy-runtime cli bridge status --json`. The login listener reports `owner: "startup"`. The launcher checks `agy-node` on `PATH`, then `~/Library/Application Support/Antigravity/bin/agy-node`, then `node`. Use `./bin/agy-runtime` in place of `node --no-warnings ./dist/agy-live-compact.mjs` in the commands below.
+
+Turning off Bridge removes its login file and clears the matching address. Registered AGY processes can finish using the listener in pass-through mode. Turning it back on during this time can reuse the same port. Disabling the plugin remembers the choice for that installation. Uninstalling removes the registration, with a cleanup check at the next login for offline removal.
 
 ## Bridge on Windows
 
@@ -49,7 +59,7 @@ Disabling removes the owned registration and remembers the switch. Re-enabling t
 
 ## Listener lifecycle
 
-Windows and Linux can keep Bridge available across AGY restarts within the same login session. Workspace installations and other platforms use an MCP-hosted worker.
+macOS, Windows and Linux can keep Bridge available across AGY restarts within the same login session. Workspace installations and other platforms use an MCP-hosted worker.
 
 When several hosts request the same port, the operating system decides which one binds it. The others wait and retry. Closing the MCP input releases the resources owned by that process. A closed desktop window can leave a background process running.
 
@@ -100,7 +110,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|d
 
 `freeze` pauses new ingress archival, local cuts, fold notices and fold submissions. Existing cards and summaries, `read`, `find` and native compaction stay available. Use `unfreeze` to lift the pause. Session changes are rejected while another engine has taken over (`standDown`).
 
-`enable` and `disable` change session enablement independently of `freeze`. A frozen session stays frozen when re-enabled. `preset inherit` clears the local override. Changing any of these controls invalidates unconsumed fold grants and pending receipts. The Bridge switch controls routing across sessions on Windows and Linux.
+`enable` and `disable` change session enablement independently of `freeze`. A frozen session stays frozen when re-enabled. `preset inherit` clears the local override. Changing any of these controls invalidates unconsumed fold grants and pending receipts. The Bridge switch controls routing across sessions on macOS, Windows and Linux.
 
 With Bridge active, pausing or disabling a session or turning off a layer stops new work for that scope. Previously committed previews, cuts and folds still apply to matching history. Edited spans keep their current contents. Turning off Bridge returns requests to AGY.
 
@@ -131,7 +141,7 @@ The panel writes changed, valid fields to the global `settings.json`. Clear a fi
 
 `penroUsableWindow` caps the usable budget in tokens. A positive cap must be at least 4,096 and can only lower the host limit. Set it to `0` to use the host limit. Clear it to inherit the environment or default.
 
-Turning off `showStatusPill` hides the indicator and stops its status polling. Commands and compression continue. AGY schedules native compaction for main sessions and subagents. The DSH reference host allows separate presets to inherit the root threshold and override it per preset or model. With sufficient headroom, a ratio of 0.25 on a 200,000-token window gives a 50,000-token trigger in DSH. [Upstream threshold test](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/test/subagent-threshold.test.mjs)
+Turning off `showStatusPill` hides the indicator and stops its status polling. Commands and compression continue. AGY schedules native compaction for main sessions and subagents. The DSH reference host allows separate presets to inherit the root threshold and override it per preset or model. With sufficient headroom, a ratio of 0.25 on a 200,000-token window gives a 50,000-token trigger in DSH. [Upstream threshold test](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d746c7832cc1dbfbee30de8cde146fc4d8575c38/test/subagent-threshold.test.mjs)
 
 When another compaction engine takes over, the panel hides the session indicator and checks ownership every eight seconds while visible. The indicator returns when Live Compact regains the session. An explicit `showStatusPill: false` stops these checks.
 
@@ -190,7 +200,9 @@ Run `cli stats --review` to inspect committed batches. Set `SPINE_OBSERVE_CUTS=1
 
 ## Stage folding
 
-Before offering a fold, the controller estimates the cost of the source directory and reserves space for the summary. For a routine proposal, it checks up to four ranges at a time and includes the retained suffix in the cost. If the first set would save too little, it can try a later set. Host notices separate ranges while the current user turn continues.
+The controller prices the eligible history together, including the cost of rewriting the retained suffix once. A routine notice lists up to four ranges and fits within 800 tokens. Each range pays for its directory and estimated summary. If the oldest set would save too little, the controller can try a later set. Host notices separate ranges while the current user turn continues.
+
+When a submission exceeds a limit, use the returned change count, legal ranges or summary budget to correct it. Follow the remaining retry count. Two rejections in one turn pause folding for that turn. Continue the task until a new notice arrives.
 
 After a fold, ordinary invitations pause for eight steps. Ignored invitations introduce delays of 8, 16 and then 32 steps within a turn. Under urgent pressure, the controller can authorize a direct fold during the post-fold interval if the exchange still releases at least 256 net tokens. A successful standalone search can preserve the original scope for one follow-up without repeating the urgent notice.
 
@@ -209,13 +221,13 @@ Reverse MCP routes suppress stage-fold notices from the first recognized tool ex
 
 AGY supplies the complete context window. The adapter uses the pressure calculation from DSH 0.4.0-rc.1. Output reservation still reduces the message budget used to calculate proportional retention. Set `minSummaryTokens` globally or in a matching `modelPolicies` entry to limit how far the default summary output cap can shrink.
 
-AGY controls the model, schedule and general retries. On the default summary path, the adapter backs up the original history. Above 82% of the summary window it extracts facts and clues from both ends to shorten the input locally. When the original estimate exceeds 64,000 tokens and the upstream explicitly reports context overflow, a request still at its original length can be shortened and retried once.
+AGY controls the model, schedule and general retries. The DSH settings for a separate summary provider and model belong to its native host. Bridge uses the model selected by AGY. If the original backup exceeds `shadowMaxBytes`, Bridge sends the original request and preserves older archives. Above 82% of the summary window, a verified backup allows the adapter to shorten the input locally. When the original estimate exceeds 64,000 tokens and the upstream explicitly reports context overflow, a request still at its original length can be shortened and retried once.
 
 `maxOverflowRetries` accepts 1 (default) or 0 to disable that retry. The adapter uses `thresholdRatio` (default 0.8) and `headroomTokens` to estimate context pressure. An exact `provider` and `model` match in `modelPolicies` can override either value. Summary input shortening has a fixed 82% threshold. `retainTokens` controls the budget for complete recent turns. AGY manages `forceCurrentModel` and `compactionRetries`.
 
 On protected replay routes, DSH can reduce implicit headroom to 15% of the message budget, with a floor of 16,384 tokens. Bridge uses the same adjusted threshold for new tool results and the summary budget. Explicit headroom and per-model overrides take precedence. A host-supplied output limit takes precedence over the default summary cap. Native compaction counts advance when AGY replaces history. A transcript event and its matching Bridge receipt count once.
 
-DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
+DSH Live Compact's [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d746c7832cc1dbfbee30de8cde146fc4d8575c38/thunder.js) is an experimental model summarization mode, off by default. With `SPINE_THUNDER=1`, Bridge backs up recognized Code Assist checkpoint requests and preserves AGY's summary instructions. It selects one input before making a single summary request.
 
 - `attach` includes the full history when the shared prefix covers at least 90% of the previous text and the model permits it.
 - `send-less` includes the task, extracted facts and remaining prose if the previous prefix is missing or the match is below 90%. `SPINE_THUNDER_MODEL` defaults to `flash`. With `27b`, a prefix over 80,000 tokens also selects this path.
@@ -232,14 +244,16 @@ In `settings.json`, `upstreamProxy` takes precedence over `SPINE_UPSTREAM_PROXY`
 
 | Route | Behavior |
 | --- | --- |
-| `auto` | The default checks `HTTPS_PROXY` or `HTTP_PROXY` for the target scheme, then `ALL_PROXY`. Lowercase names work. Windows manual settings refresh on demand every two seconds. |
+| `auto` | Checks `HTTPS_PROXY` or `HTTP_PROXY` for the target scheme, then `ALL_PROXY`. Lowercase names work. On macOS and Windows, Bridge then checks manual system proxy settings, refreshed every two seconds by default. |
 | `direct` | Node.js connects directly. System DNS, NRPT, VPN, TUN and transparent routing still apply. A DNS-based Gemini Tunnel needs local resolution. |
 | `ide` | Reads `http.proxy` and `http.noProxy` from recognized IDE profiles. Conflicting values prevent selection. |
 | HTTP or HTTPS | HTTPS destinations use CONNECT. HTTP destinations use forward proxying. Basic authentication is supported. Node.js must trust both proxy and upstream certificates. |
 | `socks5://` and `socks5h://` | The former resolves locally and sends an IP. The latter sends the hostname for remote resolution. Both allow anonymous or username/password access. Resolution affects domain routing and Fake-IP. |
 | `noProxy` and `NO_PROXY` | Match hosts, domains, ports, wildcards and literal IPs in CIDR ranges. Loopback upstreams stay local. The adapter rejects routes that point back to Bridge. |
 
-Clash, Mihomo, v2rayN and sing-box can supply HTTP or SOCKS5 endpoints. Node-specific protocols need a local client to expose one of these endpoints. Bridge does not execute PAC, WPAD or NTLM/Kerberos negotiation. Windows automatic selection reports a configured PAC address as an error.
+macOS uses the active HTTP or HTTPS proxy from `scutil --proxy`, then SOCKS5 with remote DNS if the corresponding web proxy is off. The system exception list and simple-hostname exclusion apply. A LaunchAgent inherits the GUI login environment. To use a proxy set only in your shell, set `upstreamProxy` in `settings.json`.
+
+Clash, Mihomo, v2rayN and sing-box can supply HTTP or SOCKS5 endpoints. PAC and automatic discovery require an explicit proxy selection. Bridge supports Basic proxy authentication and anonymous or password-based SOCKS5.
 
 Reverse proxy URLs may include a path prefix. Use HTTP or HTTPS and omit credentials, query parameters and fragments. Invalid proxy or upstream settings stop forwarding. Unparseable request bodies pass through intact.
 

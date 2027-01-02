@@ -249,6 +249,7 @@ export function runDshMaintenance<Chunk extends Candidate>(input: Request<Chunk>
     },
     ctx: { tokenMeter },
     stateFor: () => state,
+    sessionState: new Map([[session.id, state]]),
     engineFor: () => input.route,
     providerRoute: () => routeInfo,
     standDown: () => settings.standDown,

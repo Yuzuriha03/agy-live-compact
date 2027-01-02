@@ -2,14 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { withProfileLock } from "../bridge/lifecycle.js";
-import { GROUPS, parseSetting, readRoutes } from "../upstream/client.js";
+import { GROUPS, SUMMARY_IDS, parseSetting, readRoutes } from "../upstream/client.js";
 import { finite, turnEndGainSetting } from "../upstream/settings.js";
 import { ADVANCED_GROUPS, clearSetting, flattenAdvancedGroups, layerDefaults } from "./settings.js";
 
 type Value = string | boolean | number;
 // Keep AGY's cut controls together. The host owns agent selection, model
 // selection and general retries. Only the overflow retry is configurable.
-const hostFields = new Set(["takeoverPresets", "forceCurrentModel", "compactionRetries"]);
+const hostFields = new Set(["takeoverPresets", "forceCurrentModel", "compactionRetries", ...SUMMARY_IDS]);
 export const preferenceGroups = GROUPS.map(({ id, keys }) => ({
   id: id === "basic" ? "controls" : id,
   keys: id === "limits" ? ADVANCED_GROUPS.limits

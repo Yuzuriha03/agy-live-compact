@@ -11,7 +11,7 @@ const systems = [
 ];
 
 // Generate job names and the list of required checks from the same matrix.
-export const verify = ["ubuntu-latest", "windows-latest"].flatMap(os =>
+export const verify = ["ubuntu-latest", "windows-latest", "macos-latest"].flatMap(os =>
   ["22.22.0", "24.x"].map(node => ({ os, node, name: "verify (" + os + ", " + node + ")" })));
 export const linux = systems.flatMap(system =>
   (system === "ubuntu:jammy" ? ["24.x", "22.16.0"] : ["24.x"]).map(node => ({

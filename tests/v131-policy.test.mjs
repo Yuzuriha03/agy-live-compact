@@ -153,18 +153,20 @@ test("the automatic 8x cache rewrite guard yields to explicit zero and pressure"
     ...["a", "b", "c"].flatMap(k => pair(k, "abc def\n".repeat(5600))),
     model("completed"), user("next"),
   ];
-  const run = (session_id, options) => applyGeminiLocalCuts({
-    session_id, model: "gemini-helium", generationConfig: { maxOutputTokens: 8192 }, contents,
+  const run = (session_id, options, generationConfig = { maxOutputTokens: 8192 }) => applyGeminiLocalCuts({
+    session_id, model: "gemini-helium", generationConfig, contents,
   }, { ...settings, engineMode: "cloud", ...options }, store);
   assert.equal(run("default-guard").skipReason, "turn-end-low-gain");
   assert.equal(store.listCuts("default-guard").length, 0);
+  assert.equal(run("implicit-reserve", {}, {}).skipReason, "turn-end-low-gain");
+  assert.equal(store.listCuts("implicit-reserve").length, 0);
   assert.ok(run("explicit-zero", { turnEndMinGain: 0 }).newCuts > 0);
   assert.equal(run("explicit-zero", { turnEndMinGain: 0 }).newCuts, 0);
   assert.ok(run("pressure", { contextWindow: 100000, headroomTokens: 8192 }).newCuts > 0);
   const log = readFileSync(join(settings.shadowDir, "spine-decisions.jsonl"), "utf8");
   const engines = log.trim().split("\n").map(JSON.parse).filter(row => row.phase === "engine");
   assert.deepEqual(engines.map(row => [row.conversationKey, row.maxRewriteRatio]),
-    [["default-guard", 8], ["explicit-zero", 0], ["pressure", 0]]);
+    [["default-guard", 8], ["implicit-reserve", 8], ["explicit-zero", 0], ["pressure", 0]]);
 });
 
 test("#162 an unpriced residual tail bounds the rewrite without blocking an amortized batch", async t => {

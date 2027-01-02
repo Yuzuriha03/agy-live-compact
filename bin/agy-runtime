@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if command -v agy-node >/dev/null 2>&1; then
+  runtime=agy-node
+elif [ -x "${HOME:-}/Library/Application Support/Antigravity/bin/agy-node" ]; then
+  runtime="${HOME}/Library/Application Support/Antigravity/bin/agy-node"
+else
+  runtime=node
+fi
+exec "$runtime" --no-warnings "$root/dist/agy-live-compact.mjs" "$@"

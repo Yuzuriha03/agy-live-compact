@@ -7,7 +7,12 @@ import path from "node:path";
 import { BRIDGE_DRAIN_MS } from "./lifecycle.js";
 
 export function privateWorkerChannel() {
-  const directory = process.platform === "win32" ? undefined : mkdtempSync(path.join(os.tmpdir(), "agy-"));
+  let prefix = path.join(os.tmpdir(), "agy-");
+  // Darwin's sockaddr_un.sun_path has 104 bytes including its terminator.
+  if (process.platform === "darwin" && Buffer.byteLength(prefix + "XXXXXX/bridge.sock") >= 104) {
+    prefix = "/tmp/agy-";
+  }
+  const directory = process.platform === "win32" ? undefined : mkdtempSync(prefix);
   const socketPath = directory ? path.join(directory, "bridge.sock") : "\\\\.\\pipe\\agy-live-compact-" + randomUUID();
   return {
     socketPath,

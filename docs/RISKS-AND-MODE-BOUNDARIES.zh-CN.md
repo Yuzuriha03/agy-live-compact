@@ -1,10 +1,10 @@
-# agy-live-compact v1.4.1 配置与恢复
+# agy-live-compact v1.4.4 配置与恢复
 
 [English](./RISKS-AND-MODE-BOUNDARIES.md) · [安装说明](../README.zh-CN.md) · [验收记录](BEHAVIOR-ACCEPTANCE.zh-CN.md)
 
 ## 各项操作如何生效
 
-本版采用 [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd) 内核，通过[来源清单](../src/upstream/source.json) 固定 40 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
+本版采用 [DSH Live Compact v1.4.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38) 内核，通过[来源清单](../src/upstream/source.json) 固定 40 个上游模块。AGY 管理会话原始记录，决定何时请求原生摘要。Bridge 处理发往本地监听地址的模型请求。
 
 | 操作 | 钩子与 MCP 的作用 | 请求经过 Bridge 时的作用 |
 | --- | --- | --- |
@@ -22,6 +22,16 @@
 | 经典模式（`classic`） | 关 | 开 | 关 |
 | 设置字段 | `ingressOffload` | `localCut` | `stageFold` |
 | 环境变量 | `SPINE_INGRESS_OFFLOAD` | `SPINE_LOCAL_CUT` | `SPINE_STAGE_FOLD` |
+
+## macOS 上的 Bridge
+
+全局安装后，从桌面应用侧栏打开「Live Compact」，开启「Bridge」。插件会为当前用户创建 `~/Library/LaunchAgents/com.agy.live-compact.bridge.plist`。登录任务使用启动 MCP 的可执行文件，支持桌面应用内置的 `agy-node` 运行方式。
+
+本地监听通过健康检查后，插件通过 `launchctl` 为当前图形登录会话设置 `CLOUD_CODE_URL`。已有模型地址优先。按 **⌘Q** 完全退出 AGY，再从访达或程序坞打开。使用命令行时请重新启动终端应用。下次登录时，登录任务会先验证监听，再重新设置地址。
+
+在已安装的插件目录运行 `./bin/agy-runtime cli bridge status --json`。登录任务启动的监听器会显示 `owner: "startup"`。启动脚本依次查找 `PATH` 中的 `agy-node`、`~/Library/Application Support/Antigravity/bin/agy-node` 和 `node`。下文命令中的 `node --no-warnings ./dist/agy-live-compact.mjs` 均可换成 `./bin/agy-runtime`。
+
+关闭开关会移除插件登记的登录项，清除仍与插件写入值匹配的地址。已登记的 AGY 进程可继续透传请求，在此期间重新开启可以复用原端口。停用插件时会记住本次安装的开关选择。卸载时会清理注册信息，离线卸载则在下次登录时检查并清理。
 
 ## Windows 上的 Bridge
 
@@ -49,7 +59,7 @@
 
 ## 监听进程的生命周期
 
-在同一次系统登录期间，Windows 和 Linux 上的 Bridge 可以在 AGY 重启期间保持可用。工作区安装和其他平台由 MCP 进程托管工作进程。
+在同一次系统登录期间，macOS、Windows 和 Linux 上的 Bridge 可以在 AGY 重启期间保持可用。工作区安装和其他平台由 MCP 进程托管工作进程。
 
 多个宿主竞争同一端口时，由操作系统决定绑定归属，其余宿主等待重试。MCP 输入关闭后，进程会释放自己持有的资源。关闭桌面窗口后，后台进程仍可能运行。
 
@@ -100,7 +110,7 @@ node --no-warnings ./dist/agy-live-compact.mjs cli session <id> [status|enable|d
 
 `freeze` 暂停新的入站归档、本地小切、折叠提示和提交。已有卡片与摘要、`read`、`find` 及原生压缩仍然可用。`unfreeze` 可解除暂停。其他引擎接管后（`standDown`），会话设置的写入会被拒绝。
 
-`enable` 和 `disable` 控制会话的启用状态，独立于 `freeze` 控制的暂停状态。已暂停的会话重新启用后仍需手动恢复压缩。`preset inherit` 可恢复跟随设置。以上状态或策略变化会作废尚未消费的折叠授权和待绑定回执。Windows 和 Linux 上的 Bridge 开关控制跨会话的请求路由。
+`enable` 和 `disable` 控制会话的启用状态，独立于 `freeze` 控制的暂停状态。已暂停的会话重新启用后仍需手动恢复压缩。`preset inherit` 可恢复跟随设置。以上状态或策略变化会作废尚未消费的折叠授权和待绑定回执。macOS、Windows 和 Linux 上的 Bridge 开关控制跨会话的请求路由。
 
 Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应范围内的新增操作。已提交的归档预览、小切和折叠会继续应用于匹配的历史。用户编辑过的区间保留当前内容。关闭 Bridge 后，请求交回 AGY 处理。
 
@@ -131,7 +141,7 @@ Bridge 开启时，暂停或禁用会话、关闭单个压缩层会停止相应�
 
 `penroUsableWindow` 以词元为单位限制可用窗口。正整数至少为 4,096，只能收紧宿主上限。填 `0` 表示跟随宿主上限，清空则继承环境变量或默认值。
 
-关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/test/subagent-threshold.test.mjs)
+关闭 `showStatusPill` 后隐藏状态指示并停止相应轮询，命令和压缩仍然可用。AGY 调度主会话及子代理的原生压缩。在上游 DSH 中，独立预设可以继承根配置的阈值，也可由预设或模型策略覆盖。以 200,000 个词元的窗口为例，余量充足时，比例 0.25 对应 50,000 个词元的触发线。[上游阈值测试](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d746c7832cc1dbfbee30de8cde146fc4d8575c38/test/subagent-threshold.test.mjs)
 
 其他压缩引擎接管会话时，面板隐藏会话状态指示。页面可见时每 8 秒检查一次归属，Live Compact 恢复接管后重新显示。显式关闭 `showStatusPill` 会停止这项检查。
 
@@ -190,7 +200,9 @@ DSH 计量器统计消息、推理、系统文本和工具定义。供应商上�
 
 ## 阶段折叠
 
-发出折叠提示前，控制器会计算来源目录的开销，并为摘要预留空间。常规折叠每次评估最多四个区间，计入仍需保留的后缀。如果最早一组的净收益过低，控制器可以继续评估后面的区间。宿主通知会分隔区间，当前用户轮次仍会延续。
+控制器统一评估候选历史的收益，保留后缀的重写成本只计一次。常规折叠提示最多列出 4 个区间，提示本身不超过 800 个词元。每个区间分别扣除来源目录和预计摘要的开销。如果最早一组的净收益过低，控制器可以继续评估后面的区间。宿主通知会分隔区间，当前用户轮次仍会延续。
+
+提交超限时，根据返回的条数、合法区间或摘要预算修正，并遵循剩余重试次数。同一轮中两次被拒后会暂停本轮折叠，继续执行任务，等待新提示。
 
 折叠完成后，常规提示暂停 8 步。同一轮中连续忽略提示时，间隔依次为 8、16、32 步。上下文压力紧急时，若扣除调用和回执的开销后仍能净释放至少 256 个词元，控制器可在折叠后的间隔内允许直接调用。成功的单独检索可在原授权范围内保留一次后续操作机会，省去重复的紧急提示。
 
@@ -209,13 +221,13 @@ DSH 计量器统计消息、推理、系统文本和工具定义。供应商上�
 
 AGY 提供完整上下文窗口。适配层采用 DSH 0.4.0-rc.1 的压力计算规则。按比例计算历史保留量时，消息预算仍会扣除输出预留量。可在全局配置或匹配的 `modelPolicies` 条目中设置 `minSummaryTokens`，限制默认摘要输出上限的收缩幅度。
 
-AGY 控制模型选择、压缩时机和通用重试。默认摘要路径先备份原文。输入估算超过摘要窗口的 82% 时，适配器在本地提取事实及首尾线索来缩短输入。若原始估算超过 64,000 个词元且上游明确报告超窗，尚未缩短的请求可以缩短后重试一次。
+AGY 决定压缩时机和通用重试。专用摘要服务商和模型由 DSH 原生宿主配置，Bridge 采用 AGY 选定的模型。原文备份超过 `shadowMaxBytes` 时，Bridge 透传原请求并保留旧归档。完成备份后，若输入估算超过摘要窗口的 82%，默认摘要路径会在本地缩短输入。若原始估算超过 64,000 个词元且上游明确报告超窗，尚未缩短的请求可以缩短后重试一次。
 
 `maxOverflowRetries` 默认为 1，设为 0 可关闭这次重试。适配器根据 `thresholdRatio`（默认 0.8）和 `headroomTokens` 估算上下文压力。`modelPolicies` 中精确匹配 `provider` 和 `model` 的条目可覆盖这两个值。摘要输入预缩减的触发线固定为 82%，`retainTokens` 控制保留最近完整轮次的预算。`forceCurrentModel` 和 `compactionRetries` 由 AGY 管理。
 
 在受保护的回放路由上，DSH 可将默认预留空间缩减到消息预算的 15%，下限为 16,384 个词元。新工具结果的入站归档与摘要预算采用同一条调整后的压力线。显式配置的预留空间和模型策略优先，宿主指定的输出上限优先于默认摘要上限。AGY 实际替换历史后才计入原生压缩次数，匹配的会话事件与 Bridge 回执只计一次。
 
-DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
+DSH Live Compact 的[雷霆路径](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d746c7832cc1dbfbee30de8cde146fc4d8575c38/thunder.js) 是实验性模型摘要模式，默认关闭。Bridge 进程继承 `SPINE_THUNDER=1` 后，会为识别出的 Code Assist 检查点请求备份历史，保留 AGY 的摘要指令。在发送一次摘要请求之前，先选择输入内容。
 
 - 附上全文（`attach`）适用于公共前缀至少覆盖上次文本的 90% 且符合模型限制的情况。
 - 少发（`send-less`）适用于缺少上次前缀或匹配不足 90% 的情况，发送任务、已提取事实和其余待摘要正文。`SPINE_THUNDER_MODEL` 默认为 `flash`。设为 `27b` 时，前缀超过 80,000 个词元也会选择少发。
@@ -232,14 +244,16 @@ SQLite 存储结构 322 保留 321 版归档。新提交的小切记录完整区
 
 | 路由 | 行为 |
 | --- | --- |
-| `auto` | 默认按目标协议查找 `HTTPS_PROXY` 或 `HTTP_PROXY`，再查 `ALL_PROXY`，支持小写变量。Windows 手动代理设置按需每 2 秒刷新。 |
+| `auto` | 默认按目标协议查找 `HTTPS_PROXY` 或 `HTTP_PROXY`，再查 `ALL_PROXY`，支持小写变量。在 macOS 和 Windows 上，接着查找系统手动代理设置，默认每 2 秒刷新。 |
 | `direct` | Node.js 直连，系统域名解析、NRPT、VPN、TUN 和透明路由仍可生效。依赖本机解析的 Gemini Tunnel 需要保留本地解析路径。 |
 | `ide` | 读取已识别的开发环境配置 `http.proxy` 和 `http.noProxy`。多份配置冲突时拒绝选择。 |
 | HTTP 或 HTTPS | HTTPS 上游使用 CONNECT，HTTP 上游使用正向代理。支持基本认证。代理与上游证书均须受当前 Node.js 环境信任。 |
 | `socks5://` 与 `socks5h://` | 前者在本地解析域名并发送地址，后者交给代理解析。均可免认证或使用用户名和口令。解析位置会影响域名分流和虚拟地址映射。 |
 | `noProxy` 与 `NO_PROXY` | 支持主机、域名、端口、通配符和字面地址的 CIDR 网段。回环上游自动直连。指回 Bridge 的上游或代理会被拒绝。 |
 
-Clash、Mihomo、v2rayN 和 sing-box 可提供 HTTP 或 SOCKS5 出口。仅有节点协议时需要本地客户端转换。Bridge 不执行 PAC 脚本、WPAD 自动发现或 NTLM、Kerberos 协商。Windows 自动选择检测到 PAC 地址时会报错。
+macOS 按 `scutil --proxy` 的结果选择对应的 HTTP 或 HTTPS 代理。对应协议的代理未开启时，可使用 SOCKS5 并由代理解析域名。系统例外列表和排除简单主机名的设置均生效。LaunchAgent 继承图形登录会话的环境。仅在终端中设置的代理可通过 `settings.json` 的 `upstreamProxy` 指定。
+
+Clash、Mihomo、v2rayN 和 sing-box 可提供 HTTP 或 SOCKS5 出口。使用 PAC 或自动发现时，请显式指定代理地址。Bridge 支持 HTTP Basic 认证和 SOCKS5 匿名或用户名密码认证。
 
 反向代理地址可含路径前缀。使用 HTTP 或 HTTPS，省略登录信息、查询参数及片段。代理或上游设置无效时中止转发。请求正文无法解析时原样透传。
 

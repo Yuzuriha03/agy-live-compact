@@ -7,8 +7,8 @@ download() {
 
 base="$RUNNER_TEMP/agy-dist"
 mkdir -p "$base"
-cli=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.4-4620199824064512/linux-x64/cli_linux_x64.tar.gz
-sha=ec5844c3130cd78b9ccdb10ec9bf6f6ec960933b4cc3efe7c23c6a80b4635591d2a4b3cc9d8e25c5afe0b60adddca3452cbea67112bade42f09240ad5e1d3272
+cli=https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz
+sha=2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b
 if [[ ! -f "$base/cli.tar.gz" ]] || ! printf '%s  %s\n' "$sha" "$base/cli.tar.gz" | sha512sum --check --status; then
   download "$cli" "$base/cli.tar.gz"
   printf '%s  %s\n' "$sha" "$base/cli.tar.gz" | sha512sum --check

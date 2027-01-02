@@ -17,7 +17,7 @@ test("the HTTP host uses the pinned maintenance and summary methods verbatim", (
   assert.ok(planner.includes(engine.declaration("selectNewestChunk").body.getText()));
   assert.ok(planner.includes(engine.declaration("orderFirstStep").getText()));
   for (const name of [
-    "tryMidTurnCut", "finishTurn", "avoidsGuardedPressure",
+    "tryMidTurnCut", "finishTurn", "measureSession", "avoidsGuardedPressure",
     "estimateOfficialSummaryInput", "preSlimOfficialInput", "officialSummaryOverflow",
   ]) {
     assert.ok(planner.includes(engine.method(name).getText()), name);

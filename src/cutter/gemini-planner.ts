@@ -1447,6 +1447,9 @@ export function applyGeminiLocalCuts(
     // Both paths require a verified, immutable original before substituting a card.
     const restored = restoreSummaryHistory(detection.history, store, sess);
     const rawText = shadowFileBody(conversationKey, JSON.stringify(restored));
+    if (Buffer.byteLength(rawText) > settings.shadowMaxBytes) {
+      return { ...outcome, skipReason: "native-summary-backup-failed" };
+    }
     const refId = "cut:official_" + sha256Hex(rawText).slice(0, 24);
     const backup = store.saveBlob({
       conversationId: conversationKey, refId,

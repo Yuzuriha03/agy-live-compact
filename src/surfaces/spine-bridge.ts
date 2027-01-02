@@ -499,9 +499,14 @@ export async function startSpineBridge(opts: BridgeServerOptions = {}): Promise<
         route = await resolver.select(target, curSettings, listenPort);
         lastRoute = describeRoute(route);
       } catch (error) {
-        const readFailed = (error as NodeJS.ErrnoException).code === "WINDOWS_PROXY_UNAVAILABLE";
-        lastRoute = readFailed ? "blocked: Windows proxy unavailable" : "blocked: invalid proxy or upstream configuration";
-        failRequest(res, readFailed ? "WINDOWS_PROXY_UNAVAILABLE" : "INVALID_BRIDGE_ROUTE");
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "WINDOWS_PROXY_UNAVAILABLE" || code === "MACOS_PROXY_UNAVAILABLE") {
+          lastRoute = code === "MACOS_PROXY_UNAVAILABLE" ? "blocked: macOS proxy unavailable" : "blocked: Windows proxy unavailable";
+          failRequest(res, code);
+        } else {
+          lastRoute = "blocked: invalid proxy or upstream configuration";
+          failRequest(res, "INVALID_BRIDGE_ROUTE");
+        }
         return;
       }
       if (res.destroyed || cleanupDone) return;

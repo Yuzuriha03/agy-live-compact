@@ -12,11 +12,13 @@ node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ```
 
+On macOS, use `./bin/agy-runtime cli doctor` and `./bin/agy-runtime cli bridge status --json` to prefer the App's bundled `agy-node`.
+
 ## Identify the listener
 
 Keep routine diagnostics read-only. A separate terminal can see another listener. `bridge.alive` shows availability. Report `proxyRoute` as the last route or idle state. Identify `owner` as MCP (`mcp`), a launched client (`client`), an older installation (`daemon`) or unknown.
 
-`startup` identifies a Windows logon task or Linux user session registration. Workspace installations and other platforms can use an MCP-hosted worker.
+`startup` identifies a macOS LaunchAgent, Windows logon task or Linux user session registration. Workspace installations and other platforms can use an MCP-hosted worker.
 
 Compare snapshots before and after one turn. Check `owner`, `port`, `pid` and `instance`. Start over if any changes or counters fall. Account for concurrent sessions. Report each available counter and mark missing values as unknown.
 
@@ -41,6 +43,8 @@ For an explicit ID use `node --no-warnings ./dist/agy-live-compact.mjs cli sessi
 Check `enabled` separately. `enable` restores a disabled session. A frozen session also needs `unfreeze` to resume compression.
 
 ## When the instance shows no traffic
+
+On macOS the **Bridge** switch in **Live Compact** registers a user LaunchAgent. After the listener is ready, `launchctl` publishes `CLOUD_CODE_URL` for future apps in the GUI session. Quit AGY with **⌘Q** and reopen it from Finder or the Dock. For CLI sessions, relaunch the terminal app. The `macos` proxy route uses the manual system proxy.
 
 For Windows request compression, use the single **Bridge** switch in **Live Compact**. The default is off. Enabling registers a standard-privilege user logon task and sets `CLOUD_CODE_URL` after the listener is ready. Existing user or machine endpoints take precedence. Fully exit AGY, including its background instance, before reopening.
 

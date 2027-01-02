@@ -1,6 +1,7 @@
 declare module "*/upstream/client.js" {
   type Route = { provider: string; model: string };
   export const GROUPS: Array<{ id: string; keys: string[] }>;
+  export const SUMMARY_IDS: string[];
   export const OPTIONS: Record<string, string[]>;
   export const BOOLEAN_DEFAULTS: Record<string, boolean>;
   export const SELECT_DEFAULTS: Record<string, boolean | string>;

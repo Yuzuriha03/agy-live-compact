@@ -274,6 +274,124 @@ for (const manager of ["systemd", "xdg"]) {
   });
 }
 
+// Keep launchd and its environment out of the regression suite. The fake
+// manager parses the actual plist, starts its program with a clean environment
+// and checks that publication follows the listener's identity receipt.
+if (process.platform === "darwin") {
+  test("macOS LaunchAgent survives login, preserves overrides and drains through a quick off/on", {
+    timeout: 65000,
+  }, async t => {
+    const f = await fixture(t, { directory: "agy-live-compact" });
+    const root = path.dirname(f.shadow);
+    const home = path.join(root, "Mac & <测试>");
+    f.env.GEMINI_HOME = root;
+    f.env.TMPDIR = path.join(root, "long temp path ".repeat(7));
+    fs.mkdirSync(f.env.TMPDIR);
+    const task = path.join(home, "Library/LaunchAgents/com.agy.live-compact.bridge.plist");
+    const route = path.join(root, "endpoint");
+    const loaded = path.join(root, "loaded");
+    const controller = path.join(root, "launchctl.cjs");
+    const journal = path.join(f.shadow, "bridge-login.json");
+    const read = file => fs.readFileSync(file, "utf8");
+    const state = () => JSON.parse(read(journal));
+    const source = read(f.bundle);
+    const isolated = source.replaceAll('"/bin/launchctl"', () => JSON.stringify(controller))
+      .replace(/home: os\d*\.homedir\(\), electron:/, () => "home: " + JSON.stringify(home) + ", electron:");
+    assert.ok(isolated.includes(JSON.stringify(home)));
+    assert.ok(isolated.includes(JSON.stringify(controller)));
+    assert.ok(!isolated.includes("/bin/launchctl"));
+    fs.writeFileSync(f.bundle, isolated);
+    fs.writeFileSync(controller, [
+      "#!/usr/bin/env node",
+      "const fs = require('node:fs');",
+      "const {execFileSync, spawn} = require('node:child_process');",
+      "const {task, route, loaded, journal, pid} = " + JSON.stringify({ task, route, loaded, journal, pid: f.pid }) + ";",
+      "const [action, key, value] = process.argv.slice(2);",
+      "if (action === 'print') process.exit(fs.existsSync(loaded) ? 0 : 113);",
+      "if (action === 'bootout') fs.rmSync(loaded, {force:true});",
+      "if (action === 'getenv' && fs.existsSync(route)) process.stdout.write(fs.readFileSync(route));",
+      "if (action === 'unsetenv') fs.rmSync(route, {force:true});",
+      "if (action === 'setenv') {",
+      "  const owner = JSON.parse(fs.readFileSync(pid));",
+      "  if (owner.instance !== JSON.parse(fs.readFileSync(journal)).id || key !== 'CLOUD_CODE_URL' ||",
+      "      value !== 'http://127.0.0.1:' + owner.port) process.exit(1);",
+      "  fs.writeFileSync(route, value);",
+      "}",
+      "if (action === 'bootstrap' || action === 'kickstart') {",
+      "  const plist = JSON.parse(execFileSync('/usr/bin/plutil', ['-convert','json','-o','-',task]));",
+      "  if (action === 'bootstrap' && (value !== task || key !== 'gui/' + process.getuid())) process.exit(1);",
+      "  const [exe, ...args] = plist.ProgramArguments;",
+      "  const env = {PATH:process.env.PATH, ...plist.EnvironmentVariables};",
+      "  const child = spawn(exe, args, {cwd:'/', env, stdio:'ignore', detached:true});",
+      "  fs.writeFileSync(loaded, String(child.pid));",
+      "  child.unref();",
+      "}",
+    ].join("\n"), { mode: 0o700 });
+    const config = path.join(root, "config/config.json");
+    const client = await f.start();
+    const panel = await openSettings(client);
+    const change = async (enabled, revision) => (await panel.call({
+      enabled, revision: revision ?? (await panel.read()).revision,
+    })).result.structuredContent;
+    assert.equal((await panel.read()).enabled, false);
+    fs.writeFileSync(route, "external address");
+    assert.equal((await change(true)).messageKey, "bridgeConflict");
+    assert.equal(read(route), "external address");
+    assert.equal(fs.existsSync(task), false);
+    fs.unlinkSync(route);
+    const start = await change(true);
+    assert.ok(start.enabled, start.message);
+    const job = state();
+    assert.equal(job.macos.home, home);
+    assert.equal(fs.statSync(task).mode & 0o777, 0o600);
+    const url = "http://127.0.0.1:" + job.port;
+    assert.equal(read(route), url);
+    const owner = async () => (await fetch(url + "/healthz", { signal: AbortSignal.timeout(1500) })).json();
+    assert.equal((await owner()).instance, job.id);
+    const { stdout } = await execute(process.execPath, [f.bundle, "cli", "bridge", "status"], { env: f.env });
+    assert.match(stdout, /macOS LaunchAgent/);
+    const active = await f.start({ CLOUD_CODE_URL: url });
+    const marker = path.join(f.shadow, "bridge-user-" + job.id + "-" + process.pid);
+    t.after(() => fs.rmSync(marker, { force: true }));
+    await until(() => fs.existsSync(marker), "missing language service marker");
+    const off = await change(false);
+    assert.equal(off.enabled, false);
+    assert.equal(state().phase, "draining");
+    assert.ok(!fs.existsSync(task) && !fs.existsSync(route));
+    const peer = await openSettings(active);
+    assert.equal((await peer.read()).enabled, false);
+    const back = (await peer.call({ enabled: true, revision: off.revision })).result.structuredContent;
+    assert.ok(back.enabled, back.message);
+    assert.notEqual(start.revision, back.revision);
+    assert.equal((await change(false, start.revision)).messageKey, "bridgeChanged");
+    assert.equal(read(route), url);
+    assert.equal((await owner()).instance, job.id);
+    fs.unlinkSync(marker);
+    await active.close();
+    await client.close();
+    fs.writeFileSync(config, JSON.stringify({ plugins: { "agy-live-compact": { enabled: false } } }));
+    await until(() => state().phase === "paused" && ![task, loaded, f.pid, route].some(file => fs.existsSync(file)),
+      "macOS disable leaked login state");
+    fs.unlinkSync(config);
+    const resumed = await f.start();
+    const view = await openSettings(resumed);
+    await until(() => state().phase === "on", "macOS restore failed");
+    assert.equal(read(route), url);
+    // Simulate a new GUI session with a fresh environment and the same plist.
+    process.kill((await owner()).pid, "SIGKILL");
+    fs.unlinkSync(route);
+    await until(() => fs.existsSync(route) && read(route) === url, "login failed to publish the verified endpoint");
+    // Wait for the owner's verification and profile lock release before
+    // simulating a separate user edit of the published endpoint.
+    assert.equal((await view.read()).enabled, true);
+    fs.writeFileSync(route, "user changed endpoint");
+    assert.equal((await view.read()).messageKey, "bridgeReverted");
+    await until(() => ![loaded, f.pid, task].some(file => fs.existsSync(file)), "macOS did not release the job");
+    assert.equal(read(route), "user changed endpoint");
+    await resumed.close();
+  });
+}
+
 async function openSettings(client) {
   const { rpc } = client;
   const capabilities = { extensions: {
@@ -292,6 +410,13 @@ async function openSettings(client) {
   const content = await rpc("resources/read", { uri: open._meta.ui.resourceUri });
   const html = content.result.contents[0].text;
   assert.equal(html.match(/role="switch"/g).length, 1);
+  if (process.platform === "darwin") {
+    const catalogs = JSON.parse(html.match(/const CATALOGS = (.+);/)[1]);
+    for (const strings of Object.values(catalogs)) {
+      assert.match(strings.bridgeIntro, /macOS/);
+      assert.doesNotMatch(strings.bridgeIntro + strings.bridgeDenied + strings.bridgeReverted, /Windows|Linux/);
+    }
+  }
   if (process.platform === "linux") {
     const catalogs = JSON.parse(html.match(/const CATALOGS = (.+);/)[1]);
     for (const strings of Object.values(catalogs)) {
@@ -493,18 +618,30 @@ async function launchFixture(t, script) {
   const f = await fixture(t, { port: upstream.address().port });
   fs.writeFileSync(path.join(f.shadow, "settings.json"), JSON.stringify({ gatewayPort: upstream.address().port }));
   const source = fs.readFileSync(f.bundle, "utf8")
-    .replace("const program = resolveAgyClient(client);", "const program = process.execPath;")
+    .replace("const program = resolveAgyClient(client);", "const program = process.env.TEST_PROGRAM;")
     .replace("const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;",
       "const args = [process.env.TEST_CLIENT, client, ...(endpoint ? agyClientArgs(client, argv, endpoint) : argv)];");
-  assert.ok(source.includes("const program = process.execPath;"));
+  assert.ok(source.includes("const program = process.env.TEST_PROGRAM;"));
   assert.ok(source.includes("[process.env.TEST_CLIENT, client, ...(endpoint ? agyClientArgs(client, argv, endpoint) : argv)]"));
   fs.writeFileSync(f.bundle, source);
   const report = path.join(f.shadow, "observed.json");
   Object.assign(f.env, {
+    TEST_PROGRAM: process.execPath,
     TEST_CLIENT: path.join(f.shadow, "client.mjs"), TEST_REPORT: report,
     CLOUD_CODE_URL: base + "/prior", GOOGLE_GEMINI_BASE_URL: base + "/standard",
     NO_PROXY: "internal.invalid",
   });
+  if (process.versions.electron) {
+    // The real client is a GUI executable. Check its environment before
+    // explicitly re-entering Node mode to run the JavaScript stand-in.
+    f.env.TEST_PROGRAM = path.join(f.shadow, "client");
+    fs.writeFileSync(f.env.TEST_PROGRAM, [
+      "#!/bin/sh",
+      'test -z "$ELECTRON_RUN_AS_NODE" || exit 2',
+      'ELECTRON_RUN_AS_NODE=1 exec "$TEST_HELPER" "$@"',
+    ].join("\n"), { mode: 0o700 });
+    f.env.TEST_HELPER = process.execPath;
+  }
   fs.writeFileSync(f.env.TEST_CLIENT, `
     import fs from "node:fs";
     import { setTimeout as delay } from "node:timers/promises";

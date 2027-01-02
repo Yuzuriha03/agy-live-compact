@@ -8,10 +8,10 @@ import {
 } from "../dist/agy-live-compact.mjs";
 
 const user = text => ({ role: "user", parts: [{ text }] });
-const round = id => [
+const round = (id, output = "report evidence\n".repeat(1600)) => [
   { role: "model", parts: [{ functionCall: { id, name: "execute_bash", args: { command: id } } }] },
   { role: "user", parts: [{ functionResponse: {
-    id, name: "execute_bash", response: { output: "report evidence\n".repeat(1600) },
+    id, name: "execute_bash", response: { output },
   } }] },
 ];
 
@@ -44,6 +44,28 @@ async function fixture(t) {
   }, exec);
   return { store, settings, conversationId, state, send, call, fold, ids, range, contents };
 }
+
+test("multi-turn economics authorizes the oldest four ranges without billing the protected suffix per batch", async t => {
+  const { store, settings } = await fixture(t);
+  const conversationId = "many-turns";
+  const contents = Array.from({ length: 16 }, (_, i) =>
+    [user("Check " + i), ...round("tool-" + i, "evidence lines\n".repeat(2800))]).flat();
+  contents.push(user("Continue"), ...round("recent", "evidence lines\n".repeat(6500)));
+  const request = { conversation_id: conversationId, model: "gemini-helium", provider: "antigravity", contents };
+  const config = { ...settings, contextWindow: 1_000_000 };
+  for (let step = 1; step <= 4; step++) {
+    const result = applyGeminiLocalCuts(request, config, store);
+    assert.equal(result.stageFoldNoticeAttached, step === 4);
+    if (step < 4) contents.push(...round("next-" + step, "evidence lines\n".repeat(8)));
+  }
+  const { grant } = JSON.parse(store.getSessionState(conversationId).penroStateJson);
+  assert.equal(grant.decision.mode, "done");
+  assert.deepEqual(grant.allowed, ["r000002", "r000005", "r000008", "r000011"]);
+  const changes = grant.entries.map(({ label }) => ({ start_id: label, text: "Verified " + label }));
+  const result = await executeUpstreamContextTool("fold", { conversationId, changes }, store, config);
+  assert.equal(result.isError, undefined, result.text);
+  assert.equal(JSON.parse(result.text).folded.length, 4);
+});
 
 test("ignored fold invitations retain upstream deadlines across Gemini replays", async t => {
   const { state, contents, send } = await fixture(t);
@@ -120,10 +142,21 @@ test("#150 displayed range is accepted and still requires every authorized group
   const saved = state();
   assert.ok(saved.grant.notice.includes(range));
   assert.match(saved.grant.notice, /A\.\.B pass {"start_id":"A","end_id":"B"}/);
+  delete saved.grant.entries; // v1.4.1 persisted only the span fingerprints.
   saved.grant.spans.splice(1, 1);
   store.upsertSessionState({ ...store.getSessionState(conversationId), penroStateJson: JSON.stringify(saved) });
-  assert.match((await fold()).text, /Protected or stale range/);
+  assert.match((await fold()).text, /Protected or stale range.*submit separate changes: r000002, r000006.*1 retry left/);
   assert.equal(store.getSessionState(conversationId).archiveCount, 0);
+});
+
+test("the persisted grant reports the actual count and the remaining retry budget", async t => {
+  const { state, call, range, ids } = await fixture(t);
+  assert.deepEqual(state().grant.entries, [{ label: range, ids }]);
+  const tooMany = Array.from({ length: 12 }, () => ({ start_id: ids[0], text: "report" }));
+  assert.match((await call("fold", { changes: tooMany })).text, /Expected 1–8 changes \(got 12; submit at most 8 .*1 retry left/);
+  assert.match((await call("fold", { changes: [] })).text, /got 0; pass 1–8 .*0 retries left; stage fold is now paused/);
+  assert.equal(state().foldRejections.foldPausedForTurn, true);
+  assert.equal(state().grant, null);
 });
 
 test("#150 shorthand with an empty end_id archives the whole range", async t => {
@@ -351,7 +384,9 @@ test("clock reminders split fold ranges and keep validation retries bound to the
   assert.ok(!grant.notice.includes(start_id + ".." + end_id));
   const changes = [{ start_id, end_id, text: "Report" }];
   const result = await call("fold", { changes });
-  assert.match(result.text, /Protected or stale range/);
+  assert.equal(grant.entries.length, 2);
+  assert.ok(result.text.includes("submit separate changes: " + grant.entries.map(entry => entry.label).join(", ")));
+  assert.match(result.text, /1 retry left/);
   contents.pop();
   contents.push(reminder("time 2"),
     { role: "model", parts: [{ functionCall: { id: "fix", name: "context", args: { action: "fold", changes } } }] },

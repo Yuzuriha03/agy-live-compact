@@ -116,12 +116,50 @@ function fixture(t, extraEnv = {}) {
   } };
 }
 
+test("the packaged PostToolUse command and MCP entry share archives with agy-node and plain Node", t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy runtime "));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const hooks = JSON.parse(fs.readFileSync(path.join(repoRoot, "hooks.json"), "utf8"))["agy-live-compact"];
+  const mcp = JSON.parse(fs.readFileSync(path.join(repoRoot, "mcp_config.json"), "utf8")).mcpServers.spine;
+  assert.equal(mcp.command, "agy-node");
+  const args = mcp.args.map(arg => arg.replace("${PLUGIN_ROOT}", repoRoot));
+  const conversationId = "runtime-selection";
+  const input = {
+    conversationId, toolCall: { id: "sample", name: "read_file", args: { path: "sample.txt" } },
+    result: "head\n" + "evidence\n".repeat(25000) + "end of file",
+  };
+  const env = { ...process.env, GEMINI_HOME: dir, SPINE_SHADOW_DIR: dir, SPINE_STAND_DOWN: "0" };
+  // Exercise the shell command in the manifest, including Windows PATHEXT
+  // and the worker-thread path used for results over 200 KB.
+  if (process.platform !== "win32") {
+    const shim = path.join(dir, "agy-node");
+    fs.writeFileSync(shim, '#!/bin/sh\necho agy-node >> "$SPINE_SHADOW_DIR/started"\nexec "$TEST_NODE" "$@"\n', { mode: 0o700 });
+    env.TEST_NODE = process.execPath;
+    env.PATH = dir + path.delimiter + env.PATH;
+  }
+  const result = spawnSync(hooks.PostToolUse[0].hooks[0].command, {
+    shell: true, cwd: repoRoot, env, input: JSON.stringify(input), encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(JSON.parse(result.stdout).overwriteResult, /\[shadow:ingress:sample\]/);
+  const payload = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+    name: "context", _meta: { conversationId }, arguments: { action: "read", target: "ingress:sample#L25002-L25002" },
+  } });
+  const command = process.platform === "win32" ? process.execPath : mcp.command;
+  const reply = spawnSync(command, args, { cwd: repoRoot, env, input: payload + "\n", encoding: "utf8", timeout: 12000 });
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.match(JSON.parse(reply.stdout).result.content[0].text, /end of file/);
+  if (process.platform !== "win32") {
+    assert.equal(fs.readFileSync(path.join(dir, "started"), "utf8"), "agy-node\nagy-node\n");
+  }
+});
+
 test("hooks.json PreToolUse matcher only targets this plugin context tool and MCP wrappers", () => {
   const hooksJson = JSON.parse(fs.readFileSync(path.join(repoRoot, "hooks.json"), "utf8"));
   const entries = hooksJson["agy-live-compact"].PreToolUse;
   assert.ok(Array.isArray(entries) && entries.length === 1);
   assert.ok(Array.isArray(entries[0].hooks) && entries[0].hooks.length === 1);
-  assert.equal(entries[0].hooks[0].command, "node --no-warnings ./dist/agy-live-compact.mjs hook pre-tool-use");
+  assert.equal(entries[0].hooks[0].command, '"./bin/agy-runtime" hook pre-tool-use');
   const matcher = entries[0].matcher;
   assert.doesNotThrow(() => new RegExp(matcher));
   assert.ok(!/\(\?[=!<]/.test(matcher));

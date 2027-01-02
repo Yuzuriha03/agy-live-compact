@@ -29,7 +29,7 @@ function parseSetting(name, raw) {
 function clientSettings(file) {
   const factory = unique(file, node => ts.isMethodDeclaration(node) && node.name.getText() === "factory", "client factory");
   const body = factory.body;
-  const constants = ["ROUTES", "GROUPS", "BOOLEAN_DEFAULTS", "SELECT_DEFAULTS", "OPTIONS", "NUMBER_MIN"];
+  const constants = ["ROUTES", "SUMMARY_IDS", "GROUPS", "BOOLEAN_DEFAULTS", "SELECT_DEFAULTS", "OPTIONS", "NUMBER_MIN"];
   const functions = ["presetIds", "readRoutes", "checkRoutes", "parseSelection", "numberField"];
   const bindings = [
     ...constants.map(name => unique(body, variable(name), name).getText()),
@@ -43,7 +43,7 @@ function clientSettings(file) {
   const readings = ["firstStepRate", "reading"].map(name => functionBody(body, name).parent.getText()).join("\n");
   const script = "const { checkRoutes, parseSetting, reading } = (() => {\n" + bindings + "\n" + readings +
     "\nreturn { checkRoutes, parseSetting, reading };\n})();";
-  return bindings + "\nexport { GROUPS, OPTIONS, BOOLEAN_DEFAULTS, SELECT_DEFAULTS, NUMBER_MIN, readRoutes, checkRoutes, parseSetting };" +
+  return bindings + "\nexport { GROUPS, SUMMARY_IDS, OPTIONS, BOOLEAN_DEFAULTS, SELECT_DEFAULTS, NUMBER_MIN, readRoutes, checkRoutes, parseSetting };" +
     "\nexport const settingScript = " + JSON.stringify(script) + ";";
 }
 

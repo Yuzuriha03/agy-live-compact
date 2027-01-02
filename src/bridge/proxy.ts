@@ -1,9 +1,10 @@
 import net from "node:net";
 import type { LiveCompactSettings } from "../types.js";
 import { readIdeProxy } from "./ide-settings.js";
+import { MacProxyReader } from "./macos-proxy.js";
 import { openWindowsProxyReader, proxyUnavailable, WindowsProxyMonitor } from "./windows-proxy.js";
 
-export type ProxySource = "settings" | "environment" | "windows" | "bypass" | "direct";
+export type ProxySource = "settings" | "environment" | "windows" | "macos" | "bypass" | "direct";
 export interface OutboundRoute {
   source: ProxySource;
   proxy?: URL;
@@ -60,7 +61,7 @@ function matchesSubnet(host: string, pattern: string): boolean {
   return block.check(host, type);
 }
 
-export function bypassesProxy(target: URL, list: string, windows = false): boolean {
+export function bypassesProxy(target: URL, list: string, exactHost = false): boolean {
   const host = hostname(target).toLowerCase().replace(/\.$/, "");
   for (const token of list.toLowerCase().split(/[,;\s]+/)) {
     if (!token) continue;
@@ -74,7 +75,7 @@ export function bypassesProxy(target: URL, list: string, windows = false): boole
     if (pattern.includes("*") || pattern.includes("?")) {
       const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
       if (new RegExp("^" + escaped + "$").test(host)) return true;
-    } else if (!windows && !net.isIP(host)) {
+    } else if (!exactHost && !net.isIP(host)) {
       const suffix = pattern.replace(/^\./, "");
       if (host === suffix || host.endsWith("." + suffix)) return true;
     }
@@ -145,7 +146,10 @@ function bypass(target: URL, settings: LiveCompactSettings) {
 export class ProxyResolver {
   private monitor?: WindowsProxyMonitor;
 
-  constructor(private readonly openReader = process.platform === "win32" ? openWindowsProxyReader : undefined) {}
+  constructor(
+    private readonly openReader = process.platform === "win32" ? openWindowsProxyReader : undefined,
+    private readonly macReader = process.platform === "darwin" ? new MacProxyReader() : undefined,
+  ) {}
 
   // Warm the system route at bind time, in parallel with opening storage.
   // Explicit proxy settings and loopback-only deployments need no reader.
@@ -190,6 +194,13 @@ export class ProxyResolver {
       } else if (this.openReader) {
         if (!this.monitor) throw proxyUnavailable();
         route = selectWindowsProxy(await this.monitor.read(), target);
+      } else if (this.macReader) {
+        const snapshot = await this.macReader.read(settings.proxyRefreshIntervalMs);
+        if (bypassesProxy(target, snapshot.bypass, true)) return { source: "bypass" };
+        if (snapshot.automatic) throw Error("PAC or automatic discovery requires an explicit proxy selection");
+        const destination = target.protocol === "https:" ? snapshot.https : snapshot.http;
+        const address = destination ?? snapshot.socks;
+        route = address ? { source: "macos", proxy: parseProxy(address) } : { source: "direct" };
       } else {
         route = { source: "direct" };
       }

@@ -21,3 +21,5 @@
 ```text
 node --no-warnings <entry> cli session <conversation-id> <command> --json
 ```
+
+在 macOS 上可进入已安装的插件目录运行 `./bin/agy-runtime cli session <conversation-id> <command> --json`，使用 `agy-node`。

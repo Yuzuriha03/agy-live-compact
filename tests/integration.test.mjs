@@ -1007,7 +1007,7 @@ await runTest("Edge 10: Penro fold rejects parallel tool call ('Fold must be cal
       cfg
     );
     assert.equal(noSaving.isError, true);
-    assert.match(noSaving.text, /Insufficient net saving/);
+    assert.match(noSaving.text, /Insufficient net saving .*overhead \d+ tok.*keep summary text <= \d+ tok.*0 retries left/);
 
     // v1.2.4 closes the grant after two rejections, including across MCP requests.
     const paused = await executeUpstreamContextTool("replace", {
@@ -1347,7 +1347,7 @@ await runTest("Edge 14: Immediate fold grant consumption + multi-span atomic #11
       normalCfg
     );
     assert.equal(dupFold.isError, true);
-    assert.equal(dupFold.text, "No current fold notice");
+    assert.match(dupFold.text, /^No current fold notice .*wait for a new <live_compact_notice>/);
   } finally {
     normalStore.close();
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

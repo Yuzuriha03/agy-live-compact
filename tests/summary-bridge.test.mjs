@@ -253,6 +253,23 @@ test("The default summary path and backup failure preserve this native compactio
   assert.equal(store.getStats(settings).byKind.cut.count, 1);
 });
 
+test("an oversized native backup is refused before storage or rotation even after lowering the live limit", async t => {
+  const { settings, store } = await fixture(t);
+  const earlier = applyGeminiLocalCuts(payload([user("Keep this evidence"), ...tail], "checkpoint"), settings, store);
+  const save = t.mock.method(store, "saveBlob");
+  const input = payload([user("原文".repeat(16000)), ...tail], "checkpoint");
+  const live = { ...settings, shadowMaxBytes: 64_000, contextWindow: 8_000 };
+  for (const mode of ["0", "1"]) {
+    process.env.SPINE_THUNDER = mode;
+    const result = applyGeminiLocalCuts(input, live, store);
+    assert.equal(result.skipReason, "native-summary-backup-failed");
+    assert.equal(result.officialBackupRef, undefined);
+    assert.equal(result.payload, input);
+  }
+  assert.equal(save.mock.callCount(), 0);
+  assert.match(store.getScopedBlob(earlier.officialBackupRef, conversation, false).rawText, /Keep this evidence/);
+});
+
 test("the host checkpoint discriminator protects ordinary generations and unknown checkpoint formats", async t => {
   const { store, settings } = await fixture(t);
   const ordinary = payload([user("Follow this example."), ...tail]);

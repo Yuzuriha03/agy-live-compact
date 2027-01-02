@@ -126,7 +126,7 @@ export function resolveRequestEngine(
   const baseURL = codeAssist ? settings.codeAssistUpstream : settings.geminiApiUpstream;
   return resolveEngine({
     baseURL,
-    provider: baseURL.toLowerCase().includes("strata") ? "strata" : provider ?? (codeAssist ? "antigravity" : "gemini"),
+    provider: baseURL?.toLowerCase().includes("strata") ? "strata" : provider ?? (codeAssist ? "antigravity" : "gemini"),
     cacheObserved,
     engineMode: settings.engineMode ?? settings.engine,
     env: {},

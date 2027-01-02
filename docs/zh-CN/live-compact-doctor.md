@@ -9,11 +9,13 @@ node --no-warnings ./dist/agy-live-compact.mjs cli doctor
 node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 ```
 
+macOS 上优先使用 `./bin/agy-runtime cli doctor` 和 `./bin/agy-runtime cli bridge status --json`，调用桌面应用自带的 `agy-node`。
+
 ## 确定监听实例
 
 常规诊断只读。另开的终端可能连接到其他监听实例。`bridge.alive` 表示监听可用。`proxyRoute` 表示上次路由或空闲状态。按 `owner` 区分 MCP（`mcp`）、已启动的客户端（`client`）、旧版安装（`daemon`）或未知来源。
 
-`startup` 表示当前用户的 Windows 登录任务或 Linux 登录自启动。工作区安装和其他平台可以由 MCP 进程托管。
+`startup` 表示当前用户的 macOS LaunchAgent、Windows 登录任务或 Linux 登录自启动。工作区安装和其他平台可以由 MCP 进程托管。
 
 在同一轮开始前和回复结束后分别取样。核对 `owner`、`port`、`pid` 和 `instance`。任一字段改变或计数回落时重新取基线，并考虑并发会话。逐项报告计数，缺失值标为未知。
 
@@ -38,6 +40,8 @@ node --no-warnings ./dist/agy-live-compact.mjs cli bridge status --json
 另行核对 `enabled`。`enable` 可启用已禁用的会话。已暂停的会话还需 `unfreeze` 才能恢复压缩。
 
 ## 实例没有流量时
+
+macOS 用户在「Live Compact」中开启「Bridge」后，插件会登记当前用户的 LaunchAgent。监听就绪后，`launchctl` 会为图形会话中新启动的应用设置 `CLOUD_CODE_URL`。按 **⌘Q** 完全退出 AGY，再从访达或程序坞打开。使用命令行时请重新启动终端应用。代理路由显示 `macos` 表示已选用系统手动代理。
 
 Windows 用户在「Live Compact」中通过唯一的「Bridge」开关启用请求压缩，默认关闭。开启后会登记普通权限的用户登录任务，在监听就绪后设置 `CLOUD_CODE_URL`。已有的用户级或系统级地址优先。首次开启后，完全退出 AGY 及其后台实例再打开。
 

@@ -88,7 +88,11 @@ jobs:
           DIGEST: ${{ needs.preflight.outputs.digest }}
         run: |
           git diff --exit-code -- dist
-          printf '%s  dist/agy-live-compact.mjs\n' "$DIGEST" | sha256sum --check
+          node --input-type=module -e '
+            import { createHash } from "node:crypto";
+            import { readFileSync } from "node:fs";
+            const digest = createHash("sha256").update(readFileSync("dist/agy-live-compact.mjs")).digest("hex");
+            if (digest !== process.env.DIGEST) throw Error("Unexpected bundle digest");'
       - name: Run full regression
         run: node --test --test-concurrency=2 tests/*.test.mjs
       - name: Verify metering

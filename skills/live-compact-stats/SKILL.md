@@ -11,4 +11,6 @@ Use `run_command` to run the following from the installed plugin directory. A gl
 node --no-warnings ./dist/agy-live-compact.mjs cli stats
 ```
 
+On macOS use `./bin/agy-runtime cli stats` to prefer the App's bundled `agy-node`.
+
 Report L1 ingress archival, L2 local cuts and L3 stage folding separately, along with Shadow storage use. Use `cli stats --review` for per-batch savings and rewrites. Keep estimated token savings separate from bytes in storage and cache usage reported by the provider.

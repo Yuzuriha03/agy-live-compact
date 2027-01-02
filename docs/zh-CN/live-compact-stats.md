@@ -8,4 +8,6 @@
 node --no-warnings ./dist/agy-live-compact.mjs cli stats
 ```
 
+在 macOS 上运行 `./bin/agy-runtime cli stats`，优先使用桌面应用自带的 `agy-node`。
+
 分别报告 L1 入站归档、L2 本地小切、L3 阶段折叠及 Shadow 存储用量。通过 `cli stats --review` 查看各批次的节省量和重写量。分别列出预计节省的词元数、磁盘占用字节数和供应商上报的缓存用量。

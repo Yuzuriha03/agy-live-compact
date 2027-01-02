@@ -16,9 +16,9 @@ function gitBlobSha1(text) {
   return createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 }
 
-test("Upstream Thunder path matches the pinned v1.4.1 source manifest", () => {
-  assert.equal(manifest.version, "1.4.1");
-  assert.equal(manifest.revision, "6692f07a3b349c0961c782c5d601b892aa0269fd");
+test("Upstream Thunder path matches the pinned v1.4.4 source manifest", () => {
+  assert.equal(manifest.version, "1.4.4");
+  assert.equal(manifest.revision, "d746c7832cc1dbfbee30de8cde146fc4d8575c38");
   const snapshots = readdirSync(upstreamDir).filter(file => file.endsWith(".js"));
   assert.deepEqual(Object.keys(manifest.files).sort(), snapshots.sort());
   for (const [file, hash] of Object.entries({ ...manifest.files, ...manifest.resources })) {
@@ -123,7 +123,7 @@ test("buildSendLess formats facts and truncates prose on code point boundaries",
   assert.equal(defaultCap.split("\n").at(-1).length, 128000);
 });
 
-// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.4.1 checkout.
+// Set SPINE_UPSTREAM_REF_DIR to a separately installed DSH v1.4.4 checkout.
 function findEngineReference() {
   const candidate = process.env.SPINE_UPSTREAM_REF_DIR;
   if (!candidate) return;
@@ -140,7 +140,7 @@ function findEngineReference() {
 test("upstream DSH Live Compact uses one model read for each Thunder path (attach or send-less)", async (t) => {
   const reference = findEngineReference();
   if (!reference) {
-    t.skip("Pinned DSH v1.4.1 engine checkout with node_modules is unavailable; pure-function checks still ran.");
+    t.skip("Pinned DSH v1.4.4 engine checkout with node_modules is unavailable; pure-function checks still ran.");
     return;
   }
 

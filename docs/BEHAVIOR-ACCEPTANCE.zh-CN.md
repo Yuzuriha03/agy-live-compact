@@ -1,10 +1,39 @@
-# agy-live-compact v1.4.1 验收记录
+# agy-live-compact v1.4.4 验收记录
 
 [English](./BEHAVIOR-ACCEPTANCE.md) · [安装说明](../README.zh-CN.md) · [配置与恢复](RISKS-AND-MODE-BOUNDARIES.zh-CN.md)
 
 ## 如何阅读记录
 
 各表按当时的构建和运行条件记录结果。请求缩短比较成功发出的正文所占字节数，预计节省按本地账本统计，供应商缓存命中和实际费用另需用量数据。下文的构建摘要用于定位原始样本。
+
+## v1.4.4 上游同步与 macOS Bridge
+
+2027 年 1 月 2 日，[来源清单](../src/upstream/source.json) 中 40 个模块与 3 项资源均与 [DSH Live Compact v1.4.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38) 逐字节一致。源码包重建的 Git 目录树与发布提交一致。使用 DSH 0.4.1-alpha.1 计量器，37 项对照全部通过。上游相关测试在 DSH 0.4.1-alpha.1 上通过 789 项，在 0.2.0-rc.2 上通过 879 项，旧宿主跳过 16 项。
+
+在 Apple 芯片的 Mac 上使用 macOS 27.3.1 跑完整回归，包含上游原生压力和雷霆路径测试。每次均跳过 1 项 Windows 迁移测试和 2 项 Linux 登录测试。
+
+| 运行时 | 通过 | 失败 | 跳过 |
+| --- | ---: | ---: | ---: |
+| Antigravity App 2.43.1 内置 `agy-node`（Node 24.22.0） | 598 | 0 | 3 |
+| Node 24.24.0 | 598 | 0 | 3 |
+| Node 22.22.0 | 598 | 0 | 3 |
+
+类型检查通过。将桌面应用的 `agy-node` 目录加入校验进程的 `PATH` 后，Antigravity CLI 1.6.7 严格校验通过。Node 22 与 24 构建结果相同，SHA-256 为 `9e0fc657ccda6089d5aa88790f5c4b13c2b5f1de4b5c2dea91bf87b8dad8b0a1`。
+
+使用 `agy-node` 运行插件声明的钩子，220,028 字节的工具输出生成了 1,076 字节的预览。MCP 通过 PreToolUse 绑定回读第 22,002 行的中文原文，检索命中同一行。
+
+在包含 16 个已完成轮次和一段较长的当前任务的合成历史中，v1.4.1 连续 10 次请求都未发出折叠提示。相同历史下，v1.4.4 在第 4 次请求列出最早的 4 个合规区间，随后成功提交全部 4 条摘要。省略输出上限时，轮末重写保护仍会推迟收益过低的小切。
+
+实机测试使用 macOS 的 `launchd`，将插件目录、任务名和路由环境变量换成隔离测试值。通过 MCP Apps 开关验证了监听就绪、原端口故障恢复和热更新、清空环境后重新加载任务、停用与重新启用、快速切换、保留用户独立修改、已有客户端透传、在线卸载和离线清理。7 项诊断全部通过。测试任务和测试变量已清理。
+
+| 本地 HTTP 接收端 | 原始字节数 | 首次小切 | 重放 |
+| --- | ---: | ---: | ---: |
+| Code Assist | 62,721 | 48,256 | 48,256 |
+| Gemini API | 62,628 | 48,163 | 48,163 |
+
+两个协议各发送一条简短的首轮请求和两条内容相同的合成历史。共 6 次成功响应，其中 4 次实际缩短请求。真实账号的模型流量和完整注销、重新登录桌面仍待验证。
+
+[Bridge 生命周期](../tests/bridge-lifecycle.test.mjs) · [代理选择](../tests/bridge-routing.test.mjs) · [折叠授权](../tests/v131-fold.test.mjs) · [原生备份](../tests/summary-bridge.test.mjs)
 
 ## v1.4.1 上游同步验收
 

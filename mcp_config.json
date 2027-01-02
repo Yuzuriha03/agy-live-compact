@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "spine": {
-      "command": "node",
+      "command": "agy-node",
       "args": [
         "--no-warnings",
         "${PLUGIN_ROOT}/dist/agy-live-compact.mjs",

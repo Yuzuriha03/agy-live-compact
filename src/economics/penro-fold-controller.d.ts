@@ -9,7 +9,7 @@ declare module "*/upstream/penro-fold.js" {
     kind: "user" | "summary" | "work";
     complete: boolean;
     genuineUser?: boolean;
-    trailingTokens?: number;
+    barrierBefore: boolean;
     tokens: number;
     seqs: number[];
     messages: unknown[];
@@ -126,6 +126,7 @@ declare module "*/upstream/penro-fold.js" {
       decision: import("../upstream/penro-policy.js").PolicyDecision;
       window: number;
       notice?: string;
+      entries: Array<{ label: string; ids: string[] }>;
       allowed: Set<string>;
       spans: Map<string, string>;
       session: WeakRef<object>;

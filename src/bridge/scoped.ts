@@ -81,9 +81,13 @@ export function startMcpBridge(settings: LiveCompactSettings) {
 function runClient(client: AgyClient, argv: string[], env: NodeJS.ProcessEnv, endpoint?: string) {
   const program = resolveAgyClient(client);
   const args = endpoint ? agyClientArgs(client, argv, endpoint) : argv;
+  // agy-node runs an Electron helper in Node mode. A launched AGY client
+  // must start normally, including its own Electron subprocesses.
+  const clientEnv = { ...env };
+  if (process.versions.electron) delete clientEnv.ELECTRON_RUN_AS_NODE;
   return new Promise<number>((resolve, reject) => {
     const child = spawn(program, args, {
-      env, stdio: client === "cli" ? "inherit" : "ignore", windowsHide: client === "cli",
+      env: clientEnv, stdio: client === "cli" ? "inherit" : "ignore", windowsHide: client === "cli",
     });
     // An interactive CLI shares its terminal and receives Ctrl+C directly.
     const interrupt = () => {};

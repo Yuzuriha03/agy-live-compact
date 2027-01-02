@@ -19,7 +19,9 @@ node --no-warnings ./dist/agy-live-compact.mjs cli mode
 
 These are global defaults. Check explicit layer overrides with `cli mode --json`. Local cuts and stage replacements require outgoing requests to pass through Bridge.
 
-For a global installation on Windows or Linux, the user controls routing with the **Bridge** switch in **Live Compact**. Mode selection operates independently. Hook archival and MCP recall work with Bridge off.
+On macOS use `./bin/agy-runtime cli mode` to prefer the App's bundled `agy-node`.
+
+For a global installation on macOS, Windows or Linux, the user controls routing with the **Bridge** switch in **Live Compact**. Mode selection operates independently. Hook archival and MCP recall work with Bridge off.
 
 ## Session policy
 

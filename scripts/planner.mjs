@@ -119,7 +119,7 @@ function summaryTag(method) {
 
 function generate(source) {
   const { declaration, method, dependencies, file } = engineSource(source);
-  const methods = ["tryMidTurnCut", "finishTurn"].map(method);
+  const methods = ["tryMidTurnCut", "finishTurn", "measureSession"].map(method);
   const checks = admissionChecks(...methods);
   const status = ["startMaintenanceStatus", "endMaintenanceStatus"].map(declaration);
   const pressure = method("avoidsGuardedPressure");

@@ -295,7 +295,8 @@ export function buildSurfaceGroups(
     visibleTodoUpdates,
     genuineUser: genuineFoldUser,
   };
-  const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, meter.measure());
+  const measurement = meter.measure();
+  const groups = groupsOf({ engine: { ctx: { tokenMeter: meter } }, pairing: boundaries }, session, measurement);
 
   // Pending receipts created before settings normalization bind the exact old
   // fingerprints. Keep a second list only where the two representations differ.
@@ -329,9 +330,16 @@ export function buildSurfaceGroups(
     })) : undefined;
     const id = group.kind === "user" ? "u" + group.id.slice(1) : group.id;
     const startMsgFp = fps[0] ?? fingerprintFn(working[startIdx]!);
+    // DSH now drops system rows after detecting the boundary. MCP reconstructs
+    // the surface later, so retain the gap in the existing snapshot format.
+    // This projection starts at seq 1, making group.end the next row index.
+    let trailingTokens: number | undefined;
+    for (let i = group.end; events[i]?.type === "system/message"; i++) {
+      trailingTokens = (trailingTokens ?? 0) + measurement.nodes[i]!.tokens;
+    }
     result.push({
       id, kind: group.kind, complete: group.complete, tokens: group.tokens,
-      ...(group.trailingTokens !== undefined && { trailingTokens: group.trailingTokens }),
+      ...(trailingTokens !== undefined && { trailingTokens }),
       ...(group.genuineUser === false && { genuineUser: false }),
       startIdx, endIdx: Math.max(startIdx, endIdx), startMsgFp, endMsgFp: fps.at(-1) ?? startMsgFp, msgFps: fps,
       ...(rawFps && { rawMsgFps: rawFps }),

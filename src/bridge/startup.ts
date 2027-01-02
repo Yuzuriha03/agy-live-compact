@@ -9,17 +9,24 @@ import { probeBridgeHealth, probeStartupCandidate } from "../surfaces/bridge-man
 import type { LiveCompactSettings } from "../types.js";
 import type { I18nKey } from "../i18n/en.js";
 import { openClientEndpoint } from "./endpoint.js";
+import { loginNode } from "./clients.js";
 import { isPluginDisabled, startHostedBridge, startupPortReserved, verifyInstalledWorker, watchPluginRemoval } from "./host.js";
 import { bridgeBundleDigest, clientScope, processExists, resolveInstalledBundlePath, withProfileLock } from "./lifecycle.js";
-import { readStartupState, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
+import { readStartupState, registrationPlatform, writeStartupState, type StartupRecord, type StartupState } from "./startup-state.js";
 import { linuxLogin, linuxLoginDigest, linuxRegistration, notifyLinuxReady } from "./linux-login.js";
+import { macLogin, macLoginDigest, macRegistration } from "./macos-login.js";
 import { loginTaskDigest, windowsLogin } from "./windows-login.js";
 
 const loginPlatform = process.platform;
-const supportsStartup = loginPlatform === "win32" || loginPlatform === "linux";
+const loginManagers = {
+  win32: { manage: windowsLogin, digest: loginTaskDigest },
+  linux: { manage: linuxLogin, digest: linuxLoginDigest },
+  darwin: { manage: macLogin, digest: macLoginDigest },
+};
+const supportsStartup = Object.hasOwn(loginManagers, loginPlatform);
+const { manage: manageLogin, digest: registrationDigest } =
+  loginManagers[loginPlatform as keyof typeof loginManagers] ?? {};
 const launchTimeout = 12_000;
-const manageLogin = loginPlatform === "linux" ? linuxLogin : windowsLogin;
-const registrationDigest = loginPlatform === "linux" ? linuxLoginDigest : loginTaskDigest;
 // Keep the existing plain-text replies for older views and send a stable key
 // so an open panel can translate a notice again after a language change.
 const bridgeNotes = {
@@ -65,13 +72,20 @@ export function canConfigureStartup(settings: LiveCompactSettings) {
   if (!supportsStartup || clientScope()) return false;
   const home = process.env.GEMINI_HOME || path.join(os.homedir(), ".gemini");
   const bundle = resolveInstalledBundlePath();
-  return path.relative(home, installationHome(bundle)) === "" && path.isAbsolute(settings.shadowDir) && installed(bundle);
+  if (!path.isAbsolute(settings.shadowDir) || !installed(bundle)) return false;
+  if (path.relative(home, installationHome(bundle)) === "") return true;
+  // Node resolves the entry through /private/var even when AGY supplies /var.
+  try {
+    return path.relative(fs.realpathSync(home), installationHome(bundle)) === "";
+  } catch {
+    return false;
+  }
 }
 
 function ownState(dir: string) {
   const state = readStartupState(dir);
   if (state && state.phase !== "off" && (state.bundle !== resolveInstalledBundlePath() ||
-      !!state.linux !== (loginPlatform === "linux"))) {
+      registrationPlatform(state) !== loginPlatform)) {
     throw Error("Another installation owns the Bridge preference");
   }
   return state;
@@ -83,9 +97,13 @@ async function turnOff(dir: string) {
   return state;
 }
 
+function revisionOf(state: StartupState) {
+  return state.phase === "off" ? state.id : state.revision ?? state.id;
+}
+
 function view(state: StartupState, messageKey?: keyof typeof bridgeNotes) {
   const message = messageKey && bridgeNotes[messageKey];
-  return { enabled: state.phase === "on", revision: state.id, message, messageKey };
+  return { enabled: state.phase === "on", revision: revisionOf(state), message, messageKey };
 }
 
 function url(state: StartupRecord) {
@@ -113,12 +131,12 @@ async function startIfReleased(state: StartupRecord) {
   }
 }
 
-// Poll the current worker without invoking the Windows task manager or changing
+// Poll the current worker without invoking the OS login manager or changing
 // the registration. Only the aggregate generation counts belong in the panel.
 export async function bridgeActivity(settings: LiveCompactSettings) {
   if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Bridge unavailable");
   const state = ownState(settings.shadowDir);
-  if (state?.phase !== "on") return { enabled: false, revision: state?.id ?? "new" };
+  if (state?.phase !== "on") return { enabled: false, revision: state ? revisionOf(state) : "new" };
   const health = await ownedListener(state);
   const activity = health && {
     mode: health.mode,
@@ -127,7 +145,7 @@ export async function bridgeActivity(settings: LiveCompactSettings) {
     successful: health.successfulGenerations,
     shortened: health.shortenedGenerations,
   };
-  return { enabled: true, revision: state.id, activity };
+  return { enabled: true, revision: revisionOf(state), activity };
 }
 
 // Registered tasks contain a copy of the launch command. Updating only the
@@ -136,7 +154,10 @@ async function inspectRegistration(state: StartupRecord) {
   const digest = registrationDigest(state);
   if (state.taskDigest === digest) return manageLogin("inspect", state);
   const result = await manageLogin("upgrade", state);
-  if (result === "published") await writeStartupState(state.dir, { ...state, taskDigest: digest });
+  if (result === "published" || (state.macos && result === "owned")) {
+    state.taskDigest = digest;
+    await writeStartupState(state.dir, state);
+  }
   return result;
 }
 
@@ -153,17 +174,23 @@ async function waitForListener(state: StartupRecord, timeout: number, replacingP
 
 // Only the registration that owns the task may undo an uncommitted install.
 // Once publishing starts the journal also covers a task removed by the user.
-async function restore(state: StartupRecord, pause = false) {
-  if (state.phase === "registering" && !state.linux) {
+async function restore(state: StartupRecord, reason: "stop" | "disable" | "switch" = "stop") {
+  if (state.phase === "registering" && loginPlatform === "win32") {
     const status = await manageLogin("inspect", state);
     if (status !== "owned" && status !== "published") return turnOff(state.dir);
   }
-  const suspending = pause && state.installation && installed(state.bundle) &&
+  // The App retains its original endpoint. Only a fresh switch action can
+  // reactivate a draining listener; normal MCP startup resumes disabled plugins.
+  const draining = reason === "switch" && state.macos && liveClients(state);
+  const suspending = (reason === "disable" || draining) && state.installation && installed(state.bundle) &&
     installationId(state.bundle) === state.installation;
-  await writeStartupState(state.dir, { ...state, phase: suspending ? "pausing" : "restoring" });
+  const phase = suspending && !draining ? "pausing" : "restoring";
+  await writeStartupState(state.dir, { ...state, phase });
   if (await manageLogin("remove", state) !== "absent") throw Error("Bridge login registration has changed");
   if (suspending) {
-    const paused = { ...state, phase: "paused" } as const;
+    const paused: StartupRecord = draining
+      ? { ...state, phase: "draining", revision: randomUUID() }
+      : { ...state, phase: "paused" };
     await writeStartupState(state.dir, paused);
     return paused;
   }
@@ -179,12 +206,14 @@ async function enable(dir: string, paused?: StartupRecord) {
   if (paused && (paused.installation !== installation || paused.bundle !== bundle)) {
     return view(await turnOff(dir));
   }
-  const reuse = !!paused && await listening(paused);
+  const reuse = paused && await listening(paused) ? paused : undefined;
   const state: StartupRecord = {
-    id: paused?.id ?? randomUUID(), dir, node: process.execPath, bundle, installation,
+    id: paused?.id ?? randomUUID(), dir, node: reuse?.node ?? loginNode(), bundle, installation,
     port: paused?.port ?? await freePort(), phase: "registering",
   };
+  if (paused?.revision) state.revision = randomUUID();
   if (loginPlatform === "linux") state.linux = await linuxRegistration();
+  if (loginPlatform === "darwin") state.macos = reuse?.macos ?? macRegistration();
   state.taskDigest = registrationDigest(state);
   await writeStartupState(dir, state);
   try {
@@ -222,23 +251,27 @@ export async function bridgePreference(
     if (!canConfigureStartup(settings) || isPluginDisabled()) throw Error("Plugin settings unavailable");
     const state = ownState(dir);
     if (!state) return change?.enabled && change.revision === initial.revision ? enable(dir) : initial;
-    if (state.phase === "paused") {
-      if (change?.revision === state.id) return change.enabled ? enable(dir, state) : view(await turnOff(dir));
+    if (state.phase === "paused" || state.phase === "draining") {
+      if (change?.revision === revisionOf(state)) return change.enabled ? enable(dir, state) : view(await turnOff(dir));
       return view(state);
     }
     if (state.phase !== "off" && state.phase !== "on") return view(await restore(state));
-    if (change && change.revision !== state.id) return view(state, "bridgeChanged");
+    if (change && change.revision !== revisionOf(state)) return view(state, "bridgeChanged");
     if (state.phase === "off") return change?.enabled ? enable(dir) : view(state);
     if (change?.enabled === false) {
-      const off = await restore(state);
+      const off = await restore(state, "switch");
       return view(off, process.env.CLOUD_CODE_URL === url(state) ? "bridgeDraining" : "off");
     }
-    if (await inspectRegistration(state) !== "published") {
+    const registration = await inspectRegistration(state);
+    if (registration !== "published" && !(state.macos && registration === "owned")) {
       return view(await restore(state), "bridgeReverted");
     }
     if (!await listening(state)) {
       await startIfReleased(state);
       return view(state, "bridgeRestoring");
+    }
+    if (registration === "owned" && await manageLogin("publish", state) !== "published") {
+      return view(await restore(state), "bridgeReverted");
     }
     return view(state, process.env.CLOUD_CODE_URL !== url(state) ? "bridgeRestart" : undefined);
   }, 20_000);
@@ -313,6 +346,7 @@ export function startupCompanion(settings: LiveCompactSettings) {
     const state = ownState(dir);
     if (!state || state.phase === "off") return;
     trackClient(state);
+    if (state.phase === "draining") return;
     // A normal App launch already has its verified sign-in owner. Keep the
     // OS registration manager off this path, including repeated MCP starts.
     if (state.phase === "on" && state.taskDigest === registrationDigest(state) &&
@@ -325,12 +359,17 @@ export function startupCompanion(settings: LiveCompactSettings) {
     if (stop.signal.aborted) return;
     const legacy = await withProfileLock(dir, async () => {
       let current = ownState(dir);
-      if (current?.id !== state.id || current.phase === "off" || stop.signal.aborted ||
+      if (current?.id !== state.id || current.phase === "off" || current.phase === "draining" || stop.signal.aborted ||
           isPluginDisabled() || !installed(state.bundle)) return;
-      if (current.phase === "pausing") current = await restore(current, true);
+      if (current.phase === "pausing") current = await restore(current, "disable");
       if (current.phase === "paused") {
         await enable(dir, current);
-      } else if (current.phase === "on" && await inspectRegistration(current) === "published") {
+      } else if (current.phase === "on") {
+        const registration = await inspectRegistration(current);
+        if (registration !== "published" && !(current.macos && registration === "owned")) {
+          await restore(current);
+          return;
+        }
         const existing = await probeStartupCandidate(current.port, dir, current.id);
         if (!existing.alive) await startIfReleased(current);
         else if (existing.owner === "startup" && existing.instance === current.id &&
@@ -356,10 +395,12 @@ async function finishRegistration(state: StartupRecord, pause = false) {
         const current = readStartupState(state.dir);
         if (!current || current.phase === "off" || current.id !== state.id || current.bundle !== state.bundle) return;
         if (pause && !isPluginDisabled()) return;
-        if (current.phase === "paused") {
+        if (current.phase === "draining") {
+          await turnOff(current.dir);
+        } else if (current.phase === "paused") {
           if (!pause && !installed(current.bundle)) await turnOff(current.dir);
         } else {
-          await restore(current, pause);
+          await restore(current, pause ? "disable" : "stop");
         }
       });
       return;
@@ -397,7 +438,7 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
   const state = ownState(dir);
   if (!state || state.phase === "off" || state.id !== id || state.node !== process.execPath) return;
   if (!installed(state.bundle) || isPluginDisabled() || state.phase === "restoring" ||
-      state.phase === "paused" || state.phase === "pausing") {
+      state.phase === "paused" || state.phase === "pausing" || state.phase === "draining") {
     await finishRegistration(state, installed(state.bundle) && isPluginDisabled());
     return;
   }
@@ -428,12 +469,22 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
       .then(() => { throw Error("Bridge startup timed out"); })]);
     if (state.linux?.manager === "systemd") await notifyLinuxReady();
     retire = true;
-    if (state.phase === "on" && await manageLogin("inspect", state) !== "published") return;
+    if (state.phase === "on") {
+      // launchd starts each GUI session with a fresh environment. Only the
+      // verified listener can republish the endpoint after login.
+      const status = state.macos ? await withProfileLock(dir, async () => {
+        const current = ownState(dir);
+        if (current?.phase !== "on" || current.id !== id || isPluginDisabled()) return;
+        return manageLogin("publish", current);
+      }, 20_000) : await manageLogin("inspect", state);
+      if (status !== "published") return;
+    }
     let nextSweep = Date.now() + 60_000;
     let transitionalSince: number | undefined;
     while (!signal.aborted && !worker.signal.aborted) {
       const current = ownState(dir);
-      if (!current || current.phase === "off" || current.phase === "restoring" || current.id !== id) break;
+      if (!current || current.phase === "off" || current.id !== id) break;
+      if (current.phase === "restoring" && !current.macos) break;
       if (current.phase === "on" && disabled) {
         disabled = false;
         await finishRegistration(state, true);
@@ -443,7 +494,8 @@ export async function runLoginBridge(id: string | undefined, dir: string | undef
         retire = false;
         return;
       }
-      if (current.phase === "on" || current.phase === "paused") {
+      if (current.phase === "draining" && !liveClients(state)) break;
+      if (current.phase === "on" || current.phase === "paused" || current.phase === "draining") {
         transitionalSince = undefined;
       } else {
         transitionalSince ??= Date.now();

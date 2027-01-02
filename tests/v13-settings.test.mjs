@@ -139,6 +139,24 @@ test("v1.4.1 explicit pricing distinguishes paid and free models behind one prox
   }
 });
 
+test("an unknown managed route preserves cloud billing and DeepSeek V4 aliases follow the family rate", t => {
+  const settings = { ...loadSettings(baseEnv(tempDir(t))), codeAssistUpstream: "", engineMode: "auto" };
+  const prepare = (model, provider = "hosted") => hydratePenroRuntime(
+    settings, model, 200000, 4096, undefined, "wire", { provider, codeAssist: true },
+  );
+  assert.equal(prepare("unlisted").regime, "unlisted_cloud");
+  assert.equal(prepare("unlisted", "ollama").regime, "local");
+  for (const family of ["flash", "pro"]) {
+    const model = "deepseek-v4-" + family;
+    const runtime = prepare("platform/" + model + "-vision-exp");
+    assert.equal(runtime.regime, "known_cloud");
+    assert.deepEqual(runtime.rates, resolvePriceRates(model));
+  }
+  const proxy = { model: "unlisted", baseURL: "http://127.0.0.1:8080" };
+  assert.equal(resolveBillingRegime({ ...proxy, cost: { input: 1, output: 5 } }), "unlisted_cloud");
+  assert.equal(resolveBillingRegime({ ...proxy, cost: { input: 1, cacheRead: 0.1, output: 5 } }), "known_cloud");
+});
+
 test("v1.4.1 Bridge counts only measured cache misses towards the unlisted model streak", async t => {
   const { openGenerationPlanner } = await importBundled("bridge/generation.ts");
   const { openSpineStore } = await importBundled("storage/shadow-db.ts");
@@ -301,7 +319,8 @@ test("route, prefix and cut controls round-trip through the panel and the runtim
     { provider: "p", model: "m", thresholdRatio: 0.5 },
   ]);
   for (const invalid of [{ keepRounds: 0 }, { minTokens: 0 }, { pointerTokens: -1 }, { engineMode: "off" },
-    { appendOnlyReasoningGuard: true }, { firstStepPrefix: "on" }, { forceCurrentModel: true }, { compactionRetries: 2 }]) {
+    { appendOnlyReasoningGuard: true }, { firstStepPrefix: "on" }, { forceCurrentModel: true }, { compactionRetries: 2 },
+    { summarizationProvider: "p", summarizationModel: "m" }]) {
     await assert.rejects(sessionPreferences(dir, previous.revision, invalid));
   }
   const changes = {

@@ -54,6 +54,7 @@ export interface SerializedFoldGrant {
   minimumRelief?: number;
   maxChanges?: number;
   searchId?: string;
+  entries?: NonNullable<PenroSessionController["grant"]>["entries"];
   allowed: string[];
   spans: Array<[string, string]>;
   retryStepFp?: string;
@@ -263,7 +264,7 @@ interface PersistedPenroBlob {
   };
 }
 
-function pressureEngineFor(settings?: LiveCompactSettings, appendOnly?: boolean) {
+function pressureEngineFor(settings?: LiveCompactSettings, appendOnly?: boolean, routing?: ReturnType<typeof resolveRequestEngine>) {
   if (!settings) return {};
   return {
     liveConfig: settings,
@@ -273,7 +274,7 @@ function pressureEngineFor(settings?: LiveCompactSettings, appendOnly?: boolean)
       maxTokens: settings.maxTokens ?? settings.headroomTokens,
     },
     appendOnlyGuard: () => Boolean(appendOnly),
-    engineFor: () => ({
+    engineFor: () => routing ?? ({
       engine: settings.engine,
       source: settings.engineMode === "local" ? "config" : "default",
     }),
@@ -425,7 +426,7 @@ export function hydratePenroRuntime(
     observedCacheRoutes.add(cacheRouteKey(persisted.state?.provider ?? "antigravity", persisted.model));
   }
   const observedCache = observedCacheRoutes.has(cacheKey);
-  const engine = route && endpoint ? resolveRequestEngine(settings, route.codeAssist, provider, observedCache).engine : settings.engine;
+  const routing = route && resolveRequestEngine(settings, route.codeAssist, provider, observedCache);
   const preset = safePreset(settings.preset, persisted?.preset);
   const rawWin =
     contextWindowOverride ||
@@ -449,7 +450,7 @@ export function hydratePenroRuntime(
   maxTokens ??= 0;
   const state: PenroRuntimeState = { frozen: Boolean(settings.frozen), enabled: settings.enabled !== false, preset };
   const controller = new PenroSessionController(
-    pressureEngineFor({ ...settings, engine }, prepared?.appendOnly ?? persisted?.appendOnly), state, {},
+    pressureEngineFor(settings, prepared?.appendOnly ?? persisted?.appendOnly, routing), state, {},
   );
   // Pre-preset archives were issued under the latest preset.
   const persistedPreset = persisted ? safePreset(persisted.preset) : preset;

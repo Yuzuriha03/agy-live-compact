@@ -1,12 +1,12 @@
-# agy-live-compact v1.4.1
+# agy-live-compact v1.4.4
 
 [简体中文](./README.zh-CN.md) · [Configuration and recovery](docs/RISKS-AND-MODE-BOUNDARIES.md) · [Verification results](docs/BEHAVIOR-ACCEPTANCE.md)
 
-This community port brings [DSH Live Compact v1.4.1](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
+This community port brings [DSH Live Compact v1.4.4](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38) to the Google Antigravity CLI, App and IDE. It saves the original text of large tool results locally and gives the model a shorter preview. When a detail matters, the agent can search the archive and read the exact lines.
 
 ## Install
 
-Use the Antigravity CLI with Node.js 22.16+ or 24 LTS. Run this command to install the default branch.
+Use Antigravity CLI 1.6.5 or later to install the default branch. The macOS App supplies `agy-node`. For standalone use, put Node.js 22.16+ or 24 LTS on `PATH`. [CLI runtime support](https://antigravity.google/docs/changelog/#rel-cli-1.6.5)
 
 ```sh
 agy plugin install https://github.com/Yuzuriha03/agy-live-compact
@@ -26,8 +26,9 @@ To install a specific version, check out its tag and run `agy plugin install .` 
 
 Local cuts and stage folding take effect on model requests that pass through Bridge. AGY decides when to run native compaction.
 
-**Bridge is off by default.** For a global installation on Windows or Linux, open **Live Compact** in the AGY App sidebar and turn on **Bridge**.
+**Bridge is off by default.** For a global installation on macOS, Windows or Linux, open **Live Compact** in the AGY App sidebar and turn on **Bridge**.
 
+- **macOS** uses a per-user LaunchAgent. Quit AGY with **⌘Q** and reopen it from the Dock or Finder. Relaunch your terminal app for new CLI sessions to inherit the endpoint.
 - **Windows** registers a sign-in task for the current user. Fully quit AGY, including the background instance, and reopen it.
 - **Linux** uses a systemd user service and `environment.d`. Without a user manager, it uses XDG autostart and a marked block in `~/.profile`. Sign out and back in, then open AGY from the new session.
 
@@ -73,6 +74,8 @@ Estimated cost savings accumulate as Bridge receives usage data for completed re
 
 Send a command on its own line. To use the CLI, take the exact conversation ID from the panel and run the following command in the installed plugin directory. The other session commands can replace `status`.
 
+On macOS, `./bin/agy-runtime cli session <id> status --json` uses the App's bundled runtime even when your shell cannot find `node`.
+
 ```sh
 node --no-warnings ./dist/agy-live-compact.mjs cli session <id> status --json
 ```
@@ -85,7 +88,7 @@ The session counter advances when AGY replaces the history. A matching transcrip
 
 On the default summary path, the adapter backs up the history first. When the estimated input exceeds 82% of the configured summary window, it shortens the summary input locally. An explicit context overflow can trigger one shorter retry for an unshortened input above 64,000 estimated tokens.
 
-The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/6692f07a3b349c0961c782c5d601b892aa0269fd/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
+The [Thunder path](https://github.com/Tranquillitatis-Lab/dsh-live-compact/blob/d746c7832cc1dbfbee30de8cde146fc4d8575c38/thunder.js) is DSH Live Compact's experimental model summarization mode. It is **off by default**. With `SPINE_THUNDER=1`, Bridge chooses between full history (`attach`) and reduced input (`send-less`) for a recognized summary request. It preserves AGY's instructions and sends one summary request.
 
 Before compaction, the plugin can prompt the model to save progress once per cycle. The next invocation restores the latest checkpoint and up to 12 references in the same conversation.
 
@@ -103,6 +106,7 @@ For forks in the CLI, App and IDE, the adapter verifies shared steps and preview
 
 ## Release notes
 
+- [v1.4.4](docs/releases/v1.4.4.md) · macOS Bridge, multi-turn folding, retry guidance and managed routes
 - [v1.4.1](docs/releases/v1.4.1.md) · Stage folding costs, subagent status and cache readings
 - [v1.4.0](docs/releases/v1.4.0.md) · Stage folding, billing modes, table previews and replay across model switches
 - [v1.3.4](docs/releases/v1.3.4.md) · Stage folding intervals, summary budgets and first-step cache readings
@@ -122,9 +126,11 @@ npm test
 agy plugin validate --strict .
 ```
 
-The [source manifest](src/upstream/source.json) pins 40 JavaScript modules to [6692f07](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/6692f07a3b349c0961c782c5d601b892aa0269fd). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) binds the original DSH selection and maintenance methods. AGY supplies the [tool registry](src/host/dsh-tools.ts), [session history](src/host/dsh-history.ts) and [archive storage](src/host/vault-storage.ts) used by the upstream modules.
+The strict validator looks up `agy-node` on the shell's `PATH`. To validate from Terminal on a Mac with the App installed, run `PATH="$HOME/Library/Application Support/Antigravity/bin:$PATH" agy plugin validate --strict .`.
 
-Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.4.1 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
+The [source manifest](src/upstream/source.json) pins 40 JavaScript modules to [d746c78](https://github.com/Tranquillitatis-Lab/dsh-live-compact/tree/d746c7832cc1dbfbee30de8cde146fc4d8575c38). The build verifies their Git blob IDs, the estimator's SHA-256 digest and the version in each manifest. [The planner](scripts/planner.mjs) binds the original DSH selection and maintenance methods. AGY supplies the [tool registry](src/host/dsh-tools.ts), [session history](src/host/dsh-history.ts) and [archive storage](src/host/vault-storage.ts) used by the upstream modules.
+
+Set `SPINE_UPSTREAM_REF_DIR` to a checkout of DSH Live Compact v1.4.4 with its dependencies installed to include the upstream summary and pressure tests. Run `node scripts/verify-meter.mjs` for token and cut comparisons. See [verification results](docs/BEHAVIOR-ACCEPTANCE.md) for the reference versions and measured limits.
 
 ## License
 

@@ -19,7 +19,8 @@ test("release reuse requires complete results for the same main push and bundle"
       steps: ["Verify bundle " + expected.digest, ...checks].map(name => ({ name, ...success })),
     };
   });
-  assert.equal(verify.length, 4);
+  assert.equal(verify.length, 6);
+  assert.deepEqual(verify.filter(job => job.os === "macos-latest").map(job => job.node), ["22.22.0", "24.x"]);
   assert.equal(linux.length, 15);
   assert.ok(acceptsRun(run, jobs, expected));
   for (const change of [

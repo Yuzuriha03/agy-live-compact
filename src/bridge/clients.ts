@@ -51,12 +51,16 @@ function clientLocations(client: AgyClient): string[] {
 
 function* executableCandidates(client: AgyClient, cwd: string): Generator<string> {
   yield* clientLocations(client);
-  const windows = process.platform === "win32";
   const names = {
     cli: ["agy"],
     app: ["antigravity"],
     ide: ["antigravity-ide", "Antigravity IDE"],
   }[client];
+  yield* searchPath(names, cwd);
+}
+
+function* searchPath(names: string[], cwd: string): Generator<string> {
+  const windows = process.platform === "win32";
   for (const entry of (process.env.PATH ?? "").split(path.delimiter)) {
     const directory = windows ? entry.replace(/^"(.*)"$/, "$1") : entry;
     // Never implicitly search the caller's workspace or resolve a drive-relative path.
@@ -70,13 +74,32 @@ function* executableCandidates(client: AgyClient, cwd: string): Generator<string
   }
 }
 
+// Windows tasks and Linux services run plain Node, even when the desktop
+// starts MCP with its Electron wrapper. macOS records the wrapper's Node mode.
+export function loginNode() {
+  if (process.platform === "darwin" || !process.versions.electron) return process.execPath;
+  const cwd = realpathSync(process.cwd());
+  for (const candidate of searchPath(["node"], cwd)) {
+    try {
+      const program = realpathSync(candidate);
+      if (program === process.execPath || path.relative(cwd, path.dirname(program)) === "" || !statSync(program).isFile()) continue;
+      if (process.platform === "win32" && path.basename(program).toLowerCase() !== "node.exe") continue;
+      accessSync(program, constants.X_OK);
+      return program;
+    } catch {
+      // Continue past missing entries in a desktop application's PATH.
+    }
+  }
+  throw Error("Node.js is required to register Bridge at login");
+}
+
 /** Prefer known installations. PATH can contain aliases for this launcher or its wrappers. */
 export function resolveAgyClient(client: AgyClient): string {
   const cwd = realpathSync(process.cwd());
   const excluded = [process.execPath];
   if (process.argv[1]) {
     const bin = path.resolve(path.dirname(process.argv[1]), "..", "bin");
-    excluded.push(process.argv[1], path.join(bin, "agy-spine.sh"), path.join(bin, "agy-spine.ps1"));
+    excluded.push(process.argv[1], path.join(bin, "agy-spine.sh"), path.join(bin, "agy-spine.ps1"), path.join(bin, "agy-runtime"));
   }
   const launchers = excluded.flatMap(file => {
     try {

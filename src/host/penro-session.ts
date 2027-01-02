@@ -270,8 +270,7 @@ function openSession(
       });
     }
     seqs.set(group.id, ids);
-    // System rows are omitted from saved transcripts. Restore one retained
-    // boundary at their original position for range checks and suffix pricing.
+    // Reconstruct the system boundary omitted from the saved transcript.
     if (group.trailingTokens !== undefined) {
       const seq = start + messages.length;
       const message: Message = { role: "system", content: [] };
@@ -480,6 +479,9 @@ function openSession(
         bypass: saved.bypass, minimumRelief: saved.minimumRelief,
         searchId: saved.retryAction === "find" && retry !== undefined && !saved.retryNested
           ? groups.at(-1)?.messages[0]?.calls?.[0]?.id : saved.searchId,
+        // Pre-1.4.4 grants saved only individual IDs. Keep those as hints
+        // without inferring a range across a protected group.
+        entries: saved.entries ?? Array.from(spans.keys(), id => ({ label: id, ids: [id] })),
         allowed: new Set(saved.allowed), spans, user: userSeq,
         session: new WeakRef(session), retryStep: retry,
       };
@@ -560,7 +562,7 @@ export function generateStageFoldNotice(
   runtime.grant = grant ? {
     window: grant.window, retry: grant.retry, decision: grant.decision, notice, maxChanges: grant.maxChanges,
     step: grant.step, end: grant.end, bypass: grant.bypass, minimumRelief: grant.minimumRelief,
-    userGroupId: lastUser?.id, userFp: lastUser?.startMsgFp, allowed: [...grant.allowed],
+    userGroupId: lastUser?.id, userFp: lastUser?.startMsgFp, allowed: [...grant.allowed], entries: grant.entries,
     spans: groups.filter(g => grant.spans.has(g.id)).map(g => [g.id, (g.eventFps ?? g.msgFps).join(",")]),
   } : null;
   return notice;

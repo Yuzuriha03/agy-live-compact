@@ -53,7 +53,20 @@ export const CATALOGS: Record<SupportedLocale, LocaleMessages> = {
   ...LOCALES_GROUP_6,
 };
 
-if (process.platform === "linux") {
+if (process.platform === "darwin") {
+  for (const locale of Object.keys(CATALOGS) as SupportedLocale[]) {
+    const messages = CATALOGS[locale];
+    CATALOGS[locale] = {
+      ...messages,
+      bridgeIntro: messages.bridgeIntro.replace("Windows", "macOS"),
+      bridgeDenied: messages.bridgeDenied.replace("Windows", "macOS"),
+      bridgeReverted: messages.bridgeReverted.replace("Windows", "macOS"),
+    };
+  }
+  CATALOGS.en.bridgeIntro = "Bridge compresses model requests locally. A macOS LaunchAgent starts at login and sets the model endpoint for this user session. Turning Bridge off or uninstalling removes these settings.";
+  CATALOGS["zh-CN"].bridgeIntro = "Bridge 在本机压缩请求。开启后，macOS 会通过 LaunchAgent 在登录时启动 Bridge，并为当前用户会话设置模型地址。关闭或卸载后自动清理。";
+  CATALOGS["zh-TW"].bridgeIntro = "Bridge 在本機壓縮請求。啟用後，macOS 會透過 LaunchAgent 在登入時啟動 Bridge，並為目前的使用者工作階段設定模型位址。關閉或解除安裝後會自動清理。";
+} else if (process.platform === "linux") {
   for (const locale of Object.keys(CATALOGS) as SupportedLocale[]) {
     CATALOGS[locale] = linuxMessages(locale, CATALOGS[locale]);
   }

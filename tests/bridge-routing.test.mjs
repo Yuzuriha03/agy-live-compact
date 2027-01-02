@@ -15,7 +15,12 @@ import { openSpineStore, startSpineBridge } from "../dist/agy-live-compact.mjs";
 
 const sources = await buildHost({
   stdin: {
-    contents: 'export * from "./src/bridge/proxy.ts"; export * from "./src/bridge/ide-settings.ts"; export * from "./src/bridge/tunnel.ts";',
+    contents: [
+      'export * from "./src/bridge/proxy.ts";',
+      'export * from "./src/bridge/macos-proxy.ts";',
+      'export * from "./src/bridge/ide-settings.ts";',
+      'export * from "./src/bridge/tunnel.ts";',
+    ].join("\n"),
     resolveDir: process.cwd(),
   },
   bundle: true, write: false, platform: "node", format: "esm",
@@ -213,6 +218,52 @@ function systemRoute(t) {
   const publish = value => readers.at(-1).stdout.write(JSON.stringify(value) + "\n");
   return { resolver, readers, settings, select, publish };
 }
+
+test("macOS auto shares scutil reads and respects protocol, exceptions, refresh and proxy precedence", async t => {
+  const { settings } = systemRoute(t);
+  let reads = 0;
+  let config = [
+    "<dictionary> {",
+    "  ExceptionsList : <array> {",
+    "    0 : *.example.test",
+    "    1 : 10.0.0.0/8",
+    "  }",
+    "  ExcludeSimpleHostnames : 1",
+    "  HTTPEnable : 1", "  HTTPPort : 8123", "  HTTPProxy : 127.0.0.1",
+    "  HTTPSEnable : 1", "  HTTPSPort : 8124", "  HTTPSProxy : ::1",
+    "  SOCKSEnable : 1", "  SOCKSPort : 1080", "  SOCKSProxy : proxy.test",
+    "  __SCOPED__ : <dictionary> {",
+    "    en0 : <dictionary> {", "      HTTPSPort : 9876", "    }", "  }", "}",
+  ].join("\n");
+  const reader = new api.MacProxyReader(async () => { reads++; return config; });
+  const resolver = new api.ProxyResolver(null, reader);
+  const select = (url = "https://model.invalid") => resolver.select(new URL(url), settings, 18765);
+  assert.equal((await select("http://127.0.0.1:8080")).source, "bypass");
+  assert.equal(reads, 0);
+  const [http, https] = await Promise.all([select("http://model.invalid"), select()]);
+  assert.equal(http.proxy.origin, "http://127.0.0.1:8123");
+  assert.equal(https.source, "macos");
+  assert.equal(https.proxy.origin, "http://[::1]:8124");
+  for (const host of ["files.example.test", "10.2.1.9", "intranet"]) {
+    assert.equal((await select("https://" + host)).source, "bypass");
+  }
+  assert.equal(reads, 1);
+  settings.proxyRefreshIntervalMs = 0;
+  config = config.replace("HTTPSEnable : 1", "HTTPSEnable : 0");
+  assert.equal((await select()).proxy.href, "socks5h://proxy.test:1080");
+  config = config.replace("HTTPSEnable : 0", "ProxyAutoConfigEnable : 1");
+  await assert.rejects(select(), /PAC/);
+  config = "unavailable";
+  await assert.rejects(select(), { code: "MACOS_PROXY_UNAVAILABLE" });
+  process.env.HTTPS_PROXY = "http://localhost:9001";
+  assert.equal((await select()).source, "environment");
+  delete process.env.HTTPS_PROXY;
+  config = "<dictionary> {\n  HTTPSEnable : 1\n  HTTPSPort : 18765\n  HTTPSProxy : localhost\n}";
+  await assert.rejects(select(), /points back/);
+  config = "<dictionary> {\n}";
+  assert.equal((await select()).source, "direct");
+  assert.throws(() => api.parseMacProxy("<dictionary> {\n  HTTPEnable : 1\n}"), /Invalid/);
+});
 
 test("auto uses one live Windows proxy snapshot, respects overrides and closes an unused reader", async t => {
   const { readers, settings, resolver, select, publish } = systemRoute(t);

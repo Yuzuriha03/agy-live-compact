@@ -4,14 +4,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "node --no-warnings ./dist/agy-live-compact.mjs hook session-start",
+        "command": "\"./bin/agy-runtime\" hook session-start",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node --no-warnings ./dist/agy-live-compact.mjs hook pre-invocation",
+        "command": "\"./bin/agy-runtime\" hook pre-invocation",
         "timeout": 5
       }
     ],
@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings ./dist/agy-live-compact.mjs hook pre-tool-use",
+            "command": "\"./bin/agy-runtime\" hook pre-tool-use",
             "timeout": 5
           }
         ]
@@ -33,7 +33,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node --no-warnings ./dist/agy-live-compact.mjs hook post-tool-use",
+            "command": "\"./bin/agy-runtime\" hook post-tool-use",
             "timeout": 10
           }
         ]
@@ -42,7 +42,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "node --no-warnings ./dist/agy-live-compact.mjs hook stop",
+        "command": "\"./bin/agy-runtime\" hook stop",
         "timeout": 15
       }
     ]
